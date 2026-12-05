@@ -31,7 +31,7 @@ deadpool-redis = { version = "^0.23.1", features = ["script"] }
 futures = { version = "^0.3" }
 gethostname = "^1.1"
 inventory = { version = "0.3", optional = true }
-prometheus-client = { version = "0.25", optional = true }
+prometheus-client = { version = "0.26", optional = true }
 sentry-core = { version = "^0", optional = true }
 serde = { version = "^1.0", features = ["derive"] }
 serde_json = { version = "^1.0", features = ["preserve_order", "raw_value"] }

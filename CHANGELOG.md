@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Breaking changes
+
+- Update `prometheus-client` from 0.25.2 to 0.26.0. `PrometheusMetrics::registry()` and the public label types now expose `prometheus-client` 0.26 types; downstream crates passing these types across must also use 0.26. This intentional public API break may require an Oxana 3.0 release. The upstream debug panic for counter names ending in `_total` does not affect Oxana, which uses gauges only.
+
+### Changed
+
+- Update the exact `sentry-core` and `sentry-panic` dev-dependency pins from 0.49.5 to 0.49.6.
+- Update `rmcp` and `rmcp-macros` from 3.8.0 to 3.12.1.
+- Update `uuid` from 1.29.0 to 1.29.3.
+- Update `syn` from 3.0.9 to 3.0.10, `trybuild` (dev) from 1.0.122 to 1.0.126, and `rand` (dev) from 0.10.3 to 0.10.4.
+- Refresh 35 other locked dependency versions, mostly patch updates, and add 15 transitive package entries. Compatible minor updates include `cc`, `http`, and `hyper`.
+
 ## [2.6.0] - 2026-11-24
 
 ### Added
