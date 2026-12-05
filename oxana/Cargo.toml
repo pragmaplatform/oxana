@@ -47,8 +47,8 @@ oxana-macros = { workspace = true, optional = true }
 divan = "^0.1"
 dotenvy = "^0.15"
 rand = "^0.10"
-sentry-core = { version = "=0.49.5", features = ["test"] }
-sentry-panic = "=0.49.5"
+sentry-core = { version = "=0.49.6", features = ["test"] }
+sentry-panic = "=0.49.6"
 testresult = "^0.4"
 tokio = { version = "^1.54", features = ["test-util"] }
 tracing-subscriber = { version = "^0.3", features = ["env-filter"] }
