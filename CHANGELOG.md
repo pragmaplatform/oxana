@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Breaking changes
 
-- Update `prometheus-client` from 0.25.2 to 0.26.0. `PrometheusMetrics::registry()` and the public label types now expose `prometheus-client` 0.26 types; downstream crates passing these types across must also use 0.26. This intentional public API break may require an Oxana 3.0 release. The upstream debug panic for counter names ending in `_total` does not affect Oxana, which uses gauges only.
+- Update `prometheus-client` from 0.25.2 to 0.26.0. `PrometheusMetrics::registry()` and the public label types now expose `prometheus-client` 0.26 types; downstream crates passing these types across must also use 0.26. This is a breaking API change for downstream users; all Oxana workspace crates remain at 2.6.0. The upstream debug panic for counter names ending in `_total` does not affect Oxana, which uses gauges only.
 
 ### Changed
 
