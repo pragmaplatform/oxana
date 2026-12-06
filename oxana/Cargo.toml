@@ -31,7 +31,7 @@ deadpool-redis = { version = "^0.23.1", features = ["script"] }
 futures = { version = "^0.3" }
 gethostname = "^1.1"
 inventory = { version = "0.3", optional = true }
-prometheus-client = { version = "0.25", optional = true }
+prometheus-client = { version = "0.26", optional = true }
 sentry-core = { version = "^0", optional = true }
 serde = { version = "^1.0", features = ["derive"] }
 serde_json = { version = "^1.0", features = ["preserve_order", "raw_value"] }
@@ -47,8 +47,8 @@ oxana-macros = { workspace = true, optional = true }
 divan = "^0.1"
 dotenvy = "^0.15"
 rand = "^0.10"
-sentry-core = { version = "=0.49.5", features = ["test"] }
-sentry-panic = "=0.49.5"
+sentry-core = { version = "=0.49.6", features = ["test"] }
+sentry-panic = "=0.49.6"
 testresult = "^0.4"
 tokio = { version = "^1.54", features = ["test-util"] }
 tracing-subscriber = { version = "^0.3", features = ["env-filter"] }
