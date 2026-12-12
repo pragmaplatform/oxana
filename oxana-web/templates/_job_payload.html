@@ -1,0 +1,20 @@
+{% let arg_pills = job.job.args|simple_args %}
+{% include "_arg_pills.html" %}
+{% if job.job.args|show_args_json %}
+<details{% if !processing %} open{% endif %}>
+    <summary>Arguments</summary>
+    <pre>{{ job.job.args|pretty_json }}</pre>
+</details>
+{% endif %}
+{% if let Some(state) = job.meta.state %}
+{% if active_tab == "/jobs" || state|has_args %}
+{% if let Some(progress) = state|job_progress(job.meta.started_at) %}
+{% include "_job_progress.html" %}
+{% else %}
+<details{% if active_tab == "/jobs" %} open{% endif %}>
+    <summary>State</summary>
+    <pre>{{ state|pretty_json }}</pre>
+</details>
+{% endif %}
+{% endif %}
+{% endif %}

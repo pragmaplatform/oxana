@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="color-scheme" content="light dark">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}{% endblock %} · Oxana</title>
+    <link rel="icon" type="image/svg+xml" href="{{ base_path }}/assets/logo-light.svg">
+    <link rel="icon" type="image/svg+xml" href="{{ base_path }}/assets/logo-dark.svg" media="(prefers-color-scheme: dark)">
+    <link rel="stylesheet" href="{{ base_path }}/assets/dashboard.css">
+</head>
+<body>
+    <header>
+        <div class="wrap bar row">
+            <a class="brand" href="{{ base_path|assigned_or("/") }}">
+                <picture>
+                    <source media="(prefers-color-scheme: dark)" srcset="{{ base_path }}/assets/logo-dark.svg">
+                    <img src="{{ base_path }}/assets/logo-light.svg" width="32" height="32" alt="">
+                </picture>
+                Oxana <span>Dashboard</span>
+            </a>
+            <button type="button" class="refresh" onclick="location.reload()">
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 4v6h-6M3 20v-6h6M21 10a9 9 0 0 0-17-2m-1 6a9 9 0 0 0 17 2"/></svg>
+                Refresh
+            </button>
+        </div>
+        {% include "_tabs.html" %}
+    </header>
+    <main class="wrap">
+        {% block content %}{% endblock %}
+    </main>
+</body>
+</html>

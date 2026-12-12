@@ -1,0 +1,2 @@
+<td>{{ self.concurrency_for(&key) }}{% if self.has_concurrency_override_for(&key) %} (default {{ self.default_concurrency_for(&key) }}){% endif %}</td>
+<td><span class="badge {{ self.state_class_for(&key) }}">{{ self.state_for(&key) }}</span></td>

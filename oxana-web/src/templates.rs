@@ -99,8 +99,8 @@ fn state_class_for(
     key: &str,
 ) -> &'static str {
     match queue_configs.get(key).map(|config| config.config.state) {
-        Some(oxana::QueueState::Paused) => "text-yellow-300",
-        _ => "text-green-300",
+        Some(oxana::QueueState::Paused) => "paused",
+        _ => "ok",
     }
 }
 
@@ -406,6 +406,83 @@ mod tests {
     }
 
     #[test]
+    fn queues_embed_escaped_chart_data_and_local_assets() {
+        let template = queues_template(oxana::QueueLengthMetricsSnapshot {
+            starts_at: 60,
+            ends_at: 120,
+            minutes: 120,
+            queues: vec![oxana::QueueLengthMetricsSeries {
+                queue: "test\"></div><script>unexpected()</script>".to_string(),
+                series: Vec::new(),
+            }],
+        });
+        let html = template.render().unwrap();
+        assert!(html.contains("href=\"/admin/assets/logo-light.svg\""));
+        assert!(html.contains(
+            "href=\"/admin/assets/logo-dark.svg\" media=\"(prefers-color-scheme: dark)\""
+        ));
+        assert!(html.contains("src=\"/admin/assets/logo-light.svg\""));
+        assert!(html.contains("srcset=\"/admin/assets/logo-dark.svg\""));
+        assert!(html.contains("href=\"/admin/assets/dashboard.css\""));
+        assert!(html.contains("src=\"/admin/assets/charts.js\""));
+        assert!(!html.contains("https://"));
+        assert!(html.contains("href=\"/admin/queues\" aria-current=\"page\""));
+        assert!(html.contains("value=\"120\" aria-pressed=\"true\""));
+        assert!(!html.contains("value=\"1440\""));
+        assert!(html.contains("data-chart=\""));
+        assert!(html.contains("unexpected()"));
+        assert!(!html.contains("<script>unexpected()"));
+    }
+
+    #[test]
+    fn queue_links_encode_the_entire_key_as_one_path_segment() {
+        let mut template = queues_template(oxana::QueueLengthMetricsSnapshot {
+            starts_at: 0,
+            ends_at: 0,
+            minutes: 60,
+            queues: Vec::new(),
+        });
+        let mut parent = queue_stats("tenant?region=10%");
+        parent.queues.push(oxana::DynamicQueueStats {
+            suffix: "a/b #1".to_string(),
+            enqueued: 1,
+            processed: 0,
+            succeeded: 0,
+            panicked: 0,
+            failed: 0,
+            latency_s: 0.0,
+            rate: oxana::QueueRateStats::default(),
+        });
+        template.stats.queues = vec![queue_stats("in/out"), parent];
+        let overview = super::DashboardTemplate {
+            base_path: template.base_path.clone(),
+            active_tab: "",
+            stats: template.stats.clone(),
+            queue_configs: HashMap::new(),
+        };
+        for html in [template.render().unwrap(), overview.render().unwrap()] {
+            assert!(html.contains(r#"href="/admin/queues/in%2Fout""#));
+            assert!(
+                html.contains(r#"href="/admin/queues/tenant%3Fregion%3D10%25%23a%2Fb%20%231""#)
+            );
+        }
+    }
+
+    #[test]
+    fn overview_links_point_to_root_when_the_dashboard_is_not_nested() {
+        let mut template = queues_template(oxana::QueueLengthMetricsSnapshot {
+            starts_at: 0,
+            ends_at: 0,
+            minutes: 60,
+            queues: Vec::new(),
+        });
+        template.base_path.clear();
+        let html = template.render().unwrap();
+        assert_eq!(html.matches(r#"href="/""#).count(), 2);
+        assert!(html.contains(r#"href="/queues" aria-current="page""#));
+    }
+
+    #[test]
     fn queues_template_renders_compact_concurrency_override_without_change_form() {
         let mut template = queues_template(oxana::QueueLengthMetricsSnapshot {
             starts_at: 0,
@@ -424,9 +501,7 @@ mod tests {
 
         let rendered = template.render().unwrap();
 
-        assert!(rendered.contains(
-            "5 <span class=\"text-gray-500\">(<span class=\"line-through\">2</span>)</span>"
-        ));
+        assert!(rendered.contains("5 (default 2)"));
         assert!(!rendered.contains("action=\"/admin/queues/emails/concurrency\""));
         assert!(!rendered.contains("data-default-concurrency=\"2\""));
     }
@@ -872,18 +947,6 @@ pub(crate) enum OnDemandRow {
     Job { view: OnDemandJobView, depth: usize },
 }
 
-impl OnDemandRow {
-    fn depth(&self) -> usize {
-        match self {
-            Self::Group { depth, .. } | Self::Job { depth, .. } => *depth,
-        }
-    }
-
-    pub fn indent_px(&self) -> usize {
-        self.depth() * 20
-    }
-}
-
 #[derive(Clone)]
 pub(crate) struct OnDemandQueueView {
     pub key: String,
@@ -955,8 +1018,8 @@ impl QueueDetailTemplate {
 
     pub fn state_class(&self) -> &'static str {
         match self.queue_config.config.state {
-            oxana::QueueState::Active => "text-green-300 border-green-800 bg-green-900/30",
-            oxana::QueueState::Paused => "text-yellow-300 border-yellow-800 bg-yellow-900/30",
+            oxana::QueueState::Active => "ok",
+            oxana::QueueState::Paused => "paused",
         }
     }
 
@@ -1024,14 +1087,6 @@ impl JobListKind {
         }
     }
 
-    pub fn border_class(&self) -> &'static str {
-        match self {
-            Self::Dead => "border-red-900/50",
-            Self::Retries => "border-orange-900/50",
-            Self::Scheduled => "border-yellow-900/50",
-        }
-    }
-
     pub fn is_dead(&self) -> bool {
         matches!(self, Self::Dead)
     }
@@ -1042,9 +1097,9 @@ impl JobListKind {
 
     pub fn dot_class(&self) -> &'static str {
         match self {
-            Self::Dead => "bg-red-400",
-            Self::Retries => "bg-orange-400",
-            Self::Scheduled => "bg-yellow-400",
+            Self::Dead => "dead",
+            Self::Retries => "retrying",
+            Self::Scheduled => "scheduled",
         }
     }
 }
@@ -1194,11 +1249,7 @@ mod job_card_tests {
 
         assert!(rendered.contains("title=\"game_id: 12345\""));
         assert!(rendered.contains("title=\"dry_run: false\""));
-        assert!(
-            !rendered.contains(
-                "<summary class=\"text-xs text-gray-500 cursor-pointer hover:text-gray-300\">Arguments</summary>"
-            )
-        );
+        assert!(!rendered.contains("<summary>Arguments</summary>"));
     }
 
     #[test]
@@ -1221,11 +1272,7 @@ mod job_card_tests {
 
         assert!(rendered.contains("title=\"game_id: 12345\""));
         assert!(!rendered.contains("title=\"metadata:"));
-        assert!(
-            rendered.contains(
-                "<summary class=\"text-xs text-gray-500 cursor-pointer hover:text-gray-300\">Arguments</summary>"
-            )
-        );
+        assert!(rendered.contains("<summary>Arguments</summary>"));
     }
 
     #[test]
@@ -1305,7 +1352,7 @@ mod cron_tests {
 
         let rendered = template.render().unwrap();
 
-        assert!(rendered.contains("<th class=\"pb-3 text-right\">Action</th>"));
+        assert!(rendered.contains("<th>Action</th>"));
         assert!(rendered.contains("action=\"/admin/cron/enqueue\""));
         assert!(rendered.contains("name=\"name\" value=\"crate::workers::EmailCronWorker\""));
         assert!(rendered.contains("Enqueue now"));

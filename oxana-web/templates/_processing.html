@@ -1,0 +1,29 @@
+<section class="panel">
+    <h2 class="heading">Currently processing <span class="count">{{ processing_jobs.len() }}</span></h2>
+    {% if processing_jobs.is_empty() %}
+    <p class="empty">No jobs currently being processed</p>
+    {% endif %}
+    {% for item in processing_jobs %}
+    {% let job = &item.job_envelope %}
+    <article class="job">
+        <div class="row">
+            <b><span class="dot"></span>{{ job.job.name }}</b>
+            <a class="id" href="{{ base_path }}/jobs/{{ job.id|urlencode_strict }}">{{ job.id }}</a>
+        </div>
+        <dl>
+            <div class="process"><dt>Process</dt><dd>{{ item.process_id }}</dd></div>
+            {% if active_tab == "/busy" %}
+            <div><dt>Queue</dt><dd><a href="{{ base_path }}/queues/{{ job.queue|urlencode_strict }}">{{ job.queue }}</a></dd></div>
+            {% endif %}
+            <div><dt>Started</dt><dd>{{ job.meta.started_at|relative_time_micros_opt }}</dd></div>
+            <div><dt>Scheduled</dt><dd>{{ job.meta.scheduled_at|relative_time_micros }}</dd></div>
+            <div><dt>Retries</dt><dd>{{ job.meta.retries }}</dd></div>
+        </dl>
+        {% let processing = true %}
+        {% include "_job_payload.html" %}
+        <form class="actions end" method="POST" action="{{ base_path }}/queues/{{ job.queue|urlencode_strict }}/jobs/{{ job.id|urlencode_strict }}/delete?{{ delete_query }}" data-job-id="{{ job.id }}" onsubmit="return confirm('Are you sure you want to delete job ' + this.dataset.jobId + '?')">
+            <button type="submit" class="danger">Delete Job</button>
+        </form>
+    </article>
+    {% endfor %}
+</section>

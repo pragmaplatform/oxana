@@ -10,6 +10,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Redesign the `oxana-web` dashboard in Oxana Cloud’s visual style with responsive tables, job details, and interactive charts. The previously dark-only dashboard now follows the system color scheme, including the new Oxana logo in the header and favicon. Styles, fonts, charts, and logos ship with the crate and load under the dashboard’s base path without a CDN. No host configuration or Rust API changes are required.
+- Keep small nonzero values visible in stacked charts, clarify concurrency defaults and time axes, and improve keyboard and screen reader feedback. Fix queue links and actions for keys containing reserved URL characters and Overview links when the base path is empty.
 - Update the exact `sentry-core` and `sentry-panic` dev-dependency pins from 0.49.5 to 0.49.6.
 - Update `rmcp` and `rmcp-macros` from 3.8.0 to 3.12.1.
 - Update `uuid` from 1.29.0 to 1.29.3.

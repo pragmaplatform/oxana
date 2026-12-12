@@ -7,6 +7,7 @@ mod templates;
 use axum::{
     Router,
     extract::Extension,
+    http::header::{CACHE_CONTROL, CONTENT_TYPE},
     routing::{get, post},
 };
 
@@ -31,6 +32,7 @@ impl OxanaWebState {
 
 pub fn router(state: OxanaWebState) -> Router {
     Router::new()
+        .merge(assets())
         .route("/", get(handlers::dashboard))
         .route("/busy", get(handlers::busy))
         .route("/queues", get(handlers::queues_list))
@@ -63,6 +65,57 @@ pub fn router(state: OxanaWebState) -> Router {
         .layer(Extension(state))
 }
 
+fn assets() -> Router {
+    fn asset(content_type: &'static str, bytes: &'static [u8]) -> axum::routing::MethodRouter {
+        get(move || async move {
+            (
+                [
+                    (CONTENT_TYPE, content_type),
+                    (CACHE_CONTROL, "private, max-age=3600"),
+                ],
+                bytes,
+            )
+        })
+    }
+
+    // Keep the font license with the embedded fonts in host binaries, too.
+    const STYLES: &str = concat!(
+        include_str!("../assets/dashboard.css"),
+        "/*\n",
+        include_str!("../assets/OFL.txt"),
+        "*/"
+    );
+
+    Router::new()
+        .route(
+            "/assets/logo-light.svg",
+            asset("image/svg+xml", include_bytes!("../assets/logo-light.svg")),
+        )
+        .route(
+            "/assets/logo-dark.svg",
+            asset("image/svg+xml", include_bytes!("../assets/logo-dark.svg")),
+        )
+        .route(
+            "/assets/dashboard.css",
+            asset("text/css", STYLES.as_bytes()),
+        )
+        .route(
+            "/assets/charts.js",
+            asset("text/javascript", include_bytes!("../assets/charts.js")),
+        )
+        .route(
+            "/assets/inter.woff2",
+            asset("font/woff2", include_bytes!("../assets/inter.woff2")),
+        )
+        .route(
+            "/assets/jetbrains-mono.woff2",
+            asset(
+                "font/woff2",
+                include_bytes!("../assets/jetbrains-mono.woff2"),
+            ),
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use axum::{
@@ -73,6 +126,34 @@ mod tests {
         routing::get,
     };
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn dashboard_assets_are_served_under_the_mount_path() {
+        let app = Router::new().nest("/admin/jobs", super::assets());
+        for (file, mime) in [
+            ("logo-light.svg", "image/svg+xml"),
+            ("logo-dark.svg", "image/svg+xml"),
+            ("dashboard.css", "text/css"),
+            ("charts.js", "text/javascript"),
+            ("inter.woff2", "font/woff2"),
+            ("jetbrains-mono.woff2", "font/woff2"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::get(format!("/admin/jobs/assets/{file}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()["content-type"], mime);
+            assert_eq!(response.headers()["cache-control"], "private, max-age=3600");
+            let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            assert!(!bytes.is_empty());
+        }
+    }
 
     #[tokio::test]
     async fn job_detail_route_captures_slash_job_ids() {

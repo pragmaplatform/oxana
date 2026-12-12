@@ -1,11 +1,20 @@
-<nav class="flex gap-1 mb-8 border-b border-gray-800">
-    <a href="{{ base_path }}" class="px-4 py-2 text-sm font-medium {% if active_tab == "" %}text-white border-b-2 border-blue-500{% else %}text-gray-400 border-b-2 border-transparent hover:text-gray-200 hover:border-gray-600{% endif %}">Overview</a>
-    <a href="{{ base_path }}/busy" class="px-4 py-2 text-sm font-medium {% if active_tab == "/busy" %}text-white border-b-2 border-blue-500{% else %}text-gray-400 border-b-2 border-transparent hover:text-gray-200 hover:border-gray-600{% endif %}">Busy</a>
-    <a href="{{ base_path }}/queues" class="px-4 py-2 text-sm font-medium {% if active_tab == "/queues" %}text-white border-b-2 border-blue-500{% else %}text-gray-400 border-b-2 border-transparent hover:text-gray-200 hover:border-gray-600{% endif %}">Queues</a>
-    <a href="{{ base_path }}/metrics" class="px-4 py-2 text-sm font-medium {% if active_tab == "/metrics" %}text-white border-b-2 border-blue-500{% else %}text-gray-400 border-b-2 border-transparent hover:text-gray-200 hover:border-gray-600{% endif %}">Metrics</a>
-    <a href="{{ base_path }}/cron" class="px-4 py-2 text-sm font-medium {% if active_tab == "/cron" %}text-white border-b-2 border-blue-500{% else %}text-gray-400 border-b-2 border-transparent hover:text-gray-200 hover:border-gray-600{% endif %}">Cron</a>
-    <a href="{{ base_path }}/on-demand" class="px-4 py-2 text-sm font-medium {% if active_tab == "/on-demand" %}text-white border-b-2 border-blue-500{% else %}text-gray-400 border-b-2 border-transparent hover:text-gray-200 hover:border-gray-600{% endif %}">On-Demand</a>
-    <a href="{{ base_path }}/scheduled" class="px-4 py-2 text-sm font-medium {% if active_tab == "/scheduled" %}text-white border-b-2 border-blue-500{% else %}text-gray-400 border-b-2 border-transparent hover:text-gray-200 hover:border-gray-600{% endif %}">Scheduled</a>
-    <a href="{{ base_path }}/retries" class="px-4 py-2 text-sm font-medium {% if active_tab == "/retries" %}text-white border-b-2 border-blue-500{% else %}text-gray-400 border-b-2 border-transparent hover:text-gray-200 hover:border-gray-600{% endif %}">Retries</a>
-    <a href="{{ base_path }}/dead" class="px-4 py-2 text-sm font-medium {% if active_tab == "/dead" %}text-white border-b-2 border-blue-500{% else %}text-gray-400 border-b-2 border-transparent hover:text-gray-200 hover:border-gray-600{% endif %}">Dead</a>
+{% macro tab(path, label, icon) %}
+<a href="{% if path == "" %}{{ base_path|assigned_or("/") }}{% else %}{{ base_path }}{{ path }}{% endif %}"{% if active_tab == path %} aria-current="page"{% endif %}>
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="{{ icon }}"/></svg>
+    {{ label }}
+</a>
+{% endmacro %}
+<nav class="wrap" aria-label="Dashboard">
+    {% call tab("", "Overview", "M3 3h7v10H3zM14 3h7v6h-7zM3 17h7v4H3zM14 13h7v8h-7z") %}{% endcall %}
+    {% call tab("/busy", "Busy", "M2 12h5l3-9 4 18 3-9h5") %}{% endcall %}
+    {% call tab("/queues", "Queues", "M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5") %}{% endcall %}
+    {% call tab("/metrics", "Metrics", "M4 3v18h17M9 16v-5m5 5V5m5 11V8") %}{% endcall %}
+    {% call tab("/cron", "Cron", "M3 5h18v16H3zM7 3v4m10-4v4M3 10h18M8 15h3") %}{% endcall %}
+    {% call tab("/on-demand", "On-Demand", "M6 3l14 9-14 9z") %}{% endcall %}
+    {% call tab("/scheduled", "Scheduled", "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2") %}{% endcall %}
+    {% call tab("/retries", "Retries", "M3 4v6h6M3 10a9 9 0 1 1 1 7") %}{% endcall %}
+    {% call tab("/dead", "Dead", "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9 9l6 6m-6 0 6-6") %}{% endcall %}
 </nav>
+<script>
+    document.querySelector("nav [aria-current]")?.scrollIntoView({ block: "nearest", inline: "center" });
+</script>

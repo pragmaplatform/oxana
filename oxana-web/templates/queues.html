@@ -1,119 +1,85 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Queues - Oxana</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    {% let tooltip_min_width = 9 %}
-    {% include "_chart_head.html" %}
-</head>
-<body class="bg-gray-950 text-gray-100 min-h-screen">
-    <div class="max-w-[88rem] mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div class="mb-6">
-            <h1 class="text-2xl font-bold tracking-tight">Oxana Dashboard</h1>
-        </div>
+{% extends "_layout.html" %}
+{% block title %}Queues{% endblock %}
+{% block content %}
+<h1>Queues</h1>
+{% include "_stats_cards.html" %}
+<section class="panel">
+    <div class="row heading">
+        <h2>Queue lengths</h2>
+        <form method="GET" action="{{ base_path }}/queues" class="actions">
+            <input type="hidden" name="sort" value="{{ sort }}">
+            <input type="hidden" name="dir" value="{{ dir }}">
+            {% let minutes = queue_lengths.minutes %}
+            {% include "_window.html" %}
+        </form>
+    </div>
+    <div class="plot" id="queue-length-chart" data-chart="{{ self.queue_length_chart_data_json() }}"></div>
+</section>
 
-        {% include "_tabs.html" %}
-
-        {% include "_stats_cards.html" %}
-
-        <section class="mb-10">
-            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
-                <h2 class="text-lg font-semibold">Queue Lengths</h2>
-                <form method="GET" action="{{ base_path }}/queues" class="flex items-center gap-2 text-sm">
-                    <input type="hidden" name="sort" value="{{ sort }}">
-                    <input type="hidden" name="dir" value="{{ dir }}">
-                    <label for="minutes" class="text-gray-400">Window</label>
-                    <select id="minutes" name="minutes" class="bg-gray-900 border border-gray-800 rounded px-3 py-1.5 text-gray-200" onchange="this.form.submit()">
-                        <option value="60" {% if queue_lengths.minutes == 60 %}selected{% endif %}>60 minutes</option>
-                        <option value="120" {% if queue_lengths.minutes == 120 %}selected{% endif %}>2 hours</option>
-                        <option value="240" {% if queue_lengths.minutes == 240 %}selected{% endif %}>4 hours</option>
-                        <option value="480" {% if queue_lengths.minutes == 480 %}selected{% endif %}>8 hours</option>
-                    </select>
-                </form>
-            </div>
-            <div class="relative bg-gray-900 border border-gray-800 rounded-lg p-4">
-                <div id="queue-length-chart" class="w-full h-[300px]"></div>
-            </div>
-        </section>
-
-        <h2 class="text-lg font-semibold mb-4">Queues ({{ stats.queues.len() }})</h2>
-
-        {% if stats.queues.is_empty() %}
-        <div class="bg-gray-900 border border-gray-800 rounded-lg p-6 text-center text-gray-500">
-            No queues
-        </div>
-        {% else %}
+<section class="panel">
+    <div class="row heading">
+        <h2>Queues <span class="count">{{ stats.queues.len() }}</span></h2>
+        {% if !stats.queues.is_empty() %}
         {% let filter_label = "Filter queues" %}
         {% include "_list_filter.html" %}
-        <div class="overflow-x-auto">
-            <table class="w-full text-sm">
-                <thead>
-                    <tr class="border-b border-gray-800 text-left text-xs text-gray-400 uppercase tracking-wide">
-                        <th class="pb-3 pr-4"><a href="{{ self.sort_href("key") }}" class="hover:text-gray-200">Queue{{ self.sort_arrow("key") }}</a></th>
-                        <th class="pb-3 pr-4 text-right"><a href="{{ self.sort_href("concurrency") }}" class="hover:text-gray-200">Concurrency{{ self.sort_arrow("concurrency") }}</a></th>
-                        <th class="pb-3 pr-4 text-right"><a href="{{ self.sort_href("state") }}" class="hover:text-gray-200">State{{ self.sort_arrow("state") }}</a></th>
-                        <th class="pb-3 pr-4 text-right"><a href="{{ self.sort_href("enqueued") }}" class="hover:text-gray-200">Enqueued{{ self.sort_arrow("enqueued") }}</a></th>
-                        <th class="pb-3 pr-4 text-right"><a href="{{ self.sort_href("rate") }}" class="hover:text-gray-200">Rate{{ self.sort_arrow("rate") }}</a></th>
-                        <th class="pb-3 pr-4 text-right"><a href="{{ self.sort_href("eta") }}" class="hover:text-gray-200">ETA{{ self.sort_arrow("eta") }}</a></th>
-                        <th class="pb-3 pr-4 text-right"><a href="{{ self.sort_href("processed") }}" class="hover:text-gray-200">Processed{{ self.sort_arrow("processed") }}</a></th>
-                        <th class="pb-3 pr-4 text-right"><a href="{{ self.sort_href("succeeded") }}" class="hover:text-gray-200">Succeeded{{ self.sort_arrow("succeeded") }}</a></th>
-                        <th class="pb-3 pr-4 text-right"><a href="{{ self.sort_href("failed") }}" class="hover:text-gray-200">Failed{{ self.sort_arrow("failed") }}</a></th>
-                        <th class="pb-3 pr-4 text-right"><a href="{{ self.sort_href("panicked") }}" class="hover:text-gray-200">Panicked{{ self.sort_arrow("panicked") }}</a></th>
-                        <th class="pb-3 text-right"><a href="{{ self.sort_href("latency") }}" class="hover:text-gray-200">Latency{{ self.sort_arrow("latency") }}</a></th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for queue in &stats.queues %}
-                    <tr data-filter-depth="0" data-filter-group data-filter-text="{{ queue.key }}" class="border-b border-gray-800/50 hover:bg-gray-900/50">
-                        <td class="py-3 pr-4 font-mono text-sm">{% if queue.queues.is_empty() %}<a href="{{ base_path }}/queues/{{ queue.key|urlencode }}" class="text-blue-400 hover:text-blue-300 hover:underline">{{ queue.key }}</a>{% else %}{{ queue.key }}{% endif %}</td>
-                        <td class="py-3 pr-4 text-right text-gray-300">{{ self.concurrency_for(&queue.key) }}{% if self.has_concurrency_override_for(&queue.key) %} <span class="text-gray-500">(<span class="line-through">{{ self.default_concurrency_for(&queue.key) }}</span>)</span>{% endif %}</td>
-                        <td class="py-3 pr-4 text-right {{ self.state_class_for(&queue.key) }}">{{ self.state_for(&queue.key) }}</td>
-                        <td class="py-3 pr-4 text-right text-blue-400">{{ queue.enqueued }}</td>
-                        <td class="py-3 pr-4 text-right text-cyan-400">{{ queue.rate.processed_per_minute|format_rate_per_minute }}</td>
-                        <td class="py-3 pr-4 text-right text-yellow-400">{{ queue.rate.eta_s|format_eta_s }}</td>
-                        <td class="py-3 pr-4 text-right text-green-400">{{ queue.processed }}</td>
-                        <td class="py-3 pr-4 text-right text-green-300">{{ queue.succeeded }}</td>
-                        <td class="py-3 pr-4 text-right text-red-400">{{ queue.failed }}</td>
-                        <td class="py-3 pr-4 text-right text-red-300">{{ queue.panicked }}</td>
-                        <td class="py-3 text-right text-purple-400">{{ queue.latency_s|format_latency }}</td>
-                    </tr>
-                    {% for dq in &queue.queues %}
-                    {% let dq_key = self.dynamic_queue_key(&queue.key, &dq.suffix) %}
-                    <tr data-filter-depth="1" data-filter-text="{{ dq_key }}" class="border-b border-gray-800/50 hover:bg-gray-900/50 text-gray-500">
-                        <td class="py-2 pr-4 pl-10 font-mono text-xs">&#8627; <a href="{{ base_path }}/queues/{{ queue.key }}%23{{ dq.suffix|urlencode }}" class="text-blue-400 hover:text-blue-300 hover:underline">{{ dq.suffix }}</a></td>
-                        <td class="py-2 pr-4 text-right text-xs text-gray-400">{{ self.concurrency_for(&dq_key) }}{% if self.has_concurrency_override_for(&dq_key) %} <span class="text-gray-600">(<span class="line-through">{{ self.default_concurrency_for(&dq_key) }}</span>)</span>{% endif %}</td>
-                        <td class="py-2 pr-4 text-right text-xs {{ self.state_class_for(&dq_key) }}">{{ self.state_for(&dq_key) }}</td>
-                        <td class="py-2 pr-4 text-right text-xs">{{ dq.enqueued }}</td>
-                        <td class="py-2 pr-4 text-right text-xs text-cyan-400">{{ dq.rate.processed_per_minute|format_rate_per_minute }}</td>
-                        <td class="py-2 pr-4 text-right text-xs text-yellow-400">{{ dq.rate.eta_s|format_eta_s }}</td>
-                        <td class="py-2 pr-4 text-right text-xs">{{ dq.processed }}</td>
-                        <td class="py-2 pr-4 text-right text-xs">{{ dq.succeeded }}</td>
-                        <td class="py-2 pr-4 text-right text-xs">{{ dq.failed }}</td>
-                        <td class="py-2 pr-4 text-right text-xs">{{ dq.panicked }}</td>
-                        <td class="py-2 text-right text-xs">{{ dq.latency_s|format_latency }}</td>
-                    </tr>
-                    {% endfor %}
-                    {% endfor %}
-                </tbody>
-            </table>
-        </div>
         {% endif %}
     </div>
-    {% include "_charts.html" %}
-    <script>
-        window.addEventListener('DOMContentLoaded', function () {
-            if (typeof uPlot === 'undefined') {
-                return;
-            }
-
-            var payload = {{ self.queue_length_chart_data_json()|safe }};
-            oxanaCharts.renderChart('queue-length-chart', payload, oxanaCharts.formatCount, function (idx) {
-                return oxanaCharts.seriesTooltipRows(payload, idx, oxanaCharts.formatCount);
-            });
-        });
-    </script>
-    {% include "_list_filter_script.html" %}
-</body>
-</html>
+    {% if stats.queues.is_empty() %}
+    <p class="empty">No queues</p>
+    {% else %}
+    <div class="scroll">
+        <table>
+            <thead>
+                <tr>
+                    <th><a href="{{ self.sort_href("key") }}">Queue{{ self.sort_arrow("key") }}</a></th>
+                    <th><a href="{{ self.sort_href("concurrency") }}">Concurrency{{ self.sort_arrow("concurrency") }}</a></th>
+                    <th><a href="{{ self.sort_href("state") }}">State{{ self.sort_arrow("state") }}</a></th>
+                    <th><a href="{{ self.sort_href("enqueued") }}">Enqueued{{ self.sort_arrow("enqueued") }}</a></th>
+                    <th><a href="{{ self.sort_href("rate") }}">Rate{{ self.sort_arrow("rate") }}</a></th>
+                    <th><a href="{{ self.sort_href("eta") }}">ETA{{ self.sort_arrow("eta") }}</a></th>
+                    <th><a href="{{ self.sort_href("processed") }}">Processed{{ self.sort_arrow("processed") }}</a></th>
+                    <th><a href="{{ self.sort_href("succeeded") }}">Succeeded{{ self.sort_arrow("succeeded") }}</a></th>
+                    <th><a href="{{ self.sort_href("failed") }}">Failed{{ self.sort_arrow("failed") }}</a></th>
+                    <th><a href="{{ self.sort_href("panicked") }}">Panicked{{ self.sort_arrow("panicked") }}</a></th>
+                    <th><a href="{{ self.sort_href("latency") }}">Latency{{ self.sort_arrow("latency") }}</a></th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for queue in &stats.queues %}
+                <tr data-filter-depth="0" data-filter-group data-filter-text="{{ queue.key }}">
+                    <td>{% if queue.queues.is_empty() %}<a href="{{ base_path }}/queues/{{ queue.key|urlencode_strict }}">{{ queue.key }}</a>{% else %}{{ queue.key }}{% endif %}</td>
+                    {% let key = &queue.key %}
+                    {% include "_queue_config.html" %}
+                    <td>{{ queue.enqueued }}</td>
+                    <td>{{ queue.rate.processed_per_minute|format_rate_per_minute }}</td>
+                    <td>{{ queue.rate.eta_s|format_eta_s }}</td>
+                    <td>{{ queue.processed }}</td>
+                    <td>{{ queue.succeeded }}</td>
+                    <td>{{ queue.failed }}</td>
+                    <td>{{ queue.panicked }}</td>
+                    <td>{{ queue.latency_s|format_latency }}</td>
+                </tr>
+                {% for dq in &queue.queues %}
+                {% let key = self.dynamic_queue_key(&queue.key, &dq.suffix) %}
+                <tr class="child" data-filter-depth="1" data-filter-text="{{ key }}">
+                    <td>&#8627; <a href="{{ base_path }}/queues/{{ key|urlencode_strict }}">{{ dq.suffix }}</a></td>
+                    {% include "_queue_config.html" %}
+                    <td>{{ dq.enqueued }}</td>
+                    <td>{{ dq.rate.processed_per_minute|format_rate_per_minute }}</td>
+                    <td>{{ dq.rate.eta_s|format_eta_s }}</td>
+                    <td>{{ dq.processed }}</td>
+                    <td>{{ dq.succeeded }}</td>
+                    <td>{{ dq.failed }}</td>
+                    <td>{{ dq.panicked }}</td>
+                    <td>{{ dq.latency_s|format_latency }}</td>
+                </tr>
+                {% endfor %}
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+</section>
+{% include "_list_filter_script.html" %}
+<script src="{{ base_path }}/assets/charts.js" type="module"></script>
+{% endblock %}

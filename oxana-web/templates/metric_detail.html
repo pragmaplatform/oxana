@@ -1,140 +1,40 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Metric: {{ metrics.identity.worker }} - Oxana</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    {% let tooltip_min_width = 10 %}
-    {% include "_chart_head.html" %}
-</head>
-<body class="bg-gray-950 text-gray-100 min-h-screen">
-    <div class="max-w-[88rem] mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div class="mb-6">
-            <h1 class="text-2xl font-bold tracking-tight">Oxana Dashboard</h1>
+{% extends "_layout.html" %}
+{% block title %}Metric · {{ metrics.identity.worker }}{% endblock %}
+{% block content %}
+<a class="back" href="{{ base_path }}/metrics?minutes={{ metrics.minutes }}">&larr; Metrics</a>
+<div class="row title">
+    <h1>{{ metrics.identity.worker }}</h1>
+    <form method="GET" action="{{ base_path }}/metrics/job" class="actions">
+        <input type="hidden" name="worker" value="{{ metrics.identity.worker }}">
+        {% let minutes = metrics.minutes %}
+        {% include "_window.html" %}
+    </form>
+</div>
+{% include "_metric_totals.html" %}
+<section class="panel">
+    <h2 class="heading">Average time</h2>
+    <div class="plot" id="average-chart" data-chart="{{ self.detail_average_chart_data_json() }}"></div>
+</section>
+<section class="panel">
+    <div class="row heading">
+        <h2>Total executions</h2>
+        <div class="actions legend">
+            <span>Succeeded</span><span>Failed</span><span>Panicked</span>
         </div>
-
-        {% include "_tabs.html" %}
-
-        <div class="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4 mb-6">
-            <div>
-                <a href="{{ base_path }}/metrics?minutes={{ metrics.minutes }}" class="text-sm text-gray-400 hover:text-gray-200">&larr; Metrics</a>
-                <h2 class="mt-2 text-lg font-semibold font-mono break-all">{{ metrics.identity.worker }}</h2>
-            </div>
-            <form method="GET" action="{{ base_path }}/metrics/job" class="flex items-center gap-2 text-sm">
-                <input type="hidden" name="worker" value="{{ metrics.identity.worker }}">
-                <label for="minutes" class="text-gray-400">Window</label>
-                <select id="minutes" name="minutes" class="bg-gray-900 border border-gray-800 rounded px-3 py-1.5 text-gray-200" onchange="this.form.submit()">
-                    <option value="60" {% if metrics.minutes == 60 %}selected{% endif %}>60 minutes</option>
-                    <option value="120" {% if metrics.minutes == 120 %}selected{% endif %}>2 hours</option>
-                    <option value="240" {% if metrics.minutes == 240 %}selected{% endif %}>4 hours</option>
-                    <option value="480" {% if metrics.minutes == 480 %}selected{% endif %}>8 hours</option>
-                    <option value="1440" {% if metrics.minutes == 1440 %}selected{% endif %}>24 hours</option>
-                </select>
-            </form>
-        </div>
-
-        <div class="grid grid-cols-2 sm:grid-cols-5 gap-4 mb-8">
-            <div class="bg-gray-900 rounded-lg p-4 border border-gray-800">
-                <div class="text-xs text-gray-400 uppercase tracking-wide mb-1">Processed</div>
-                <div class="text-2xl font-semibold text-green-400">{{ metrics.totals.processed|format_number_u64 }}</div>
-            </div>
-            <div class="bg-gray-900 rounded-lg p-4 border border-gray-800">
-                <div class="text-xs text-gray-400 uppercase tracking-wide mb-1">Failed</div>
-                <div class="text-2xl font-semibold text-red-400">{{ metrics.totals.failed|format_number_u64 }}</div>
-            </div>
-            <div class="bg-gray-900 rounded-lg p-4 border border-gray-800">
-                <div class="text-xs text-gray-400 uppercase tracking-wide mb-1">Succeeded</div>
-                <div class="text-2xl font-semibold text-emerald-400">{{ metrics.totals.succeeded|format_number_u64 }}</div>
-            </div>
-            <div class="bg-gray-900 rounded-lg p-4 border border-gray-800">
-                <div class="text-xs text-gray-400 uppercase tracking-wide mb-1">Total Time</div>
-                <div class="text-2xl font-semibold text-blue-400">{{ metrics.totals.execution_ms|format_duration_ms }}</div>
-            </div>
-            <div class="bg-gray-900 rounded-lg p-4 border border-gray-800">
-                <div class="text-xs text-gray-400 uppercase tracking-wide mb-1">Avg Time</div>
-                <div class="text-2xl font-semibold text-purple-400">{{ metrics.totals.average_execution_ms()|format_duration_ms_f64 }}</div>
-            </div>
-        </div>
-
-        <section class="space-y-6 mb-10">
-            <div>
-                <h2 class="text-lg font-semibold mb-4">Average Time</h2>
-                <div class="relative bg-gray-900 border border-gray-800 rounded-lg p-4">
-                    <div id="average-chart" class="w-full h-[300px]"></div>
-                </div>
-            </div>
-            <div>
-                <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
-                    <h2 class="text-lg font-semibold">Total Executions</h2>
-                    <div class="flex flex-wrap gap-x-4 gap-y-2 text-xs text-gray-400">
-                        <span class="inline-flex items-center gap-2"><span class="h-2 w-2 rounded-full bg-emerald-400"></span>Succeeded</span>
-                        <span class="inline-flex items-center gap-2"><span class="h-2 w-2 rounded-full bg-red-500"></span>Failed</span>
-                        <span class="inline-flex items-center gap-2"><span class="h-2 w-2 rounded-full bg-black ring-1 ring-gray-500"></span>Panicked</span>
-                    </div>
-                </div>
-                <div class="relative bg-gray-900 border border-gray-800 rounded-lg p-4">
-                    <div id="executions-chart" class="w-full h-[300px]"></div>
-                </div>
-            </div>
-        </section>
-
-        <section>
-            <h2 class="text-lg font-semibold mb-4">Histogram</h2>
-            <div class="bg-gray-900 border border-gray-800 rounded-lg p-4">
-                <div class="space-y-2">
-                    {% for bucket in &metrics.histogram %}
-                    <div class="grid grid-cols-[4.5rem_1fr_5rem] items-center gap-3 text-sm">
-                        <div class="text-gray-400 font-mono text-xs">{{ bucket.label }}</div>
-                        <div class="h-5 bg-gray-950 rounded border border-gray-800 overflow-hidden">
-                            <div class="h-full bg-blue-500/70" style="width: {{ self.histogram_width(&bucket.count) }}"></div>
-                        </div>
-                        <div class="text-right text-gray-300 font-mono text-xs">{{ bucket.count|format_number_u64 }}</div>
-                    </div>
-                    {% endfor %}
-                </div>
-            </div>
-        </section>
     </div>
-
-    {% include "_charts.html" %}
-    <script>
-        window.addEventListener('DOMContentLoaded', function () {
-            if (typeof uPlot === 'undefined') {
-                return;
-            }
-
-            function formatMillis(value) {
-                if (value >= 1000) {
-                    return (value / 1000).toFixed(2) + 's';
-                }
-                return value.toFixed(0) + 'ms';
-            }
-
-            var average = {{ self.detail_average_chart_data_json()|safe }};
-            oxanaCharts.renderChart('average-chart', {
-                timestamps: average[0],
-                series: [{ label: 'Avg', data: average[1], color: '#c084fc', fill: 'rgba(192, 132, 252, 0.10)' }]
-            }, formatMillis, function (idx) {
-                return [{ label: 'Avg', value: formatMillis(average[1][idx]) }];
-            });
-            var executions = {{ self.detail_total_chart_data_json()|safe }};
-            oxanaCharts.renderStackedChart('executions-chart', {
-                timestamps: executions[0],
-                series: [
-                    { label: 'Succeeded', data: executions[1], color: '#34d399' },
-                    { label: 'Failed', data: executions[2], color: '#ef4444' },
-                    { label: 'Panicked', data: executions[3], color: '#000000', border: '#6b7280' }
-                ]
-            }, 'Total executions by minute', function (idx, total) {
-                return [
-                    { label: 'Succeeded', value: oxanaCharts.formatCount(executions[1][idx] || 0) },
-                    { label: 'Failed', value: oxanaCharts.formatCount(executions[2][idx] || 0) },
-                    { label: 'Panicked', value: oxanaCharts.formatCount(executions[3][idx] || 0) },
-                    { label: 'Total', value: oxanaCharts.formatCount(total) }
-                ];
-            });
-        });
-    </script>
-</body>
-</html>
+    <div class="plot" id="executions-chart" data-chart="{{ self.detail_total_chart_data_json() }}"></div>
+</section>
+<section class="panel">
+    <h2 class="heading">Histogram</h2>
+    <div class="histogram">
+        {% for bucket in &metrics.histogram %}
+        <div>
+            <span>{{ bucket.label }}</span>
+            <div class="track"><div style="width: {{ self.histogram_width(&bucket.count) }}"></div></div>
+            <span>{{ bucket.count|format_number_u64 }}</span>
+        </div>
+        {% endfor %}
+    </div>
+</section>
+<script src="{{ base_path }}/assets/charts.js" type="module"></script>
+{% endblock %}

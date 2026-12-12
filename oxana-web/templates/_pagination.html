@@ -1,0 +1,12 @@
+<div class="actions pagination">
+    {% if page.number > 1 %}
+    <a class="btn" href="?page={{ page.number - 1 }}">&larr; Prev</a>
+    {% else %}
+    <span class="btn" aria-disabled="true">&larr; Prev</span>
+    {% endif %}
+    {% if page.has_next %}
+    <a class="btn" href="?page={{ page.number + 1 }}">Next &rarr;</a>
+    {% else %}
+    <span class="btn" aria-disabled="true">Next &rarr;</span>
+    {% endif %}
+</div>
