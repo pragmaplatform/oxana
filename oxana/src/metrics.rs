@@ -452,11 +452,35 @@ pub(crate) fn metric_minutes(now_ts: i64, query: JobMetricsQuery) -> Vec<i64> {
     (start_minute..=end_minute).collect()
 }
 
+/// Each `HMGET` row has the same field order as `JOB_METRIC_KEYS`, including missing values.
+pub(crate) fn aggregate_worker_counters(
+    minutes: &[i64],
+    rows: Vec<Vec<Option<i64>>>,
+) -> (JobMetricsTotals, Vec<JobMetricsPoint>) {
+    let mut totals = JobMetricsTotals::default();
+    let mut series = Vec::with_capacity(minutes.len());
+    for (minute, row) in minutes.iter().zip(rows) {
+        let mut point = JobMetricsPoint {
+            timestamp: minute * 60,
+            ..JobMetricsPoint::default()
+        };
+        for (metric, value) in JOB_METRIC_KEYS.into_iter().zip(row) {
+            if let Some(value) = value.and_then(|value| u64::try_from(value).ok()) {
+                point.add_metric(metric, value);
+                totals.add_metric(metric, value);
+            }
+        }
+        point.finalize();
+        series.push(point);
+    }
+    totals.finalize();
+    (totals, series)
+}
+
 #[must_use]
 pub(crate) fn aggregate_counter_hashes(
     minutes: &[i64],
     hashes: Vec<HashMap<String, i64>>,
-    filter: Option<&MetricIdentity>,
 ) -> JobMetricsAggregation {
     let mut aggregation = JobMetricsAggregation {
         series: minutes
@@ -468,13 +492,7 @@ pub(crate) fn aggregate_counter_hashes(
             .collect(),
         ..JobMetricsAggregation::default()
     };
-    let worker_series_template: Vec<JobMetricsPoint> = minutes
-        .iter()
-        .map(|minute| JobMetricsPoint {
-            timestamp: minute * 60,
-            ..JobMetricsPoint::default()
-        })
-        .collect();
+    let worker_series_template = aggregation.series.clone();
     let mut workers: HashMap<MetricIdentity, WorkerMetricsSummaryBuilder> = HashMap::new();
 
     for (idx, hash) in hashes.into_iter().enumerate() {
@@ -486,9 +504,6 @@ pub(crate) fn aggregate_counter_hashes(
             let Some((identity, metric)) = split_metric_field(&field) else {
                 continue;
             };
-            if filter.is_some_and(|expected| expected != &identity) {
-                continue;
-            }
 
             let value = u64::try_from(raw_value).unwrap_or_default();
             point.add_metric(metric, value);
@@ -542,7 +557,7 @@ pub(crate) fn queue_metric_field(queue: &str, metric: &str) -> String {
 
 #[must_use]
 pub(crate) fn aggregate_queue_counter_hashes(
-    hashes: Vec<HashMap<String, i64>>,
+    hashes: impl IntoIterator<Item = HashMap<String, i64>>,
 ) -> HashMap<String, QueueCounterTotals> {
     let mut queues = HashMap::new();
 
@@ -802,7 +817,7 @@ mod tests {
         second_hash.insert(other.metric_field(METRIC_PANICKED_EXECUTIONS), 1);
         second_hash.insert(other.metric_field(METRIC_EXECUTION_MS), 100);
 
-        let aggregation = aggregate_counter_hashes(&minutes, hashes.clone(), None);
+        let aggregation = aggregate_counter_hashes(&minutes, hashes);
         assert_eq!(aggregation.totals.processed, 5);
         assert_eq!(aggregation.totals.failed, 2);
         assert_eq!(aggregation.totals.panicked, 1);
@@ -837,22 +852,26 @@ mod tests {
         assert_eq!(second_worker.totals.panicked_executions, 1);
         assert_eq!(second_worker.totals.failed_executions_without_panics(), 0);
 
-        let filtered = aggregate_counter_hashes(&minutes, hashes, Some(&identity));
-        assert_eq!(filtered.totals.processed, 3);
-        assert_eq!(filtered.totals.failed, 1);
-        assert_eq!(filtered.totals.succeeded, 2);
-        assert_eq!(filtered.totals.successful_executions, 2);
-        assert_eq!(filtered.totals.execution_ms, 250);
-        assert_eq!(filtered.workers.len(), 1);
-        let filtered_worker = filtered
-            .workers
-            .first()
-            .expect("filtered worker summary should exist");
-        let empty_point = filtered_worker
-            .series
-            .get(1)
-            .expect("filtered worker should have a second series point");
-        assert_eq!(empty_point.processed, 0);
+        assert_eq!(first_worker.series.get(1).unwrap().processed, 0);
+    }
+
+    #[test]
+    fn worker_counters_preserve_empty_minutes_and_legacy_execution_counts() {
+        let rows = vec![
+            vec![Some(3), Some(1), None, None, None, None, Some(250)],
+            vec![None; JOB_METRIC_KEYS.len()],
+        ];
+        let (totals, series) = aggregate_worker_counters(&[10, 11], rows);
+        assert_eq!(totals.processed, 3);
+        assert_eq!(totals.failed, 1);
+        assert_eq!(totals.succeeded, 2);
+        assert_eq!(totals.successful_executions, 2);
+        assert_eq!(totals.execution_ms, 250);
+        assert_eq!(series.len(), 2);
+        assert_eq!(series.first().unwrap().successful_executions, 2);
+        let empty = series.last().unwrap();
+        assert_eq!(empty.timestamp, 660);
+        assert_eq!(empty.processed, 0);
     }
 
     #[test]
