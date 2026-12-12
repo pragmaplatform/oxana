@@ -15,6 +15,17 @@ All notable changes to this project will be documented in this file.
 - Update `uuid` from 1.29.0 to 1.29.3.
 - Update `syn` from 3.0.9 to 3.0.10, `trybuild` (dev) from 1.0.122 to 1.0.126, and `rand` (dev) from 0.10.3 to 0.10.4.
 - Refresh 35 other locked dependency versions, mostly patch updates, and add 15 transitive package entries. Compatible minor updates include `cc`, `http`, and `hyper`.
+- Batch Redis writes for ordinary jobs. Enqueuing 100 jobs on one queue now takes 2 Redis commands instead of 200. Median time fell 42.0% in nine paired runs of release builds against local Redis.
+- Batch metrics reads and skip unused queue-length history. In the same benchmark, median time fell 18.9% for 60 minutes of worker metrics, 24.6% for all queue stats and 40.5% for stats filtered to 250 queues.
+
+### Fixed
+
+- Reuse one Redis connection to list queued, retry and scheduled jobs so nonempty pages work with a single-connection pool. Listing 25 queued jobs took 13.9% less time in the local benchmark with the default pool.
+
+### Compatibility
+
+- `Storage::job_metrics_for` now reads worker counters with `HMGET`. Redis ACLs must allow `HMGET` as well as `HGET`, including for dedicated stats credentials.
+- `Storage::stats`, `Storage::stats_queues` and `Storage::stats_queues_for` now use only the first historical queue length in the rate window. Malformed intermediate queue lengths no longer raise an error.
 
 ## [2.6.0] - 2026-11-24
 

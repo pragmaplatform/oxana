@@ -132,7 +132,7 @@ async fn pop_queue_message_w_throttle(
     throttle: &QueueThrottle,
     fallback_wait: Duration,
 ) -> Result<Option<JobId>, PopError> {
-    let pool = storage.pool().await.map_err(PopError::BeforeClaim)?;
+    let pool = storage.pool();
     let throttler = Throttler::new(pool, queue_key, throttle.limit, throttle.window_ms);
 
     let state = throttler.state().await.map_err(PopError::BeforeClaim)?;
