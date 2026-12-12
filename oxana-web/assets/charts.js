@@ -43,6 +43,21 @@ function svgElement(parent, tag, attributes) {
     return node;
 }
 
+export function stackedBar(series, index, top) {
+    const segments = [];
+    const markers = [];
+    let total = 0;
+    for (const { data, color } of series) {
+        const value = data[index];
+        if (!value) continue;
+        total += value;
+        const height = (value * 160) / top;
+        segments.push({ y: 160 - (total * 160) / top, height, fill: color });
+        if (height < 1) markers.push(color);
+    }
+    return { segments, markers };
+}
+
 function renderChart(plot) {
     const { timestamps, series, stacked, format = (n) => n.toLocaleString() } = chartData(plot);
     if (!timestamps.length || !series.length) {
@@ -91,26 +106,16 @@ function renderChart(plot) {
         s.color ??= `var(--chart-${palette[index % palette.length]})`;
     });
     if (stacked) {
+        svg.setAttribute('overflow', 'visible');
         const width = Math.min(18, step * 0.72);
         timestamps.forEach((_, i) => {
-            const segments = series.filter((s) => s.data[i] > 0);
-            if (!segments.length) return;
-            // Reserve a pixel for each nonzero segment, even at the top of a full bar.
-            const mark = Math.min(1, 160 / segments.length);
-            let bottom = 160;
-            let total = 0;
-            segments.forEach((s, index) => {
-                total += s.data[i];
-                const reserved = (segments.length - index - 1) * mark;
-                const edge = Math.max(reserved, Math.min(bottom - mark, y(total)));
-                svgElement(svg, 'rect', {
-                    x: x(i) - width / 2,
-                    y: edge,
-                    width,
-                    height: bottom - edge,
-                    fill: s.color,
-                });
-                bottom = edge;
+            const left = x(i) - width / 2;
+            const { segments, markers } = stackedBar(series, i, top);
+            for (const segment of segments) svgElement(svg, 'rect', { x: left, width, ...segment });
+            // Share the space below the baseline without adding height to the stack.
+            markers.forEach((fill, j) => {
+                const size = width / markers.length;
+                svgElement(svg, 'rect', { x: left + j * size, y: 163, width: size, height: 3, fill });
             });
         });
     } else {
@@ -202,4 +207,4 @@ function renderChart(plot) {
     });
 }
 
-document.querySelectorAll('[data-chart]').forEach(renderChart);
+globalThis.document?.querySelectorAll('[data-chart]').forEach(renderChart);

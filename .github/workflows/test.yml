@@ -47,6 +47,7 @@ jobs:
 
       - name: Test
         run: |
+          node --test oxana-web/tests/charts.test.mjs
           cargo check -p oxana --no-default-features
           cargo test -p oxana --lib --test panic_reporting --no-default-features
           cargo check -p oxana --no-default-features --features sentry

@@ -129,7 +129,17 @@ mod tests {
 
     #[tokio::test]
     async fn dashboard_assets_are_served_under_the_mount_path() {
-        let app = Router::new().nest("/admin/jobs", super::assets());
+        for mount in ["/", "", "/oxana", "/admin/jobs/"] {
+            let app = if mount.is_empty() || mount == "/" {
+                super::assets()
+            } else {
+                Router::new().nest(mount, super::assets())
+            };
+            check_assets(app, mount.trim_end_matches('/')).await;
+        }
+    }
+
+    async fn check_assets(app: Router, prefix: &str) {
         for (file, mime) in [
             ("logo-light.svg", "image/svg+xml"),
             ("logo-dark.svg", "image/svg+xml"),
@@ -141,7 +151,7 @@ mod tests {
             let response = app
                 .clone()
                 .oneshot(
-                    Request::get(format!("/admin/jobs/assets/{file}"))
+                    Request::get(format!("{prefix}/assets/{file}"))
                         .body(Body::empty())
                         .unwrap(),
                 )

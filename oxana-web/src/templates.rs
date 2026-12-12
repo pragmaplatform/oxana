@@ -107,7 +107,7 @@ fn state_class_for(
 fn queue_action_path(base_path: &str, key: &str, action: &str) -> String {
     format!(
         "{}/queues/{}/{}",
-        base_path,
+        base_path.trim_end_matches('/'),
         urlencoding::encode(key),
         action
     )
@@ -262,7 +262,7 @@ impl QueuesTemplate {
     pub fn sort_href(&self, col: &str) -> String {
         format!(
             "{}/queues?sort={}&dir={}&minutes={}",
-            self.base_path,
+            self.base_path.trim_end_matches('/'),
             col,
             self.next_dir(col),
             self.queue_lengths.minutes
@@ -469,17 +469,31 @@ mod tests {
     }
 
     #[test]
-    fn overview_links_point_to_root_when_the_dashboard_is_not_nested() {
+    fn dashboard_links_preserve_the_mount_and_join_child_paths_once() {
         let mut template = queues_template(oxana::QueueLengthMetricsSnapshot {
             starts_at: 0,
             ends_at: 0,
             minutes: 60,
             queues: Vec::new(),
         });
-        template.base_path.clear();
-        let html = template.render().unwrap();
-        assert_eq!(html.matches(r#"href="/""#).count(), 2);
-        assert!(html.contains(r#"href="/queues" aria-current="page""#));
+        template.stats.queues.push(queue_stats("emails"));
+        for (mount, home, prefix) in [
+            ("/", "/", ""),
+            ("", "/", ""),
+            ("/oxana", "/oxana", "/oxana"),
+            ("/admin/jobs/", "/admin/jobs/", "/admin/jobs"),
+        ] {
+            template.base_path = mount.to_string();
+            let html = template.render().unwrap();
+            assert_eq!(html.matches(&format!(r#"href="{home}""#)).count(), 2);
+            assert!(html.contains(&format!(r#"href="{prefix}/queues" aria-current="page""#)));
+            assert!(html.contains(&format!(r#"action="{prefix}/queues""#)));
+            assert!(html.contains(&format!(r#"href="{prefix}/queues/emails""#)));
+            assert!(html.contains(&format!(r#"href="{prefix}/queues?sort=key"#)));
+            assert!(html.contains(&format!(r#"href="{prefix}/assets/dashboard.css""#)));
+            assert!(html.contains(&format!(r#"src="{prefix}/assets/charts.js""#)));
+            assert!(html.contains(&format!(r#"src="{prefix}/assets/logo-light.svg""#)));
+        }
     }
 
     #[test]
@@ -554,7 +568,7 @@ impl MetricsTemplate {
     pub fn sort_href(&self, col: &str) -> String {
         format!(
             "{}/metrics?sort={}&dir={}&minutes={}",
-            self.base_path,
+            self.base_path.trim_end_matches('/'),
             col,
             self.next_dir(col),
             self.metrics.minutes

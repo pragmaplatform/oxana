@@ -1,5 +1,5 @@
 {% macro tab(path, label, icon) %}
-<a href="{% if path == "" %}{{ base_path|assigned_or("/") }}{% else %}{{ base_path }}{{ path }}{% endif %}"{% if active_tab == path %} aria-current="page"{% endif %}>
+<a href="{% if path == "" %}{{ self.base_path|assigned_or("/") }}{% else %}{{ base_path }}{{ path }}{% endif %}"{% if active_tab == path %} aria-current="page"{% endif %}>
     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="{{ icon }}"/></svg>
     {{ label }}
 </a>

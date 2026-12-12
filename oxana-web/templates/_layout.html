@@ -1,5 +1,6 @@
 <!doctype html>
 <html lang="en">
+{% let base_path = self.base_path.trim_end_matches('/') %}
 <head>
     <meta charset="utf-8">
     <meta name="color-scheme" content="light dark">
@@ -12,7 +13,7 @@
 <body>
     <header>
         <div class="wrap bar row">
-            <a class="brand" href="{{ base_path|assigned_or("/") }}">
+            <a class="brand" href="{{ self.base_path|assigned_or("/") }}">
                 <picture>
                     <source media="(prefers-color-scheme: dark)" srcset="{{ base_path }}/assets/logo-dark.svg">
                     <img src="{{ base_path }}/assets/logo-light.svg" width="32" height="32" alt="">
