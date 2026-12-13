@@ -135,7 +135,7 @@ async fn pop_queue_message_w_throttle(
     let pool = storage.pool();
     let throttler = Throttler::new(pool, queue_key, throttle.limit, throttle.window_ms);
 
-    let state = throttler.state().await.map_err(PopError::BeforeClaim)?;
+    let mut state = throttler.state().await.map_err(PopError::BeforeClaim)?;
 
     if state.is_allowed
         && let Some(job_id) = claim_job(storage, queue_key).await?
@@ -145,16 +145,30 @@ async fn pop_queue_message_w_throttle(
             .await
             .map_err(PopError::Claim)?
             .and_then(|envelope| envelope.meta.throttle_cost);
-        throttler.consume(cost).await.map_err(PopError::Claim)?;
-        return Ok(Some(job_id));
+        // A peer may have reserved capacity since preflight.
+        state = throttler.consume(cost).await.map_err(PopError::Claim)?;
+        if state.is_allowed {
+            return Ok(Some(job_id));
+        }
+        tracing::trace!(
+            queue_key,
+            requests = state.requests,
+            "Returning throttled job"
+        );
+        storage
+            .return_throttled_job(queue_key, &job_id)
+            .await
+            .map_err(PopError::Claim)?;
     }
 
-    let wait = state
-        .throttled_for
-        .and_then(|millis| u64::try_from(millis).ok())
-        .map_or(fallback_wait, Duration::from_millis);
-    sleep(wait).await;
+    sleep(throttle_wait(state.throttled_for, fallback_wait)).await;
     Ok(None)
+}
+
+fn throttle_wait(millis: Option<i64>, fallback: Duration) -> Duration {
+    millis
+        .and_then(|ms| u64::try_from(ms).ok())
+        .map_or(fallback, Duration::from_millis)
 }
 
 async fn claim_job(storage: &StorageInternal, queue_key: &str) -> Result<Option<JobId>, PopError> {
@@ -180,6 +194,48 @@ mod tests {
     use crate::test_helper::random_string;
     use crate::worker_event::WorkerJob;
     use crate::{QueueConfig, QueueRuntimeConfig, Storage, StorageBuilderTimeouts};
+
+    #[tokio::test]
+    async fn dispatcher_waits_if_a_peer_reserves_after_preflight() -> TestResult {
+        use crate::test_helper::{redis_pool, redis_proxy::RedisProxy};
+        #[derive(serde::Serialize)]
+        struct Job;
+        impl crate::Job for Job {}
+
+        let queue = random_string();
+        let storage = super::StorageInternal::new(redis_pool().await?, Some(random_string()));
+        let job = crate::JobEnvelope::new(queue.clone(), Job)?;
+        storage.enqueue(job.clone()).await?;
+        let proxy = RedisProxy::pause_once(vec!["LMOVE".into()]).await?;
+        let other =
+            super::StorageInternal::new(proxy.pool.clone(), Some(storage.namespace().into()));
+        let throttle = super::QueueThrottle {
+            limit: 1,
+            window_ms: 60000,
+        };
+        let pop =
+            super::pop_queue_message_w_throttle(&other, &queue, &throttle, Duration::from_secs(1));
+        tokio::pin!(pop);
+        tokio::select! {
+            result = &mut pop => panic!("unexpected early result {result:?}"),
+            result = tokio::time::timeout(Duration::from_secs(5), proxy.wait_until_paused()) => result?,
+        }
+        let peer = super::Throttler::new(storage.pool(), &queue, 1, 60000);
+        assert!(peer.consume(None).await?.is_allowed);
+        proxy.resume();
+        let returned = async {
+            while storage.enqueued_count(&queue).await.unwrap() == 0 {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            result = &mut pop => panic!("unexpected dispatch {result:?}"),
+            result = tokio::time::timeout(Duration::from_secs(5), returned) => result?,
+        }
+        assert_eq!(storage.dequeue(&queue).await?, Some(job.id));
+        assert_eq!(peer.state().await?.requests, 1);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn cancelled_dispatcher_does_not_acquire_available_capacity() {

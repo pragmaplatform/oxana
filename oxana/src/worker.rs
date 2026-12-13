@@ -108,7 +108,7 @@ pub trait Worker<Args: Send + 'static>: Send + Sync {
         // 5 -> 78125 seconds
         // 6 -> 390625 seconds
         // 7 -> 1953125 seconds
-        u64::pow(5, retries + 2)
+        5_u64.saturating_pow(retries.saturating_add(2))
     }
 
     /// 6 part cron schedule: "* * * * * *"
@@ -342,6 +342,13 @@ mod processable_tests {
         async fn process(&self, _job: LogJob, _ctx: &JobContext) -> Result<(), Self::Error> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn default_retry_delay_saturates_instead_of_wrapping() {
+        assert_eq!(LogWorker.retry_delay(&LogJob, 0), 25);
+        assert_eq!(LogWorker.retry_delay(&LogJob, 26), u64::MAX);
+        assert_eq!(LogWorker.retry_delay(&LogJob, u32::MAX), u64::MAX);
     }
 
     #[test]

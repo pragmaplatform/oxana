@@ -93,6 +93,20 @@ async fn throttle_consume_error_is_recovered() -> TestResult {
     recovers_after_claim_error(Fault::ThrottleConsume, false).await
 }
 
+fn throttle_prefix(queue: &str, cost: u64) -> Vec<String> {
+    vec![
+        "EVALSHA".into(),
+        deadpool_redis::redis::Script::new(include_str!("../../src/consume_throttle.lua"))
+            .get_hash()
+            .into(),
+        "1".into(),
+        format!("oxana:throttler:{queue}"),
+        "1000".into(),
+        "100".into(),
+        cost.to_string(),
+    ]
+}
+
 #[tokio::test]
 async fn throttle_state_error_before_claim_is_retried() -> TestResult {
     let pool = setup();
@@ -103,11 +117,7 @@ async fn throttle_state_error_before_claim_is_retried() -> TestResult {
     let job_id = storage
         .enqueue(RecoveryQueue(queue.clone()), RecoveryJob { block: false })
         .await?;
-    let proxy = RedisProxy::start(
-        vec!["ZCARD".into(), format!("oxana:throttler:{queue}")],
-        false,
-    )
-    .await?;
+    let proxy = RedisProxy::start(throttle_prefix(&queue, 0), false).await?;
     let runtime_storage = Storage::builder()
         .namespace(storage.namespace())
         .build_from_pool(proxy.pool.clone())?;
@@ -258,7 +268,7 @@ async fn recovers_after_claim_error(fault: Fault, active_handler: bool) -> TestR
         Fault::Payload | Fault::ThrottledPayload => {
             vec!["HGET".into(), format!("{namespace}:jobs"), job_id.clone()]
         }
-        Fault::ThrottleConsume => vec!["ZADD".into(), format!("oxana:throttler:{queue}")],
+        Fault::ThrottleConsume => throttle_prefix(&queue, 1),
     };
     let proxy = RedisProxy::start(prefix, matches!(fault, Fault::ClaimReply)).await?;
     let runtime_storage = Storage::builder()

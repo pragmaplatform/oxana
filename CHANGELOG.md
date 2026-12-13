@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Reserve throttle capacity atomically across dispatchers, account for cron job cost, and wait only until enough capacity is available. Jobs costing more than the limit use a full empty window.
+- Remember each cron occurrence through an hour after its due time, interrupt long ticks on shutdown, and keep workers running after finite schedules end. Saturate very large default retry delays.
+- Existing Redis keys, throttle entries and job payloads are unchanged. Cron adds expiring occurrence markers. Upgrade all schedulers and dispatchers for consistent duplicate suppression and rate limits.
+
 ## [2.8.0] - 2026-12-13
 
 Oxana 2.8.0 is a minor release that adds a redesigned dashboard and theme controls. The public Rust API and host configuration are unchanged.

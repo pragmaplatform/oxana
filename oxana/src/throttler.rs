@@ -27,83 +27,35 @@ impl Throttler {
     }
 
     pub async fn consume(&self, cost: Option<u64>) -> Result<ThrottlerState, OxanaError> {
+        static CONSUME: std::sync::LazyLock<redis::Script> =
+            std::sync::LazyLock::new(|| redis::Script::new(include_str!("consume_throttle.lua")));
         let mut redis = self.redis_pool.get().await?;
-        let current_time = u64::try_from(chrono::Utc::now().timestamp_micros())?;
-        let state = self.state_w_conn(&mut redis).await?;
-
-        if state.is_allowed {
-            let effective_cost = cost.unwrap_or(1);
-
-            if effective_cost == 0 {
-                return Ok(state);
-            }
-
-            let members: Vec<(u64, String)> = (0..effective_cost)
-                .map(|_| (current_time, Uuid::new_v4().to_string()))
-                .collect();
-
-            let mut pipe = redis::pipe();
-            pipe.zadd_multiple(&self.key, &members)
-                .pexpire(&self.key, self.window_ms);
-            let (updated, _): (u64, ()) = pipe.query_async(&mut redis).await?;
-
-            Ok(ThrottlerState {
-                requests: state.requests + updated,
-                ..state
-            })
-        } else {
-            Ok(state)
+        // Oversized jobs reserve an entire empty window so they can still run.
+        let cost = cost.unwrap_or(1).min(self.limit);
+        let mut request = CONSUME.prepare_invoke();
+        request
+            .key(&self.key)
+            .arg(self.window_ms)
+            .arg(self.limit)
+            .arg(cost);
+        for _ in 0..cost {
+            request.arg(Uuid::new_v4().to_string());
         }
+        let (is_allowed, requests, wait): (bool, u64, Option<i64>) =
+            request.invoke_async(&mut *redis).await?;
+        Ok(ThrottlerState {
+            requests,
+            is_allowed,
+            throttled_for: wait,
+        })
     }
 
     pub async fn state(&self) -> Result<ThrottlerState, OxanaError> {
-        let mut redis = self.redis_pool.get().await?;
-        self.state_w_conn(&mut redis).await
-    }
-
-    async fn state_w_conn(
-        &self,
-        redis: &mut deadpool_redis::Connection,
-    ) -> Result<ThrottlerState, OxanaError> {
-        let now = chrono::Utc::now().timestamp_micros();
-        let window_start = now - self.window_micros();
-
-        let (_, first, request_count): ((), Vec<(String, f64)>, u64) = redis::pipe()
-            .zrembyscore(&self.key, 0, window_start)
-            .zrange_withscores(&self.key, 0, 0)
-            .zcard(&self.key)
-            .query_async(&mut *redis)
-            .await?;
-
-        let accurate_window_start = if let Some((_, score)) = first.first() {
-            Some(*score as i64)
-        } else {
-            None
-        };
-
-        let is_allowed = request_count < self.limit;
-
-        let throttled_for_micros = if is_allowed {
-            None
-        } else {
-            accurate_window_start.map(|start| now - start + self.window_micros())
-        };
-
-        let throttled_for = throttled_for_micros.map(|micros| micros / 1000 + 1);
-
-        Ok(ThrottlerState {
-            requests: request_count,
-            is_allowed,
-            throttled_for,
-        })
+        self.consume(Some(0)).await
     }
 
     fn build_key(key: &str) -> String {
         format!("oxana:throttler:{key}")
-    }
-
-    fn window_micros(&self) -> i64 {
-        self.window_ms * 1000
     }
 }
 
@@ -146,12 +98,53 @@ mod tests {
         let state = rate_limiter.consume(None).await?;
         assert!(!state.is_allowed);
         assert!(state.throttled_for.is_some());
-        assert!(state.throttled_for.unwrap_or(0) >= 60000);
+        assert!((1..=60000).contains(&state.throttled_for.unwrap_or(0)));
         let state = rate_limiter.consume(None).await?;
         assert!(!state.is_allowed);
         assert!(state.throttled_for.is_some());
-        assert!(state.throttled_for.unwrap_or(0) >= 60000);
+        assert!((1..=60000).contains(&state.throttled_for.unwrap_or(0)));
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn concurrent_consumers_reserve_the_entire_cost() -> TestResult {
+        let pool = redis_pool().await?;
+        let key = random_string();
+        let a = Throttler::new(pool.clone(), &key, 4, 60000);
+        let b = Throttler::new(pool, &key, 4, 60000);
+        let (first, second) = tokio::try_join!(a.consume(Some(3)), b.consume(Some(3)))?;
+        assert_ne!(first.is_allowed, second.is_allowed);
+        assert_eq!(a.state().await?.requests, 3);
+        assert!(a.consume(Some(1)).await?.is_allowed);
+        assert_eq!(a.state().await?.requests, 4);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn throttle_wait_is_the_remaining_window() -> TestResult {
+        use deadpool_redis::redis::AsyncCommands;
+        let pool = redis_pool().await?;
+        let mut redis = pool.get().await?;
+        let throttler = Throttler::new(pool, &random_string(), 2, 60000);
+        let now = chrono::Utc::now().timestamp_micros();
+        let _: () = redis
+            .zadd_multiple(
+                &throttler.key,
+                &[(now - 30_000_000, "a"), (now - 10_000_000, "b")],
+            )
+            .await?;
+        assert!((1..=30000).contains(&throttler.state().await?.throttled_for.unwrap()));
+        let wait = throttler.consume(Some(2)).await?.throttled_for.unwrap();
+        assert!((40000..=50000).contains(&wait));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn oversized_job_requires_an_empty_window() -> TestResult {
+        let throttler = Throttler::new(redis_pool().await?, &random_string(), 2, 60000);
+        assert_eq!(throttler.consume(Some(3)).await?.requests, 2);
+        assert!(!throttler.consume(Some(3)).await?.is_allowed);
         Ok(())
     }
 
