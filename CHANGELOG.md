@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- `oxana-web` now always uses the dark theme. The dashboard no longer shows a theme selector and ignores saved theme preferences. This UI-only change leaves the Rust API and host configuration unchanged.
+
 ### Documentation
 
 - Add a GitHub Pages site with a quick start and an overview of the `oxana-web` dashboard. No compatibility changes.
