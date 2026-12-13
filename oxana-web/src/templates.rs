@@ -1361,6 +1361,8 @@ mod job_card_tests {
 
         assert!(rendered.contains("action=\"/admin/dead/revive_all\""));
         assert!(rendered.contains(">Revive All</button>"));
+        assert!(rendered.contains(r#"name="id""#));
+        assert!(rendered.contains(r#"name="created_at""#));
         assert!(rendered.contains("confirmReviveAllDead()"));
     }
 

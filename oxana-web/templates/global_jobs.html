@@ -61,6 +61,8 @@
                 data-error="{% match job.meta.error %}{% when Some with (e) %}{{ e }}{% when None %}{% endmatch %}"
             >Copy Error Info</button>
             <form method="POST" action="{{ base_path }}/enqueue" onsubmit="return confirm('Revive job ' + this.elements.namedItem('name').value + '?')">
+                <input type="hidden" name="id" value="{{ job.id }}">
+                <input type="hidden" name="created_at" value="{{ job.meta.created_at }}">
                 <input type="hidden" name="queue" value="{{ job.queue }}">
                 <input type="hidden" name="name" value="{{ job.job.name }}">
                 <input type="hidden" name="args" value="{{ job.job.args }}">

@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep claimed jobs safe from unique replacement and expiration. Record retry due times, honor concurrent deletion, and reject out-of-range enqueue delays. Ordinary enqueue and queue wipe now update payloads and queue membership atomically.
+- Preserve saved state on terminal failure and dashboard revival. Revive each dead entry atomically and count only successful moves. Existing Redis keys, job JSON and dashboard forms remain compatible. Upgrade all producers for claimed-job protection. `try_enqueue` returns `None` when replacement is skipped.
+
 ## [2.8.0] - 2026-12-13
 
 Oxana 2.8.0 is a minor release that adds a redesigned dashboard and theme controls. The public Rust API and host configuration are unchanged.

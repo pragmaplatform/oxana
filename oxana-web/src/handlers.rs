@@ -492,6 +492,12 @@ pub(crate) async fn enqueue_job(
     Extension(state): Extension<OxanaWebState>,
     Form(form): Form<EnqueueJobForm>,
 ) -> Result<Redirect, OxanaWebError> {
+    let redirect = form.redirect.as_deref().unwrap_or("/dead");
+    if let (Some(id), Some(created_at)) = (&form.id, form.created_at) {
+        state.storage.revive_dead_job(id, created_at).await?;
+        return Ok(child_redirect(&state.base_path, redirect));
+    }
+    // Forms rendered before the upgrade only carry the original arguments.
     let envelope = immediate_envelope(
         form.queue,
         form.name,
@@ -502,7 +508,6 @@ pub(crate) async fn enqueue_job(
 
     state.storage.enqueue_envelope(envelope).await?;
 
-    let redirect = form.redirect.as_deref().unwrap_or("/dead");
     Ok(child_redirect(&state.base_path, redirect))
 }
 
@@ -629,6 +634,8 @@ pub(crate) struct MetricDetailParams {
 
 #[derive(Deserialize)]
 pub(crate) struct EnqueueJobForm {
+    id: Option<String>,
+    created_at: Option<i64>,
     queue: String,
     name: String,
     args: String,

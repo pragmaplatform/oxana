@@ -7,6 +7,13 @@ for i, expected in ipairs(types) do
         return redis.error_reply('WRONGTYPE retry transition key is not a ' .. expected)
     end
 end
+-- Recovery may have transferred this job to a different process.
+if not redis.call('lpos', KEYS[3], ARGV[1]) then return nil end
+-- A delete or replacement after the read must win.
+if redis.call('hget', KEYS[1], ARGV[1]) ~= ARGV[4] then
+    redis.call('lrem', KEYS[3], 1, ARGV[1])
+    return nil
+end
 redis.call('hset', KEYS[1], ARGV[1], ARGV[2])
 redis.call('zadd', KEYS[2], ARGV[3], ARGV[1])
 redis.call('lrem', KEYS[3], 1, ARGV[1])

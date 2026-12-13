@@ -523,35 +523,6 @@ impl StorageInternal {
         static ENQUEUE: std::sync::LazyLock<redis::Script> =
             std::sync::LazyLock::new(|| redis::Script::new(include_str!("enqueue.lua")));
 
-        // Ordinary jobs need no uniqueness check or replacement cleanup.
-        if envelopes.iter().all(|envelope| !envelope.meta.unique) {
-            let mut pipe = redis::pipe();
-            pipe.cmd("HSET").arg(&self.keys.jobs);
-            for envelope in envelopes {
-                pipe.arg(&envelope.id).arg(serde_json::to_string(envelope)?);
-            }
-            match destination {
-                JobDestination::Queue => {
-                    // Multi-value LPUSH preserves the order of successive pushes.
-                    for group in envelopes.chunk_by(|a, b| a.queue == b.queue) {
-                        let queue = &group.first().expect("nonempty queue group").queue;
-                        pipe.cmd("LPUSH").arg(self.namespace_queue(queue));
-                        for envelope in group {
-                            pipe.arg(&envelope.id);
-                        }
-                    }
-                }
-                JobDestination::Schedule => {
-                    pipe.cmd("ZADD").arg(&self.keys.schedule);
-                    for envelope in envelopes {
-                        pipe.arg(envelope.meta.scheduled_at).arg(&envelope.id);
-                    }
-                }
-            }
-            pipe.query_async::<()>(redis).await?;
-            return Ok(());
-        }
-
         // Retain request-wide Skip semantics even if a worker finishes a job
         // between chunks. Within an atomic chunk, an earlier occurrence always
         // leaves the ID present, so later Skip occurrences can also be omitted.
@@ -747,7 +718,10 @@ impl StorageInternal {
         if delay_s == 0 {
             self.enqueue(envelope).await
         } else {
-            let time = chrono::Utc::now() + chrono::Duration::seconds(delay_s as i64);
+            let time = chrono::TimeDelta::from_std(Duration::from_secs(delay_s))
+                .ok()
+                .and_then(|delay| chrono::Utc::now().checked_add_signed(delay))
+                .ok_or_else(|| OxanaError::ConfigError("Job delay is out of range".into()))?;
             self.enqueue_at(envelope.with_scheduled_at(time)).await
         }
     }
@@ -790,10 +764,10 @@ impl StorageInternal {
         let now = chrono::Utc::now().timestamp_micros();
         let delay_us = i64::try_from(delay_s.saturating_mul(1_000_000)).unwrap_or(i64::MAX);
         self.reschedule_claimed(&job_id, &self.keys.retry, "retry", |envelope| {
-            (
-                envelope.with_retries_incremented(error),
-                now.saturating_add(delay_us),
-            )
+            let mut envelope = envelope.with_retries_incremented(error);
+            let due = now.saturating_add(delay_us);
+            envelope.meta.scheduled_at = due;
+            (envelope, due)
         })
         .await
     }
@@ -808,7 +782,8 @@ impl StorageInternal {
         update: impl FnOnce(JobEnvelope) -> (JobEnvelope, i64),
     ) -> Result<(), OxanaError> {
         let mut redis = self.claimed_connection(action).await?;
-        let Some(envelope) = self.get_job_w_conn(&mut redis, job_id).await? else {
+        let (Some(raw), Some(envelope)) = self.transition_snapshot(&mut redis, job_id).await?
+        else {
             // Dashboard deletion or retention cleanup can remove a running job.
             // Release its claim without touching a replacement payload or retry.
             // Redis errors still propagate so the runtime stops heartbeating.
@@ -834,6 +809,7 @@ impl StorageInternal {
             .arg(&updated_envelope.id)
             .arg(serde_json::to_string(&updated_envelope)?)
             .arg(score)
+            .arg(raw)
             .invoke_async(&mut *redis)
             .await?;
         Ok(())
@@ -1023,8 +999,17 @@ impl StorageInternal {
     }
 
     pub async fn kill(&self, envelope: &JobEnvelope, error: String) -> Result<(), OxanaError> {
-        let envelope = envelope.clone().with_error(error);
         let mut redis = self.claimed_connection("dead").await?;
+        // State can change while the worker runs. Never archive its initial snapshot.
+        let (raw, current) = self.transition_snapshot(&mut redis, &envelope.id).await?;
+        let Some(current) = current.filter(|job| job.meta.created_at == envelope.meta.created_at)
+        else {
+            let _: usize = redis
+                .lrem(self.current_processing_queue(), 1, &envelope.id)
+                .await?;
+            return Ok(());
+        };
+        let envelope = current.with_error(error);
         static KILL: std::sync::LazyLock<redis::Script> =
             std::sync::LazyLock::new(|| redis::Script::new(include_str!("finish_dead.lua")));
         let _: () = KILL
@@ -1034,6 +1019,7 @@ impl StorageInternal {
             .arg(&envelope.id)
             .arg(serde_json::to_string(&envelope)?)
             .arg(self.dead_job_limit.unwrap_or(0))
+            .arg(raw.unwrap_or_default())
             .invoke_async(&mut *redis)
             .await?;
         Ok(())
@@ -1085,7 +1071,7 @@ impl StorageInternal {
             std::sync::LazyLock::new(|| redis::Script::new(include_str!("promote_scheduled.lua")));
         let mut count = 0;
         for (id, score) in jobs {
-            let (payload, envelope) = match self.transition_snapshot(redis, &id).await {
+            let (payload, mut envelope) = match self.transition_snapshot(redis, &id).await {
                 Ok(snapshot) => snapshot,
                 Err(OxanaError::JsonError(error)) => {
                     tracing::warn!(job_id = id, %error, "Skipping malformed scheduled payload");
@@ -1093,6 +1079,18 @@ impl StorageInternal {
                 }
                 Err(error) => return Err(error),
             };
+            // Older workers kept the original scheduled_at on retries, and
+            // Retry All can move a future retry forward to now.
+            let mut updated = String::new();
+            if schedule_queue == self.keys.retry
+                && let Some(job) = &mut envelope
+            {
+                let due = (score as i64).min(chrono::Utc::now().timestamp_micros());
+                if job.meta.scheduled_at != due {
+                    job.meta.scheduled_at = due;
+                    updated = serde_json::to_string(job)?;
+                }
+            }
             let queue = envelope
                 .as_ref()
                 .map_or("", |envelope| envelope.queue.as_str());
@@ -1103,6 +1101,7 @@ impl StorageInternal {
                 .arg(id)
                 .arg(payload.unwrap_or_default())
                 .arg(score)
+                .arg(updated)
                 .invoke_async(&mut **redis)
                 .await?;
             count += moved;
@@ -1163,19 +1162,13 @@ impl StorageInternal {
 
     pub async fn wipe_queue(&self, queue: &str) -> Result<(), OxanaError> {
         let mut redis = self.connection().await?;
-        let queue_key = self.namespace_queue(queue);
-
-        let job_ids: Vec<JobId> = (*redis).lrange(&queue_key, 0, -1).await?;
-
-        if !job_ids.is_empty() {
-            let mut pipe = redis::pipe();
-            pipe.hdel(&self.keys.jobs, &job_ids);
-            pipe.del(&queue_key);
-            let _: () = pipe.query_async(&mut redis).await?;
-        } else {
-            let _: () = (*redis).del(&queue_key).await?;
-        }
-
+        static WIPE: std::sync::LazyLock<redis::Script> =
+            std::sync::LazyLock::new(|| redis::Script::new(include_str!("wipe_queue.lua")));
+        let _: () = WIPE
+            .key(&self.keys.jobs)
+            .key(self.namespace_queue(queue))
+            .invoke_async(&mut *redis)
+            .await?;
         Ok(())
     }
 
@@ -1186,78 +1179,45 @@ impl StorageInternal {
     }
 
     pub async fn revive_all_dead(&self) -> Result<usize, OxanaError> {
-        let claim_key = format!("{}:reviving:{}", self.keys.dead, uuid::Uuid::new_v4());
-        let mut redis = self.connection().await?;
-        let claimed: i32 = redis::cmd("EVAL")
-            .arg(
-                r"
-            if redis.call('EXISTS', KEYS[1]) == 0 then
-                return 0
-            end
-            redis.call('RENAME', KEYS[1], KEYS[2])
-            return 1
-            ",
-            )
-            .arg(2)
-            .arg(&self.keys.dead)
-            .arg(&claim_key)
-            .query_async(&mut redis)
-            .await?;
-
-        if claimed == 0 {
-            return Ok(0);
-        }
-
-        let entries: Vec<String> = (*redis).lrange(&claim_key, 0, -1).await?;
-        drop(redis);
-
-        let mut revived_count = 0;
-        let mut entries = entries.into_iter();
-        while let Some(entry) = entries.next() {
-            let Ok(job) = serde_json::from_str::<JobEnvelope>(&entry) else {
-                continue;
-            };
-
-            if let Err(error) = self.enqueue(job).await {
-                let mut entries_to_restore = vec![entry];
-                entries_to_restore.extend(entries);
-                if let Err(restore_error) = self
-                    .restore_claimed_dead_entries(&claim_key, entries_to_restore)
-                    .await
-                {
-                    tracing::error!("Failed to restore claimed dead jobs: {}", restore_error);
-                }
-                return Err(error);
-            }
-
-            revived_count += 1;
-        }
-
-        let mut redis = self.connection().await?;
-        let _: () = (*redis).del(&claim_key).await?;
-
-        Ok(revived_count)
+        self.revive_dead(None).await
     }
 
-    async fn restore_claimed_dead_entries(
+    pub(crate) async fn revive_dead(
         &self,
-        claim_key: &str,
-        entries: Vec<String>,
-    ) -> Result<(), OxanaError> {
+        selected: Option<(&str, i64)>,
+    ) -> Result<usize, OxanaError> {
+        static REVIVE: std::sync::LazyLock<redis::Script> =
+            std::sync::LazyLock::new(|| redis::Script::new(include_str!("revive_dead.lua")));
         let mut redis = self.connection().await?;
-
-        if entries.is_empty() {
-            let _: () = (*redis).del(claim_key).await?;
-            return Ok(());
+        // Only remove an entry as part of its successful enqueue. A crash or
+        // lost reply leaves every unprocessed entry on the ordinary dead list.
+        let entries: Vec<String> = redis.lrange(&self.keys.dead, 0, -1).await?;
+        let mut count = 0;
+        for raw in entries {
+            let Ok(mut job) = serde_json::from_str::<JobEnvelope>(&raw) else {
+                continue;
+            };
+            if selected.is_some_and(|(id, created)| job.id != id || job.meta.created_at != created)
+            {
+                continue;
+            }
+            job.meta.started_at = None;
+            job.meta.scheduled_at = chrono::Utc::now().timestamp_micros();
+            let moved: usize = REVIVE
+                .key(&self.keys.jobs)
+                .key(&self.keys.dead)
+                .key(self.namespace_queue(&job.queue))
+                .arg(&job.id)
+                .arg(raw)
+                .arg(serde_json::to_string(&job)?)
+                .invoke_async(&mut *redis)
+                .await?;
+            count += moved;
+            if selected.is_some() {
+                break;
+            }
         }
-
-        let _: () = redis::pipe()
-            .rpush(&self.keys.dead, entries)
-            .del(claim_key)
-            .query_async(&mut redis)
-            .await?;
-
-        Ok(())
+        Ok(count)
     }
 
     pub async fn list_dead(&self, opts: &QueueListOpts) -> Result<Vec<JobEnvelope>, OxanaError> {
@@ -1939,54 +1899,39 @@ impl StorageInternal {
     pub async fn cleanup(&self) -> Result<usize, OxanaError> {
         let mut redis = self.connection().await?;
 
-        let job_ids_to_clean = {
-            let now = chrono::Utc::now().timestamp();
-            let mut job_ids = vec![];
-            let mut cursor = 0;
-
-            loop {
-                let mut cmd = redis::cmd("HSCAN");
-                cmd.arg(&self.keys.jobs).arg(cursor);
-                let result: (u64, Vec<String>) = cmd.query_async(&mut redis).await?;
-                let (new_cursor, items) = result;
-
-                let mut iter = items.into_iter();
-                while let (Some(job_id), Some(job_str)) = (iter.next(), iter.next()) {
-                    let parsed: Result<JobEnvelope, _> = serde_json::from_str(&job_str);
-
-                    match parsed {
-                        Ok(job_envelope) => {
-                            // Give scheduled jobs the full retention window after they become due.
-                            let retention_start_secs = job_envelope
-                                .meta
-                                .created_at
-                                .max(job_envelope.meta.scheduled_at)
-                                / 1_000_000;
-                            if retention_start_secs < now - JOB_EXPIRE_TIME {
-                                job_ids.push(job_id);
-                            }
-                        }
-                        Err(_) => job_ids.push(job_id),
-                    }
-                }
-
-                cursor = new_cursor;
-
-                if cursor == 0 {
-                    break;
+        static EXPIRE: std::sync::LazyLock<redis::Script> =
+            std::sync::LazyLock::new(|| redis::Script::new(include_str!("expire_job.lua")));
+        let cutoff = chrono::Utc::now().timestamp() - JOB_EXPIRE_TIME;
+        let mut count = 0;
+        let mut cursor = 0;
+        loop {
+            let (next, items): (u64, Vec<(JobId, String)>) = redis::cmd("HSCAN")
+                .arg(&self.keys.jobs)
+                .arg(cursor)
+                .query_async(&mut redis)
+                .await?;
+            for (id, raw) in items {
+                let Ok(job) = serde_json::from_str::<JobEnvelope>(&raw) else {
+                    continue;
+                };
+                if job.meta.created_at.max(job.meta.scheduled_at) / 1_000_000 < cutoff {
+                    let removed: usize = EXPIRE
+                        .key(&self.keys.jobs)
+                        .key(self.namespace_queue(&job.queue))
+                        .key(&self.keys.retry)
+                        .key(&self.keys.schedule)
+                        .arg(id)
+                        .arg(raw)
+                        .invoke_async(&mut *redis)
+                        .await?;
+                    count += removed;
                 }
             }
-
-            job_ids
-        };
-
-        let count = job_ids_to_clean.len();
-        if count > 0 {
-            tracing::info!("Cleaning up {count} expired jobs");
-            let () = redis.hdel(&self.keys.jobs, job_ids_to_clean).await?;
+            cursor = next;
+            if cursor == 0 {
+                return Ok(count);
+            }
         }
-
-        Ok(count)
     }
 
     pub async fn processes(
@@ -3978,7 +3923,11 @@ mod tests {
         let envelope1 = JobEnvelope::new(queue.clone(), TestJob {})?;
         let envelope2 = JobEnvelope::new(queue, TestJob {})?;
 
-        storage.kill(&envelope1, "first failed".to_string()).await?;
+        for job in [&envelope1, &envelope2] {
+            storage.enqueue(job.clone()).await?;
+            storage.dequeue(&job.queue).await?;
+        }
+        storage.kill(&envelope1, "first failed".into()).await?;
         storage
             .kill(&envelope2, "second failed".to_string())
             .await?;
@@ -4008,7 +3957,11 @@ mod tests {
         let envelope1 = JobEnvelope::new(queue.clone(), TestJob {})?;
         let envelope2 = JobEnvelope::new(queue.clone(), TestJob {})?;
 
-        storage.kill(&envelope1, "first failed".to_string()).await?;
+        for job in [&envelope1, &envelope2] {
+            storage.enqueue(job.clone()).await?;
+            storage.dequeue(&job.queue).await?;
+        }
+        storage.kill(&envelope1, "first failed".into()).await?;
         storage
             .kill(&envelope2, "second failed".to_string())
             .await?;
@@ -4023,38 +3976,6 @@ mod tests {
         assert_eq!(storage.enqueued_count(&queue).await?, 2);
         assert!(storage.get_job(&envelope1.id).await?.is_some());
         assert!(storage.get_job(&envelope2.id).await?.is_some());
-
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn test_restore_claimed_dead_entries_skips_already_revived_entries() -> TestResult {
-        let storage = StorageInternal::new(redis_pool().await?, Some(random_string()));
-        let queue = random_string();
-        let revived = JobEnvelope::new(queue, TestJob {})?;
-        let remaining = JobEnvelope::new(random_string(), TestJob {})?;
-        let revived_entry = serde_json::to_string(&revived)?;
-        let remaining_entry = serde_json::to_string(&remaining)?;
-        let claim_key = format!("{}:reviving:{}", storage.keys.dead, uuid::Uuid::new_v4());
-
-        let mut redis = storage.connection().await?;
-        let _: () = (*redis)
-            .rpush(&claim_key, &[&revived_entry, &remaining_entry])
-            .await?;
-        drop(redis);
-
-        storage
-            .restore_claimed_dead_entries(&claim_key, vec![remaining_entry.clone()])
-            .await?;
-
-        let mut redis = storage.connection().await?;
-        let claim_exists: bool = (*redis).exists(&claim_key).await?;
-        let restored: Vec<String> = (*redis).lrange(&storage.keys.dead, 0, -1).await?;
-        drop(redis);
-
-        assert!(!claim_exists);
-        assert_eq!(restored, vec![remaining_entry]);
-        assert!(!restored.contains(&revived_entry));
 
         Ok(())
     }
