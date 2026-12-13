@@ -1,209 +1,128 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{{ kind.title() }} - Oxana</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-</head>
-<body class="bg-gray-950 text-gray-100 min-h-screen">
-    <div class="max-w-[88rem] mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div class="flex items-center justify-between mb-6">
-            <h1 class="text-2xl font-bold tracking-tight">Oxana Dashboard</h1>
+{% extends "_layout.html" %}
+{% block title %}{{ kind.title() }}{% endblock %}
+{% block content %}
+<h1>{{ kind.title() }}</h1>
+<section class="panel">
+    <div class="row heading">
+        <h2>{% if page.total > 0 %}{{ page.range_start() }}&ndash;{{ page.range_end() }} of {% endif %}{{ page.total }} {{ kind.label() }}</h2>
+        <div class="actions">
+            {% if page.total > 0 && kind.is_dead() %}
+            <form method="POST" action="{{ base_path }}/dead/revive_all" onsubmit="return confirmReviveAllDead()">
+                <button class="primary" type="submit">Revive All</button>
+            </form>
+            <form method="POST" action="{{ base_path }}/dead/wipe" onsubmit="return confirmWipeDead()">
+                <button class="danger" type="submit">Wipe</button>
+            </form>
+            {% endif %}
+            {% if page.total > 0 && kind.is_retries() %}
+            <form method="POST" action="{{ base_path }}/retries/retry_all_now" onsubmit="return confirmRetryAllNow()">
+                <button class="primary" type="submit">Retry All Now</button>
+            </form>
+            {% endif %}
+            {% include "_pagination.html" %}
         </div>
-
-        {% include "_tabs.html" %}
-
-        <div class="flex items-center justify-between mb-4">
-            <h2 class="text-lg font-semibold">
-                {% if page.total > 0 %}
-                {{ page.range_start() }}&ndash;{{ page.range_end() }} of {{ page.total }} {{ kind.label() }}
-                {% else %}
-                0 {{ kind.label() }}
-                {% endif %}
-            </h2>
-            <div class="flex items-center gap-2 text-sm">
-                {% if kind.is_dead() %}
-                {% if page.total > 0 %}
-                <form method="POST" action="{{ base_path }}/dead/revive_all" onsubmit="return confirmReviveAllDead()">
-                    <button type="submit" class="px-3 py-1 rounded bg-green-900/50 border border-green-800 hover:bg-green-800 text-green-300 transition-colors">Revive All</button>
-                </form>
-                <form method="POST" action="{{ base_path }}/dead/wipe" onsubmit="return confirmWipeDead()">
-                    <button type="submit" class="px-3 py-1 rounded bg-red-900/50 border border-red-800 hover:bg-red-800 text-red-300 transition-colors">Wipe</button>
-                </form>
-                {% endif %}
-                {% endif %}
-                {% if kind.is_retries() %}
-                {% if page.total > 0 %}
-                <form method="POST" action="{{ base_path }}/retries/retry_all_now" onsubmit="return confirmRetryAllNow()">
-                    <button type="submit" class="px-3 py-1 rounded bg-orange-900/50 border border-orange-800 hover:bg-orange-800 text-orange-300 transition-colors">Retry All Now</button>
-                </form>
-                {% endif %}
-                {% endif %}
-                {% if page.number > 1 %}
-                <a href="?page={{ page.number - 1 }}" class="px-3 py-1 rounded bg-gray-800 border border-gray-700 hover:bg-gray-700 text-gray-300">&larr; Prev</a>
-                {% else %}
-                <span class="px-3 py-1 rounded bg-gray-900 border border-gray-800 text-gray-600 cursor-not-allowed">&larr; Prev</span>
-                {% endif %}
-                {% if page.has_next %}
-                <a href="?page={{ page.number + 1 }}" class="px-3 py-1 rounded bg-gray-800 border border-gray-700 hover:bg-gray-700 text-gray-300">Next &rarr;</a>
-                {% else %}
-                <span class="px-3 py-1 rounded bg-gray-900 border border-gray-800 text-gray-600 cursor-not-allowed">Next &rarr;</span>
-                {% endif %}
-            </div>
+    </div>
+    {% if page.jobs.is_empty() %}
+    <p class="empty">{{ kind.empty_label() }}</p>
+    {% else %}
+    {% for job in &page.jobs %}
+    <article class="job">
+        <div class="row">
+            <b><span class="dot {{ kind.dot_class() }}"></span>{{ job.job.name }}</b>
+            <a class="id" href="{{ base_path }}/jobs/{{ job.id|urlencode_strict }}">{{ job.id }}</a>
         </div>
-
-        {% if page.jobs.is_empty() %}
-        <div class="bg-gray-900 border border-gray-800 rounded-lg p-6 text-center text-gray-500">
-            {{ kind.empty_label() }}
-        </div>
-        {% else %}
-        <div class="space-y-3">
-            {% for job in &page.jobs %}
-            <div class="bg-gray-900 border {{ kind.border_class() }} rounded-lg p-4">
-                <div class="flex items-start justify-between mb-2">
-                    <div class="flex items-center gap-2">
-                        <span class="inline-block w-2 h-2 rounded-full {{ kind.dot_class() }}"></span>
-                        <span class="font-semibold text-sm">{{ job.job.name }}</span>
-                    </div>
-                    <a href="{{ base_path }}/jobs/{{ job.id|urlencode_strict }}" class="text-xs text-gray-500 hover:text-blue-300 hover:underline font-mono">{{ job.id }}</a>
-                </div>
-                <div class="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs text-gray-400 mt-2">
-                    <div>
-                        <span class="text-gray-500">Queue:</span>
-                        <a href="{{ base_path }}/queues/{{ job.queue|urlencode }}" class="ml-1 text-blue-400 hover:text-blue-300 hover:underline">{{ job.queue }}</a>
-                    </div>
-                    <div>
-                        <span class="text-gray-500">Retries:</span>
-                        <span class="ml-1 text-gray-300">{{ job.meta.retries }}</span>
-                    </div>
-                    <div>
-                        <span class="text-gray-500">Created:</span>
-                        <span class="ml-1 text-gray-300">{{ job.meta.created_at|relative_time_micros }}</span>
-                    </div>
-                    <div>
-                        <span class="text-gray-500">Scheduled:</span>
-                        <span class="ml-1 text-gray-300">{{ job.meta.scheduled_at|relative_time_micros }}</span>
-                    </div>
-                </div>
-                {% let arg_pills = job.job.args|simple_args %}
-                {% include "_arg_pills.html" %}
-                {% if job.job.args|show_args_json %}
-                <details class="mt-3" open>
-                    <summary class="text-xs text-gray-500 cursor-pointer hover:text-gray-300">Arguments</summary>
-                    <pre class="mt-2 text-xs bg-gray-950 rounded p-3 overflow-x-auto text-gray-300 border border-gray-800">{{ job.job.args|pretty_json }}</pre>
-                </details>
-                {% endif %}
-                {% match job.meta.error %}
-                {% when Some with (error) %}
-                <details class="mt-3" open>
-                    <summary class="text-xs text-red-400 cursor-pointer hover:text-red-300">Error</summary>
-                    {% if error.lines().count() > 10 %}
-                    <pre class="mt-2 text-xs bg-gray-950 rounded p-3 overflow-x-auto text-red-300 border border-red-900/50 error-truncated">{{ error.lines().take(10).collect::<Vec<_>>().join("\n") }}</pre>
-                    <pre class="mt-2 text-xs bg-gray-950 rounded p-3 overflow-x-auto text-red-300 border border-red-900/50 error-full" style="display:none">{{ error }}</pre>
-                    <button onclick="toggleFullError(this)" class="mt-1 text-xs text-red-400 hover:text-red-300 cursor-pointer underline">View full error</button>
-                    {% else %}
-                    <pre class="mt-2 text-xs bg-gray-950 rounded p-3 overflow-x-auto text-red-300 border border-red-900/50">{{ error }}</pre>
-                    {% endif %}
-                </details>
-                {% when None %}
-                {% endmatch %}
+        <dl>
+            <div><dt>Queue</dt><dd><a href="{{ base_path }}/queues/{{ job.queue|urlencode_strict }}">{{ job.queue }}</a></dd></div>
+            <div><dt>Retries</dt><dd>{{ job.meta.retries }}</dd></div>
+            <div><dt>Created</dt><dd>{{ job.meta.created_at|relative_time_micros }}</dd></div>
+            <div><dt>Scheduled</dt><dd>{{ job.meta.scheduled_at|relative_time_micros }}</dd></div>
+        </dl>
+        {% let processing = false %}
+        {% include "_job_payload.html" %}
+        {% if let Some(error) = job.meta.error %}
+        <details class="error" open>
+            <summary>Error</summary>
+            {% if error.lines().count() > 10 %}
+            <pre class="error-truncated">{{ error.lines().take(10).collect::<Vec<_>>().join("\n") }}</pre>
+            <pre class="error-full" style="display:none">{{ error }}</pre>
+            <button onclick="toggleFullError(this)">View full error</button>
+            {% else %}
+            <pre>{{ error }}</pre>
+            {% endif %}
+        </details>
+        {% endif %}
+        {% if kind.is_dead() %}
+        <div class="actions end">
+            <button onclick="copyErrorInfo(this)"
+                data-job-name="{{ job.job.name }}"
+                data-queue="{{ job.queue }}"
+                data-created="{{ job.meta.created_at|relative_time_micros }}"
+                data-args="{{ job.job.args }}"
+                data-error="{% match job.meta.error %}{% when Some with (e) %}{{ e }}{% when None %}{% endmatch %}"
+            >Copy Error Info</button>
+            <form method="POST" action="{{ base_path }}/enqueue" onsubmit="return confirm('Revive job ' + this.elements.namedItem('name').value + '?')">
+                <input type="hidden" name="queue" value="{{ job.queue }}">
+                <input type="hidden" name="name" value="{{ job.job.name }}">
+                <input type="hidden" name="args" value="{{ job.job.args }}">
                 {% match job.meta.state %}
                 {% when Some with (state) %}
-                {% if state|has_args %}
-                {% let progress_started_at = job.meta.started_at %}
-                {% if let Some(progress) = state|job_progress(progress_started_at) %}
-                {% include "_job_progress.html" %}
-                {% else %}
-                <details class="mt-3">
-                    <summary class="text-xs text-gray-500 cursor-pointer hover:text-gray-300">State</summary>
-                    <pre class="mt-2 text-xs bg-gray-950 rounded p-3 overflow-x-auto text-gray-300 border border-gray-800">{{ state|pretty_json }}</pre>
-                </details>
-                {% endif %}
-                {% endif %}
+                <input type="hidden" name="state" value="{{ state }}">
                 {% when None %}
                 {% endmatch %}
-                {% if kind.is_dead() %}
-                <div class="mt-3 flex justify-end gap-2">
-                    <button onclick="copyErrorInfo(this)" class="px-2.5 py-1 rounded bg-gray-800 border border-gray-700 hover:bg-gray-700 text-gray-300 text-xs transition-colors"
-                        data-job-name="{{ job.job.name }}"
-                        data-queue="{{ job.queue }}"
-                        data-created="{{ job.meta.created_at|relative_time_micros }}"
-                        data-args="{{ job.job.args }}"
-                        data-error="{% match job.meta.error %}{% when Some with (e) %}{{ e }}{% when None %}{% endmatch %}"
-                    >Copy Error Info</button>
-                    <form method="POST" action="{{ base_path }}/enqueue" onsubmit="return confirm('Revive job {{ job.job.name }}?')">
-                        <input type="hidden" name="queue" value="{{ job.queue }}">
-                        <input type="hidden" name="name" value="{{ job.job.name }}">
-                        <input type="hidden" name="args" value="{{ job.job.args }}">
-                        {% match job.meta.state %}
-                        {% when Some with (state) %}
-                        <input type="hidden" name="state" value="{{ state }}">
-                        {% when None %}
-                        {% endmatch %}
-                        <input type="hidden" name="redirect" value="/dead?page={{ page.number }}">
-                        <button type="submit" class="px-2.5 py-1 rounded bg-green-900/50 border border-green-800 hover:bg-green-800 text-green-300 text-xs transition-colors">Revive</button>
-                    </form>
-                </div>
-                {% endif %}
-            </div>
-            {% endfor %}
-        </div>
-
-        <div class="flex items-center justify-between mt-6 text-sm">
-            <span class="text-gray-500">{{ page.range_start() }}&ndash;{{ page.range_end() }} of {{ page.total }}</span>
-            <div class="flex items-center gap-2">
-                {% if page.number > 1 %}
-                <a href="?page={{ page.number - 1 }}" class="px-3 py-1 rounded bg-gray-800 border border-gray-700 hover:bg-gray-700 text-gray-300">&larr; Prev</a>
-                {% endif %}
-                {% if page.has_next %}
-                <a href="?page={{ page.number + 1 }}" class="px-3 py-1 rounded bg-gray-800 border border-gray-700 hover:bg-gray-700 text-gray-300">Next &rarr;</a>
-                {% endif %}
-            </div>
+                <input type="hidden" name="redirect" value="/dead?page={{ page.number }}">
+                <button class="primary" type="submit">Revive</button>
+            </form>
         </div>
         {% endif %}
+    </article>
+    {% endfor %}
+    <div class="row heading">
+        <small>{{ page.range_start() }}&ndash;{{ page.range_end() }} of {{ page.total }}</small>
+        {% include "_pagination.html" %}
     </div>
-    <script>
-    function toggleFullError(btn) {
-        var container = btn.parentElement;
-        var truncated = container.querySelector('.error-truncated');
-        var full = container.querySelector('.error-full');
-        if (full.style.display === 'none') {
-            truncated.style.display = 'none';
-            full.style.display = '';
-            btn.textContent = 'Show less';
-        } else {
-            truncated.style.display = '';
-            full.style.display = 'none';
-            btn.textContent = 'View full error';
-        }
+    {% endif %}
+</section>
+
+<script>
+function toggleFullError(btn) {
+    var container = btn.parentElement;
+    var truncated = container.querySelector('.error-truncated');
+    var full = container.querySelector('.error-full');
+    if (full.style.display === 'none') {
+        truncated.style.display = 'none';
+        full.style.display = '';
+        btn.textContent = 'Show less';
+    } else {
+        truncated.style.display = '';
+        full.style.display = 'none';
+        btn.textContent = 'View full error';
     }
-    function copyErrorInfo(btn) {
-        var info = [
-            'Job: ' + btn.dataset.jobName,
-            'Queue: ' + btn.dataset.queue,
-            'Created: ' + btn.dataset.created,
-            'Arguments: ' + btn.dataset.args,
-            'Error: ' + btn.dataset.error
-        ].join('\n');
-        navigator.clipboard.writeText(info).then(function() {
-            btn.textContent = 'Copied!';
-            setTimeout(function() { btn.textContent = 'Copy Error Info'; }, 1500);
-        }, function() {
-            btn.textContent = 'Copy failed';
-            setTimeout(function() { btn.textContent = 'Copy Error Info'; }, 1500);
-        });
-    }
-    function confirmWipeDead() {
-        var input = prompt('Type WIPE to permanently remove all dead jobs.');
-        return input === 'WIPE';
-    }
-    function confirmReviveAllDead() {
-        return confirm('Revive all dead jobs now?');
-    }
-    function confirmRetryAllNow() {
-        return confirm('Retry all pending retry jobs now?');
-    }
-    </script>
-</body>
-</html>
+}
+function copyErrorInfo(btn) {
+    var info = [
+        'Job: ' + btn.dataset.jobName,
+        'Queue: ' + btn.dataset.queue,
+        'Created: ' + btn.dataset.created,
+        'Arguments: ' + btn.dataset.args,
+        'Error: ' + btn.dataset.error
+    ].join('\n');
+    navigator.clipboard.writeText(info).then(function() {
+        btn.textContent = 'Copied!';
+        setTimeout(function() { btn.textContent = 'Copy Error Info'; }, 1500);
+    }, function() {
+        btn.textContent = 'Copy failed';
+        setTimeout(function() { btn.textContent = 'Copy Error Info'; }, 1500);
+    });
+}
+function confirmWipeDead() {
+    var input = prompt('Type WIPE to permanently remove all dead jobs.');
+    return input === 'WIPE';
+}
+function confirmReviveAllDead() {
+    return confirm('Revive all dead jobs now?');
+}
+function confirmRetryAllNow() {
+    return confirm('Retry all pending retry jobs now?');
+}
+</script>
+{% endblock %}

@@ -1,0 +1,7 @@
+<div class="panel kpis metrics">
+    <div><small>Processed</small><strong>{{ metrics.totals.processed|format_number_u64 }}</strong></div>
+    <div><small>Failed</small><strong>{{ metrics.totals.failed|format_number_u64 }}</strong></div>
+    <div><small>Succeeded</small><strong>{{ metrics.totals.succeeded|format_number_u64 }}</strong></div>
+    <div><small>Total time</small><strong>{{ metrics.totals.execution_ms|format_duration_ms }}</strong></div>
+    <div><small>Avg time</small><strong>{{ metrics.totals.average_execution_ms()|format_duration_ms_f64 }}</strong></div>
+</div>

@@ -1,0 +1,9 @@
+<div class="switch" role="group" aria-label="Time window">
+    <button name="minutes" value="60" aria-pressed="{{ *minutes == 60 }}">1h</button>
+    <button name="minutes" value="120" aria-pressed="{{ *minutes == 120 }}">2h</button>
+    <button name="minutes" value="240" aria-pressed="{{ *minutes == 240 }}">4h</button>
+    <button name="minutes" value="480" aria-pressed="{{ *minutes == 480 }}">8h</button>
+    {% if active_tab == "/metrics" %}
+    <button name="minutes" value="1440" aria-pressed="{{ *minutes == 1440 }}">24h</button>
+    {% endif %}
+</div>

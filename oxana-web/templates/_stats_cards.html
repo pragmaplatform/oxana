@@ -1,26 +1,24 @@
-        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 mb-10">
-            <a href="{{ base_path }}/busy" class="bg-gray-900 rounded-lg p-4 border border-gray-800 hover:border-gray-600 transition-colors block">
-                <div class="text-xs text-gray-400 uppercase tracking-wide mb-1">Busy</div>
-                <div class="text-2xl font-semibold text-purple-400">{{ stats.processing.len() }}</div>
-            </a>
-            <a href="{{ base_path }}/queues" class="bg-gray-900 rounded-lg p-4 border border-gray-800 hover:border-gray-600 transition-colors block">
-                <div class="text-xs text-gray-400 uppercase tracking-wide mb-1">Enqueued</div>
-                <div class="text-2xl font-semibold text-blue-400">{{ stats.global.enqueued|format_number }}</div>
-            </a>
-            <a href="{{ base_path }}/retries" class="bg-gray-900 rounded-lg p-4 border border-gray-800 hover:border-gray-600 transition-colors block">
-                <div class="text-xs text-gray-400 uppercase tracking-wide mb-1">Retries</div>
-                <div class="text-2xl font-semibold text-orange-400">{{ stats.global.retries|format_number }}</div>
-            </a>
-            <a href="{{ base_path }}/scheduled" class="bg-gray-900 rounded-lg p-4 border border-gray-800 hover:border-gray-600 transition-colors block">
-                <div class="text-xs text-gray-400 uppercase tracking-wide mb-1">Scheduled</div>
-                <div class="text-2xl font-semibold text-yellow-400">{{ stats.global.scheduled|format_number }}</div>
-            </a>
-            <a href="{{ base_path }}/dead" class="bg-gray-900 rounded-lg p-4 border border-gray-800 hover:border-gray-600 transition-colors block">
-                <div class="text-xs text-gray-400 uppercase tracking-wide mb-1">Dead</div>
-                <div class="text-2xl font-semibold text-red-400">{{ stats.global.dead|format_number }}</div>
-            </a>
-            <div class="bg-gray-900 rounded-lg p-4 border border-gray-800">
-                <div class="text-xs text-gray-400 uppercase tracking-wide mb-1">Latency</div>
-                <div class="text-2xl font-semibold text-yellow-400">{{ stats.global.latency_s_max|format_latency }}</div>
-            </div>
-        </div>
+<div class="panel kpis">
+    <div>
+        <small><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>Processed</small>
+        <strong>{{ stats.global.processed|format_number_i64 }}</strong>
+    </div>
+    <a href="{{ base_path }}/queues">
+        <small><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 6h12M9 12h12M9 18h12M3 6h1m-1 6h1m-1 6h1"/></svg>Enqueued</small>
+        <strong>{{ stats.global.enqueued|format_number }}</strong>
+    </a>
+    <div>
+        <small><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M20 14a8 8 0 1 1-16 0 8 8 0 1 1 16 0M10 2h4M12 14l3-4"/></svg>Max latency</small>
+        <strong>{{ stats.global.latency_s_max|format_latency }}</strong>
+    </div>
+    <div>
+        <small><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3 2 21h20zM12 10v4m0 3v.1"/></svg>Failed</small>
+        <strong>{{ stats.global.failed|format_number_i64 }}</strong>
+    </div>
+</div>
+<div class="totals">
+    <a class="panel row" href="{{ base_path }}/dead"><span class="badge dead">Dead</span>{{ stats.global.dead|format_number }}</a>
+    <a class="panel row" href="{{ base_path }}/retries"><span class="badge retrying">Retries</span>{{ stats.global.retries|format_number }}</a>
+    <a class="panel row" href="{{ base_path }}/scheduled"><span class="badge scheduled">Scheduled</span>{{ stats.global.scheduled|format_number }}</a>
+    <a class="panel row" href="{{ base_path }}/busy"><span class="badge ok">Busy</span>{{ stats.processing.len() }}</a>
+</div>

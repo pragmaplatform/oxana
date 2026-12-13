@@ -196,7 +196,7 @@ pub(crate) async fn enqueue_on_demand_job(
 
     state.storage.enqueue_envelope(envelope).await?;
 
-    Ok(Redirect::to(&format!("{}/on-demand?scheduled=1", state.base_path)).into_response())
+    Ok(child_redirect(&state.base_path, "/on-demand?scheduled=1").into_response())
 }
 
 async fn global_jobs(
@@ -247,7 +247,7 @@ pub(crate) async fn wipe_dead(
 ) -> Result<Redirect, OxanaWebError> {
     state.storage.wipe_dead().await?;
 
-    Ok(Redirect::to(&format!("{}/dead", state.base_path)))
+    Ok(child_redirect(&state.base_path, "/dead"))
 }
 
 pub(crate) async fn revive_all_dead(
@@ -255,7 +255,7 @@ pub(crate) async fn revive_all_dead(
 ) -> Result<Redirect, OxanaWebError> {
     state.storage.revive_all_dead().await?;
 
-    Ok(Redirect::to(&format!("{}/dead", state.base_path)))
+    Ok(child_redirect(&state.base_path, "/dead"))
 }
 
 pub(crate) async fn retry_jobs(
@@ -270,7 +270,7 @@ pub(crate) async fn retry_all_now(
 ) -> Result<Redirect, OxanaWebError> {
     state.storage.retry_all_now().await?;
 
-    Ok(Redirect::to(&format!("{}/retries", state.base_path)))
+    Ok(child_redirect(&state.base_path, "/retries"))
 }
 
 pub(crate) async fn job_detail(
@@ -294,7 +294,7 @@ pub(crate) async fn queue_detail(
     Query(params): Query<PaginationParams>,
 ) -> Result<Response, OxanaWebError> {
     if is_dynamic_parent_queue(&state.catalog, &queue_key) {
-        return Ok(Redirect::to(&format!("{}/queues", state.base_path)).into_response());
+        return Ok(child_redirect(&state.base_path, "/queues").into_response());
     }
 
     let stats = state.storage.stats().await?;
@@ -421,11 +421,7 @@ pub(crate) async fn wipe_queue(
         .wipe_queue(RawQueue::fixed(queue_key.clone()))
         .await?;
 
-    Ok(Redirect::to(&format!(
-        "{}/queues/{}",
-        state.base_path,
-        urlencoding::encode(&queue_key)
-    )))
+    Ok(queue_redirect(&state.base_path, &queue_key))
 }
 
 pub(crate) async fn pause_queue(
@@ -480,6 +476,7 @@ pub(crate) async fn delete_job(
 }
 
 fn delete_job_redirect(base_path: &str, queue_key: &str, params: &DeleteJobParams) -> Redirect {
+    let base_path = base_path.trim_end_matches('/');
     if params.busy {
         Redirect::to(&format!("{base_path}/busy"))
     } else {
@@ -506,7 +503,15 @@ pub(crate) async fn enqueue_job(
     state.storage.enqueue_envelope(envelope).await?;
 
     let redirect = form.redirect.as_deref().unwrap_or("/dead");
-    Ok(Redirect::to(&format!("{}{}", state.base_path, redirect)))
+    Ok(child_redirect(&state.base_path, redirect))
+}
+
+fn child_redirect(base_path: &str, path: &str) -> Redirect {
+    Redirect::to(&format!(
+        "{}/{}",
+        base_path.trim_end_matches('/'),
+        path.trim_start_matches('/')
+    ))
 }
 
 // --- Helpers ---
@@ -875,7 +880,7 @@ async fn set_queue_state(
 fn queue_redirect(base_path: &str, queue_key: &str) -> Redirect {
     Redirect::to(&format!(
         "{}/queues/{}",
-        base_path,
+        base_path.trim_end_matches('/'),
         urlencoding::encode(queue_key)
     ))
 }
@@ -1061,7 +1066,8 @@ fn parse_optional_json(
 
 fn cron_enqueued_redirect(base_path: &str, job_id: &str) -> Redirect {
     Redirect::to(&format!(
-        "{base_path}/cron?enqueued={}",
+        "{}/cron?enqueued={}",
+        base_path.trim_end_matches('/'),
         urlencoding::encode(job_id)
     ))
 }
@@ -1816,6 +1822,27 @@ mod tests {
         assert!(envelope.meta.on_conflict.is_none());
         assert!(!envelope.meta.resurrect);
         assert_eq!(envelope.meta.scheduled_at, envelope.meta.created_at);
+    }
+
+    #[test]
+    fn redirects_join_the_mount_and_child_path_once() {
+        for (mount, prefix) in [
+            ("/", ""),
+            ("", ""),
+            ("/oxana", "/oxana"),
+            ("/admin/jobs/", "/admin/jobs"),
+        ] {
+            let response = super::child_redirect(mount, "/dead?page=2").into_response();
+            assert_eq!(
+                response.headers()[header::LOCATION],
+                format!("{prefix}/dead?page=2")
+            );
+            let response = super::queue_redirect(mount, "a/b").into_response();
+            assert_eq!(
+                response.headers()[header::LOCATION],
+                format!("{prefix}/queues/a%2Fb")
+            );
+        }
     }
 
     #[test]

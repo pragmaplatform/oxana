@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Redesign the `oxana-web` dashboard with responsive tables, job details, interactive charts, and a new Oxana logo in the header and favicon. Styles, fonts, charts, and logos ship with the crate and load under the dashboard’s base path without a CDN. No host configuration or Rust API changes are required.
+- Replace the header’s Refresh button with a theme selector. The previously dark-only dashboard now follows the system color scheme by default. Choose Light or Dark to save a preference in this browser, or System to clear it and follow live system changes.
+- Keep stacked bars proportional to job totals and mark tiny segments below the baseline. Show the crossed-out concurrency default beside the active override, with a tooltip explaining both values. Clarify time axes and improve keyboard and screen reader feedback. Fix queue links and actions for keys containing reserved URL characters. Dashboard links, redirects, and assets now work at the root and under mount paths with or without a trailing slash.
+
 ## [2.7.0] - 2026-12-13
 
 Oxana 2.7.0 is a minor release because the optional Prometheus integration has a breaking API change. There are no breaking API changes with the default features.

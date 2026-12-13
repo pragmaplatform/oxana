@@ -1,9 +1,8 @@
 {% if !arg_pills.is_empty() %}
-<div class="mt-3 flex flex-wrap gap-2">
+<div class="args">
     {% for arg in &arg_pills %}
-    <span class="inline-flex max-w-full overflow-hidden rounded-full border border-gray-700 bg-gray-800/70 align-middle text-xs" title="{{ arg.key }}: {{ arg.value }}" aria-label="Argument {{ arg.key }} {{ arg.value }}">
-        <span class="shrink-0 border-r border-gray-700 px-2 py-1 text-gray-400">{{ arg.key }}</span>
-        <span class="min-w-0 truncate px-2 py-1 font-mono text-gray-100">{{ arg.value }}</span>
+    <span title="{{ arg.key }}: {{ arg.value }}">
+        {{ arg.key }} <code>{{ arg.value }}</code>
     </span>
     {% endfor %}
 </div>

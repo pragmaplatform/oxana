@@ -1,147 +1,63 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Metrics - Oxana</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    {% let tooltip_min_width = 9 %}
-    {% include "_chart_head.html" %}
-</head>
-<body class="bg-gray-950 text-gray-100 min-h-screen">
-    <div class="max-w-[88rem] mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div class="mb-6">
-            <h1 class="text-2xl font-bold tracking-tight">Oxana Dashboard</h1>
-        </div>
+{% extends "_layout.html" %}
+{% block title %}Metrics{% endblock %}
+{% block content %}
+<div class="row title">
+    <h1>Metrics</h1>
+    <form method="GET" action="{{ base_path }}/metrics" class="actions">
+        {% if self.has_sort() %}
+        <input type="hidden" name="sort" value="{{ sort }}">
+        <input type="hidden" name="dir" value="{{ dir }}">
+        {% endif %}
+        {% let minutes = metrics.minutes %}
+        {% include "_window.html" %}
+    </form>
+</div>
+{% include "_metric_totals.html" %}
+<section class="panel">
+    <h2 class="heading">Total time</h2>
+    <div class="plot" id="execution-chart" data-chart="{{ self.execution_chart_data_json() }}"></div>
+</section>
+<section class="panel">
+    <h2 class="heading">Total processed</h2>
+    <div class="plot" id="processed-chart" data-chart="{{ self.processed_chart_data_json() }}"></div>
+</section>
 
-        {% include "_tabs.html" %}
-
-        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-6">
-            <h2 class="text-lg font-semibold">Metrics</h2>
-            <form method="GET" action="{{ base_path }}/metrics" class="flex items-center gap-2 text-sm">
-                {% if self.has_sort() %}
-                <input type="hidden" name="sort" value="{{ sort }}">
-                <input type="hidden" name="dir" value="{{ dir }}">
-                {% endif %}
-                <label for="minutes" class="text-gray-400">Window</label>
-                <select id="minutes" name="minutes" class="bg-gray-900 border border-gray-800 rounded px-3 py-1.5 text-gray-200" onchange="this.form.submit()">
-                    <option value="60" {% if metrics.minutes == 60 %}selected{% endif %}>60 minutes</option>
-                    <option value="120" {% if metrics.minutes == 120 %}selected{% endif %}>2 hours</option>
-                    <option value="240" {% if metrics.minutes == 240 %}selected{% endif %}>4 hours</option>
-                    <option value="480" {% if metrics.minutes == 480 %}selected{% endif %}>8 hours</option>
-                    <option value="1440" {% if metrics.minutes == 1440 %}selected{% endif %}>24 hours</option>
-                </select>
-            </form>
-        </div>
-
-        <div class="grid grid-cols-2 sm:grid-cols-5 gap-4 mb-8">
-            <div class="bg-gray-900 rounded-lg p-4 border border-gray-800">
-                <div class="text-xs text-gray-400 uppercase tracking-wide mb-1">Processed</div>
-                <div class="text-2xl font-semibold text-green-400">{{ metrics.totals.processed|format_number_u64 }}</div>
-            </div>
-            <div class="bg-gray-900 rounded-lg p-4 border border-gray-800">
-                <div class="text-xs text-gray-400 uppercase tracking-wide mb-1">Failed</div>
-                <div class="text-2xl font-semibold text-red-400">{{ metrics.totals.failed|format_number_u64 }}</div>
-            </div>
-            <div class="bg-gray-900 rounded-lg p-4 border border-gray-800">
-                <div class="text-xs text-gray-400 uppercase tracking-wide mb-1">Succeeded</div>
-                <div class="text-2xl font-semibold text-emerald-400">{{ metrics.totals.succeeded|format_number_u64 }}</div>
-            </div>
-            <div class="bg-gray-900 rounded-lg p-4 border border-gray-800">
-                <div class="text-xs text-gray-400 uppercase tracking-wide mb-1">Total Time</div>
-                <div class="text-2xl font-semibold text-blue-400">{{ metrics.totals.execution_ms|format_duration_ms }}</div>
-            </div>
-            <div class="bg-gray-900 rounded-lg p-4 border border-gray-800">
-                <div class="text-xs text-gray-400 uppercase tracking-wide mb-1">Avg Time</div>
-                <div class="text-2xl font-semibold text-purple-400">{{ metrics.totals.average_execution_ms()|format_duration_ms_f64 }}</div>
-            </div>
-        </div>
-
-        <section class="space-y-6 mb-10">
-            <div>
-                <div class="flex items-center justify-between mb-4">
-                    <h2 class="text-lg font-semibold">Total Time</h2>
-                </div>
-                <div class="relative bg-gray-900 border border-gray-800 rounded-lg p-4">
-                    <div id="execution-chart" class="w-full h-[300px]"></div>
-                </div>
-            </div>
-            <div>
-                <div class="flex items-center justify-between mb-4">
-                    <h2 class="text-lg font-semibold">Total Processed</h2>
-                </div>
-                <div class="relative bg-gray-900 border border-gray-800 rounded-lg p-4">
-                    <div id="processed-chart" class="w-full h-[300px]"></div>
-                </div>
-            </div>
-        </section>
-
-        <section>
-            <h2 class="text-lg font-semibold mb-4">Workers</h2>
-            {% if table_workers.is_empty() %}
-            <div class="bg-gray-900 border border-gray-800 rounded-lg p-6 text-center text-gray-500">
-                No metrics
-            </div>
-            {% else %}
-            <div class="overflow-x-auto">
-                <table class="w-full text-sm">
-                    <thead>
-                        <tr class="border-b border-gray-800 text-left text-xs text-gray-400 uppercase tracking-wide">
-                            <th class="pb-3 pr-4">Worker</th>
-                            <th class="pb-3 pr-4 text-right"><a href="{{ self.sort_href("processed") }}" class="hover:text-gray-200">Processed{{ self.sort_arrow("processed") }}</a></th>
-                            <th class="pb-3 pr-4 text-right"><a href="{{ self.sort_href("succeeded") }}" class="hover:text-gray-200">Succeeded{{ self.sort_arrow("succeeded") }}</a></th>
-                            <th class="pb-3 pr-4 text-right"><a href="{{ self.sort_href("failed") }}" class="hover:text-gray-200">Failed{{ self.sort_arrow("failed") }}</a></th>
-                            <th class="pb-3 pr-4 text-right"><a href="{{ self.sort_href("total_time") }}" class="hover:text-gray-200">Total Time{{ self.sort_arrow("total_time") }}</a></th>
-                            <th class="pb-3 text-right"><a href="{{ self.sort_href("avg_time") }}" class="hover:text-gray-200">Avg Time{{ self.sort_arrow("avg_time") }}</a></th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {% for row in &table_workers %}
-                        <tr class="border-b border-gray-800/50 hover:bg-gray-900/50">
-                            <td class="py-3 pr-4 font-mono text-sm">
-                                <a href="{{ base_path }}/metrics/job?worker={{ row.identity.worker|urlencode }}&amp;minutes={{ metrics.minutes }}" title="{{ row.identity.worker }}" class="text-blue-400 hover:text-blue-300 hover:underline">{{ self.metric_identity_label(&row.identity) }}</a>
-                            </td>
-                            <td class="py-3 pr-4 text-right text-green-400">{{ row.totals.processed|format_number_u64 }}</td>
-                            <td class="py-3 pr-4 text-right text-emerald-400">{{ row.totals.succeeded|format_number_u64 }}</td>
-                            <td class="py-3 pr-4 text-right text-red-400">{{ row.totals.failed|format_number_u64 }}</td>
-                            <td class="py-3 pr-4 text-right text-blue-400">{{ row.totals.execution_ms|format_duration_ms }}</td>
-                            <td class="py-3 text-right text-purple-400">{{ row.totals.average_execution_ms()|format_duration_ms_f64 }}</td>
-                        </tr>
-                        {% endfor %}
-                    </tbody>
-                </table>
-            </div>
-            {% endif %}
-        </section>
+<section class="panel">
+    <div class="row heading">
+        <h2>Workers</h2>
     </div>
-
-    {% include "_charts.html" %}
-    <script>
-        window.addEventListener('DOMContentLoaded', function () {
-            if (typeof uPlot === 'undefined') {
-                return;
-            }
-
-            function formatSeconds(value) {
-                if (value >= 60) {
-                    return (value / 60).toFixed(1) + 'm';
-                }
-                return value.toFixed(1) + 's';
-            }
-
-            var execution = {{ self.execution_chart_data_json()|safe }};
-            oxanaCharts.renderChart('execution-chart', execution, formatSeconds, function (idx) {
-                return oxanaCharts.seriesTooltipRows(execution, idx, formatSeconds);
-            });
-            var processed = {{ self.processed_chart_data_json()|safe }};
-            oxanaCharts.renderStackedChart('processed-chart', processed, 'Total processed by worker', function (idx, total) {
-                var rows = oxanaCharts.seriesTooltipRows(processed, idx, oxanaCharts.formatCount);
-                if (total !== 0) {
-                    rows.push({ label: 'Total', value: oxanaCharts.formatCount(total) });
-                }
-                return rows;
-            });
-        });
-    </script>
-</body>
-</html>
+    {% if table_workers.is_empty() %}
+    <p class="empty">No metrics</p>
+    {% else %}
+    <div class="scroll">
+        <table>
+            <thead>
+                <tr>
+                    <th>Worker</th>
+                    <th><a href="{{ self.sort_href("processed") }}">Processed{{ self.sort_arrow("processed") }}</a></th>
+                    <th><a href="{{ self.sort_href("succeeded") }}">Succeeded{{ self.sort_arrow("succeeded") }}</a></th>
+                    <th><a href="{{ self.sort_href("failed") }}">Failed{{ self.sort_arrow("failed") }}</a></th>
+                    <th><a href="{{ self.sort_href("total_time") }}">Total Time{{ self.sort_arrow("total_time") }}</a></th>
+                    <th><a href="{{ self.sort_href("avg_time") }}">Avg Time{{ self.sort_arrow("avg_time") }}</a></th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in &table_workers %}
+                <tr>
+                    <td>
+                        <a href="{{ base_path }}/metrics/job?worker={{ row.identity.worker|urlencode }}&amp;minutes={{ metrics.minutes }}" title="{{ row.identity.worker }}">{{ self.metric_identity_label(&row.identity) }}</a>
+                    </td>
+                    <td>{{ row.totals.processed|format_number_u64 }}</td>
+                    <td>{{ row.totals.succeeded|format_number_u64 }}</td>
+                    <td>{{ row.totals.failed|format_number_u64 }}</td>
+                    <td>{{ row.totals.execution_ms|format_duration_ms }}</td>
+                    <td>{{ row.totals.average_execution_ms()|format_duration_ms_f64 }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+</section>
+<script src="{{ base_path }}/assets/charts.js" type="module"></script>
+{% endblock %}

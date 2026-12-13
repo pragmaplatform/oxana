@@ -1,0 +1,69 @@
+<section class="panel">
+    <h2 class="heading">Active processes <span class="count">{{ stats.processes.len() }}</span></h2>
+    {% if stats.processes.is_empty() %}
+    <p class="empty">No active processes</p>
+    {% else %}
+    <div class="scroll">
+        <table>
+            <thead>
+                <tr><th>Hostname</th><th>PID</th><th>Busy</th><th>Started</th><th>Last heartbeat</th></tr>
+            </thead>
+            <tbody>
+                {% for process in &stats.processes %}
+                <tr>
+                    <td>{{ process.hostname }}</td>
+                    <td>{{ process.pid }}</td>
+                    <td>{{ self.busy_for_process(process) }}</td>
+                    <td>{{ process.started_at|relative_time }}</td>
+                    <td>{{ process.heartbeat_at|relative_time }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+</section>
+<section class="panel">
+    <div class="row heading">
+        <h2>{% if active_tab == "/busy" %}Active queues{% else %}Queues <span class="count">{{ stats.queues.len() }}</span>{% endif %}</h2>
+        <a href="{{ base_path }}/queues">All queues &rarr;</a>
+    </div>
+    {% if stats.queues.is_empty() %}
+    <p class="empty">No active queues</p>
+    {% else %}
+    <div class="scroll">
+        <table>
+            <thead>
+                <tr><th>Queue</th><th>Concurrency</th><th>State</th><th>Busy</th><th>Enqueued</th><th>Latency</th></tr>
+            </thead>
+            <tbody>
+                {% for queue in &stats.queues %}
+                {% let busy = self.busy_for(&queue.key) %}
+                {% if active_tab != "/busy" || queue.enqueued > 0 || busy > 0 %}
+                <tr>
+                    <td>{% if queue.queues.is_empty() %}<a href="{{ base_path }}/queues/{{ queue.key|urlencode_strict }}">{{ queue.key }}</a>{% else %}{{ queue.key }}{% endif %}</td>
+                    {% let key = &queue.key %}
+                    {% include "_queue_config.html" %}
+                    <td>{{ busy }}</td>
+                    <td>{{ queue.enqueued }}</td>
+                    <td>{{ queue.latency_s|format_latency }}</td>
+                </tr>
+                {% for dq in &queue.queues %}
+                {% if dq.enqueued > 0 %}
+                <tr class="child">
+                    {% let key = self.dynamic_queue_key(&queue.key, &dq.suffix) %}
+                    <td>&#8627; <a href="{{ base_path }}/queues/{{ key|urlencode_strict }}">{{ dq.suffix }}</a></td>
+                    {% include "_queue_config.html" %}
+                    <td></td>
+                    <td>{{ dq.enqueued }}</td>
+                    <td>{{ dq.latency_s|format_latency }}</td>
+                </tr>
+                {% endif %}
+                {% endfor %}
+                {% endif %}
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+</section>

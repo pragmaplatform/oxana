@@ -1,0 +1,10 @@
+{% let active = self.concurrency_for(&key) %}
+<td>
+    {% if self.has_concurrency_override_for(&key) %}
+        {% let default_value = self.default_concurrency_for(&key) %}
+        {% include "_concurrency_override.html" %}
+    {% else %}
+        {{ active }}
+    {% endif %}
+</td>
+<td><span class="badge {{ self.state_class_for(&key) }}">{{ self.state_for(&key) }}</span></td>

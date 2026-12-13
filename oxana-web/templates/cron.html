@@ -1,73 +1,62 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Cron - Oxana</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-</head>
-<body class="bg-gray-950 text-gray-100 min-h-screen">
-    <div class="max-w-[88rem] mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div class="mb-6">
-            <h1 class="text-2xl font-bold tracking-tight">Oxana Dashboard</h1>
-        </div>
+{% extends "_layout.html" %}
+{% block title %}Cron{% endblock %}
+{% block content %}
+<h1>Cron</h1>
+{% if let Some(job_id) = enqueued_job_id %}
+<p class="notice ok" role="status">
+    Cron job enqueued.
+    <a href="{{ base_path }}/jobs/{{ job_id|urlencode_strict }}">View job</a>
+</p>
+{% endif %}
 
-        {% include "_tabs.html" %}
-
-        {% if let Some(job_id) = enqueued_job_id %}
-        <div class="mb-4 rounded border border-green-800 bg-green-950/40 px-4 py-3 text-sm text-green-300">
-            Cron job enqueued.
-            <a href="{{ base_path }}/jobs/{{ job_id|urlencode_strict }}" class="underline hover:text-green-200">View job</a>
-        </div>
-        {% endif %}
-
-        <h2 class="text-lg font-semibold mb-4">Cron Workers ({{ total }})</h2>
-
-        {% if rows.is_empty() %}
-        <div class="bg-gray-900 border border-gray-800 rounded-lg p-6 text-center text-gray-500">
-            No cron workers registered
-        </div>
-        {% else %}
+<section class="panel">
+    <div class="row heading">
+        <h2>Cron workers <span class="count">{{ total }}</span></h2>
+        {% if !rows.is_empty() %}
         {% let filter_label = "Filter workers" %}
         {% include "_list_filter.html" %}
-        <div class="overflow-x-auto">
-            <table class="w-full text-sm">
-                <thead>
-                    <tr class="border-b border-gray-800 text-left text-xs text-gray-400 uppercase tracking-wide">
-                        <th class="pb-3 pr-4">Worker</th>
-                        <th class="pb-3 pr-4">Queue</th>
-                        <th class="pb-3 pr-4">Schedule</th>
-                        <th class="pb-3">Next Run</th>
-                        <th class="pb-3 text-right">Action</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for row in &rows %}
-                    {% match row %}
-                    {% when CronRow::Group { name, depth } %}
-                    <tr data-filter-depth="{{ depth }}" data-filter-group class="border-b border-gray-800/50">
-                        <td colspan="5" class="py-2 pt-4 font-mono text-xs text-gray-500 font-semibold" style="padding-left: {{ row.indent_px() }}px">{{ name }}</td>
-                    </tr>
-                    {% when CronRow::Worker { view: cw, depth } %}
-                    <tr data-filter-depth="{{ depth }}" data-filter-text="{{ cw.name }} {{ cw.queue_key }}" class="border-b border-gray-800/50 hover:bg-gray-900/50">
-                        <td class="py-3 pr-4 font-mono text-sm" style="padding-left: {{ row.indent_px() }}px"><span class="text-gray-600">&#8627; </span>{{ cw.short_name }}</td>
-                        <td class="py-3 pr-4 font-mono text-sm text-gray-400">{{ cw.queue_key }}</td>
-                        <td class="py-3 pr-4 font-mono text-sm text-yellow-400">{{ cw.schedule }}</td>
-                        <td class="py-3 text-gray-300">{{ cw.next_run_micros|relative_time_micros_opt }}</td>
-                        <td class="py-3 text-right">
-                            <form method="POST" action="{{ base_path }}/cron/enqueue" class="inline">
-                                <input type="hidden" name="name" value="{{ cw.name }}">
-                                <button type="submit" class="whitespace-nowrap rounded bg-green-900/50 border border-green-800 px-2.5 py-1 text-xs text-green-300 hover:bg-green-800 transition-colors">Enqueue now</button>
-                            </form>
-                        </td>
-                    </tr>
-                    {% endmatch %}
-                    {% endfor %}
-                </tbody>
-            </table>
-        </div>
         {% endif %}
     </div>
-    {% include "_list_filter_script.html" %}
-</body>
-</html>
+    {% if rows.is_empty() %}
+    <p class="empty">No cron workers registered</p>
+    {% else %}
+    <div class="scroll">
+        <table>
+            <thead>
+                <tr>
+                    <th>Worker</th>
+                    <th>Queue</th>
+                    <th>Schedule</th>
+                    <th>Next Run</th>
+                    <th>Action</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in &rows %}
+                {% match row %}
+                {% when CronRow::Group { name, depth } %}
+                <tr data-filter-depth="{{ depth }}" data-filter-group>
+                    <td colspan="5" style="padding-left: calc(var(--pad) + {{ row.indent_px() }}px)">{{ name }}</td>
+                </tr>
+                {% when CronRow::Worker { view: cw, depth } %}
+                <tr data-filter-depth="{{ depth }}" data-filter-text="{{ cw.name }} {{ cw.queue_key }}">
+                    <td style="padding-left: calc(var(--pad) + {{ row.indent_px() }}px)"><span>&#8627; </span>{{ cw.short_name }}</td>
+                    <td>{{ cw.queue_key }}</td>
+                    <td>{{ cw.schedule }}</td>
+                    <td>{{ cw.next_run_micros|relative_time_micros_opt }}</td>
+                    <td>
+                        <form method="POST" action="{{ base_path }}/cron/enqueue">
+                            <input type="hidden" name="name" value="{{ cw.name }}">
+                            <button class="primary" type="submit">Enqueue now</button>
+                        </form>
+                    </td>
+                </tr>
+                {% endmatch %}
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+</section>
+{% include "_list_filter_script.html" %}
+{% endblock %}

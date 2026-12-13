@@ -1,20 +1,10 @@
-<div class="mt-3 rounded border border-cyan-900/60 bg-cyan-950/20 p-3">
-    <div class="flex items-start justify-between gap-3">
-        <div>
-            <div class="text-xs font-medium text-cyan-200">Progress</div>
-            <div class="mt-1 text-xs text-gray-400">
-                {{ progress.summary }}
-            </div>
-        </div>
-        <div class="shrink-0 text-right">
-            <div class="text-sm font-semibold text-cyan-200">{{ progress.percent }}%</div>
-            <div class="mt-1 text-[11px] text-cyan-200/70">ETA {{ progress.eta }}</div>
-        </div>
+<div class="progress">
+    <div class="row">
+        <b>Progress</b>
+        <span>{{ progress.summary }} · ETA {{ progress.eta }}</span>
     </div>
-    <div class="mt-3 h-2 overflow-hidden rounded-full bg-gray-800">
-        <div class="h-full rounded-full bg-cyan-400 transition-all" style="width: {{ progress.percent }}%"></div>
+    <div class="track" role="progressbar" aria-label="Progress" aria-valuenow="{{ progress.percent }}">
+        <div style="width: {{ progress.percent }}%"></div>
     </div>
-    {% if progress.note != "" %}
-    <div class="mt-2 text-xs text-gray-300">{{ progress.note }}</div>
-    {% endif %}
+    {% if progress.note != "" %}<small>{{ progress.note }}</small>{% endif %}
 </div>
