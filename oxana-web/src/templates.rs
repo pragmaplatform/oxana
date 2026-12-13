@@ -435,6 +435,26 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_restores_the_theme_before_loading_styles() {
+        let html = queues_template(oxana::QueueLengthMetricsSnapshot {
+            starts_at: 0,
+            ends_at: 0,
+            minutes: 60,
+            queues: Vec::new(),
+        })
+        .render()
+        .unwrap();
+        let (head, _) = html.split_once(r#"<link rel="stylesheet""#).unwrap();
+        assert!(head.contains("localStorage.getItem('oxana.theme')"));
+        assert!(head.contains("document.documentElement.dataset.theme = theme"));
+        assert!(html.contains(r#"aria-label="Dashboard theme""#));
+        for theme in ["system", "light", "dark"] {
+            assert!(html.contains(&format!(r#"<option value="{theme}">"#)));
+        }
+        assert!(!html.contains("location.reload()"));
+    }
+
+    #[test]
     fn queue_links_encode_the_entire_key_as_one_path_segment() {
         let mut template = queues_template(oxana::QueueLengthMetricsSnapshot {
             starts_at: 0,
