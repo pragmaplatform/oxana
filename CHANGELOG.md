@@ -4,11 +4,24 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-13
+
+Oxana 2.8.0 is a minor release that adds a redesigned dashboard and theme controls. The public Rust API and host configuration are unchanged.
+
 ### Changed
 
-- Redesign the `oxana-web` dashboard with responsive tables, job details, interactive charts, and a new Oxana logo in the header and favicon. Styles, fonts, charts, and logos ship with the crate and load under the dashboard’s base path without a CDN. No host configuration or Rust API changes are required.
+- Redesign the `oxana-web` dashboard with responsive tables, job details, interactive charts, and a new Oxana logo in the header and favicon. Styles, fonts, charts, and logos ship with the crate and load under the dashboard’s base path without a CDN.
 - Replace the header’s Refresh button with a theme selector. The previously dark-only dashboard now follows the system color scheme by default. Choose Light or Dark to save a preference in this browser, or System to clear it and follow live system changes.
-- Keep stacked bars proportional to job totals and mark tiny segments below the baseline. Show the crossed-out concurrency default beside the active override, with a tooltip explaining both values. Clarify time axes and improve keyboard and screen reader feedback. Fix queue links and actions for keys containing reserved URL characters. Dashboard links, redirects, and assets now work at the root and under mount paths with or without a trailing slash.
+- Keep stacked bars proportional to job totals and mark tiny segments below the baseline. Show the crossed-out concurrency default beside the active override, with a tooltip explaining both values. Improve keyboard and screen reader feedback.
+
+### Fixed
+
+- Fix queue links and actions for keys containing reserved URL characters. Dashboard links, redirects, and assets now work at the root and under mount paths with or without a trailing slash.
+
+### Compatibility
+
+- Dashboard colors require a browser that supports the CSS `light-dark()` function. Use the browser’s reload control to refresh the dashboard.
+- Line chart axes now display times in the browser’s local time zone instead of UTC.
 
 ## [2.7.0] - 2026-12-13
 
