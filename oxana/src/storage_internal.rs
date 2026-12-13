@@ -346,6 +346,7 @@ impl StorageInternal {
     ) -> Result<HashSet<String>, OxanaError> {
         let opts = redis::ScanOptions::default()
             .with_pattern(pattern)
+            .with_type("list")
             .with_count(SCAN_BATCH_SIZE);
         let iter = redis.scan_options::<String>(opts).await?;
         let keys: Vec<String> = iter.try_collect().await?;
@@ -471,10 +472,8 @@ impl StorageInternal {
     }
 
     pub(crate) async fn dynamic_queues(&self, prefix: &str) -> Result<Vec<String>, OxanaError> {
-        // Queue derives separate the literal prefix and instance with '#'.
         // Escape SCAN metacharacters, including any in the namespace.
-        let base = format!("{prefix}#");
-        let key = self.namespace_queue(&base);
+        let key = self.namespace_queue(prefix);
         let mut pattern = String::new();
         for ch in key.chars() {
             if matches!(ch, '*' | '?' | '[' | '\\') {
@@ -491,8 +490,8 @@ impl StorageInternal {
             .await?
             .into_iter()
             .filter_map(|name| {
-                name.strip_prefix(&key)
-                    .map(|suffix| format!("{base}{suffix}"))
+                let suffix = name.strip_prefix(&key)?;
+                crate::queue::is_dynamic_suffix(suffix).then(|| format!("{prefix}{suffix}"))
             })
             .collect())
     }
@@ -917,9 +916,38 @@ impl StorageInternal {
         redis: &mut deadpool_redis::Connection,
         queue: &str,
     ) -> Result<Option<JobId>, OxanaError> {
+        let key = self.namespace_queue(queue);
+        if key == queue {
+            // Only raw lists can be shared across namespaces. Check ownership
+            // and claim atomically, scanning bounded pages from the oldest end.
+            static CLAIM: std::sync::LazyLock<redis::Script> = std::sync::LazyLock::new(|| {
+                redis::Script::new(include_str!("claim_raw_queue.lua"))
+            });
+            let processing = self.current_processing_queue();
+            let mut limit = usize::MAX;
+            let mut offset = 0;
+            while offset < limit {
+                let (id, length): (Option<JobId>, usize) = CLAIM
+                    .key(&key)
+                    .key(&processing)
+                    .key(&self.keys.jobs)
+                    .key(&self.keys.schedule)
+                    .key(&self.keys.retry)
+                    .arg(offset)
+                    .arg(SCAN_BATCH_SIZE)
+                    .invoke_async(&mut **redis)
+                    .await?;
+                if id.is_some() {
+                    return Ok(id);
+                }
+                limit = limit.min(length);
+                offset += SCAN_BATCH_SIZE;
+            }
+            return Ok(None);
+        }
         let job_id: Option<JobId> = redis
             .lmove(
-                self.namespace_queue(queue),
+                key,
                 self.current_processing_queue(),
                 redis::Direction::Right,
                 redis::Direction::Left,
@@ -1073,6 +1101,14 @@ impl StorageInternal {
             redis::Script::new(
                 r"
             if redis.call('hget', KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
+            -- Script errors do not roll back earlier removals.
+            local types = {'hash', 'list', 'zset', 'zset', 'list'}
+            for i, expected in ipairs(types) do
+                local actual = redis.call('type', KEYS[i]).ok
+                if actual ~= 'none' and actual ~= expected then
+                    return redis.error_reply('WRONGTYPE delete key is not a ' .. expected)
+                end
+            end
             redis.call('lrem', KEYS[2], 0, ARGV[1])
             redis.call('zrem', KEYS[3], ARGV[1])
             redis.call('zrem', KEYS[4], ARGV[1])
@@ -3202,6 +3238,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn raw_queue_claim_skips_foreign_ids_without_blocking_local_work() -> TestResult {
+        let pool = redis_pool().await?;
+        let prefix = format!("{}app", random_string());
+        let family = format!("{prefix}le");
+        let app = StorageInternal::new(pool.clone(), Some(prefix));
+        let apple = StorageInternal::new(pool, Some(family.clone()));
+        let queue = format!("{family}#1");
+        let foreign = JobEnvelope::new(queue.clone(), TestJob {})?;
+        let local = JobEnvelope::new(queue.clone(), TestJob {})?;
+        apple.enqueue(foreign.clone()).await?;
+        assert_eq!(app.dynamic_queues(&family).await?, vec![queue.clone()]);
+        assert_eq!(app.dequeue(&queue).await?, None);
+        // The foreign ID also exists in another local queue. Look past a
+        // full page of foreign work without taking or rotating any of it.
+        let mut unrelated = foreign.clone();
+        unrelated.queue = random_string();
+        app.enqueue(unrelated).await?;
+        let ids: Vec<_> = (0..SCAN_BATCH_SIZE).map(|i| i.to_string()).collect();
+        let _: () = apple.connection().await?.lpush(&queue, ids).await?;
+        app.enqueue(local.clone()).await?;
+        assert_eq!(app.dequeue(&queue).await?, Some(local.id.clone()));
+        assert_eq!(app.currently_processing_job_ids().await?, vec![local.id]);
+        assert_eq!(apple.dequeue(&queue).await?, Some(foreign.id));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn raw_queue_claim_does_not_run_a_local_scheduled_job_early() -> TestResult {
+        let pool = redis_pool().await?;
+        let prefix = format!("{}app", random_string());
+        let family = format!("{prefix}le");
+        let app = StorageInternal::new(pool.clone(), Some(prefix));
+        let apple = StorageInternal::new(pool, Some(family.clone()));
+        let job = JobEnvelope::new(format!("{family}#1"), TestJob {})?;
+        apple.enqueue(job.clone()).await?;
+        app.enqueue_in(job.clone(), 3600).await?;
+        assert_eq!(app.dequeue(&job.queue).await?, None);
+        assert_eq!(app.scheduled_count().await?, 1);
+        assert_eq!(apple.dequeue(&job.queue).await?, Some(job.id));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn guarded_delete_preflights_all_keys_before_removing_memberships() -> TestResult {
+        let storage = StorageInternal::new(redis_pool().await?, Some(random_string()));
+        let job = JobEnvelope::new(random_string(), TestJob {})?;
+        storage.enqueue(job.clone()).await?;
+        let mut redis = storage.connection().await?;
+        for key in [
+            &storage.keys.schedule,
+            &storage.keys.retry,
+            &storage.current_processing_queue(),
+        ] {
+            let _: () = redis.set(key, "wrong type").await?;
+            assert!(
+                storage
+                    .delete_job_if_current(&job.id, &job.queue, Some(job.meta.created_at))
+                    .await
+                    .is_err()
+            );
+            assert_eq!(storage.enqueued_count(&job.queue).await?, 1);
+            assert!(storage.get_job(&job.id).await?.is_some());
+            let _: () = redis.del(key).await?;
+        }
+        assert!(
+            storage
+                .delete_job_if_current(&job.id, &job.queue, None)
+                .await?
+        );
+        assert_eq!(storage.enqueued_count(&job.queue).await?, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn dynamic_discovery_matches_only_literal_children_with_legacy_keys() -> TestResult {
         let storage = StorageInternal::new(redis_pool().await?, Some(random_string()));
         for prefix in [
@@ -3210,10 +3320,16 @@ mod tests {
             format!("{}team", storage.namespace()),
         ] {
             let child = format!("{prefix}#a");
+            let _: () = storage
+                .connection()
+                .await?
+                .set(storage.namespace_queue(&format!("{prefix}-counter")), "1")
+                .await?;
             for name in [
                 child.clone(),
                 format!("{prefix}_other"),
                 format!("{prefix}2#b"),
+                format!("{prefix}-west#b"),
             ] {
                 storage.enqueue(JobEnvelope::new(name, TestJob {})?).await?;
             }

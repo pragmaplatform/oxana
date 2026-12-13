@@ -5,6 +5,9 @@ use std::{
 };
 
 pub trait Queue: Send + Sync {
+    /// Dynamic keys use `prefix#instance`. Legacy `prefix-instance` keys without
+    /// a `#` are also discovered. Exact static registrations take precedence,
+    /// followed by the longest matching dynamic prefix.
     fn key(&self) -> String {
         match Self::to_config().kind {
             QueueKind::Static { key } => key,
@@ -204,7 +207,23 @@ impl Hash for QueueKind {
     }
 }
 
+// A derived queue such as team-west#1 belongs to team-west.
+// Legacy hand-written keys such as team-west have no '#'.
+pub(crate) fn is_dynamic_suffix(suffix: &str) -> bool {
+    suffix.starts_with('#') || (suffix.starts_with('-') && !suffix.contains('#'))
+}
+
 impl QueueKind {
+    pub(crate) fn takes_precedence_over(&self, prefix: &str, name: &str) -> bool {
+        match self {
+            Self::Static { key } => name == key,
+            Self::Dynamic { prefix: other, .. } => {
+                other.len() > prefix.len()
+                    && name.strip_prefix(other).is_some_and(is_dynamic_suffix)
+            }
+        }
+    }
+
     pub fn is_dynamic(&self) -> bool {
         matches!(self, QueueKind::Dynamic { .. })
     }

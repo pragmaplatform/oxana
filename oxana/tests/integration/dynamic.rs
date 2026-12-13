@@ -70,3 +70,79 @@ async fn idle_discovery_does_not_delay_shutdown() -> TestResult {
         .await?;
     Ok(())
 }
+
+struct LegacyTeam;
+
+impl oxana::Queue for LegacyTeam {
+    fn key(&self) -> String {
+        "team-west".into()
+    }
+
+    fn to_config() -> oxana::QueueConfig {
+        oxana::QueueConfig::as_dynamic("team")
+    }
+}
+
+struct Billing;
+
+impl oxana::Queue for Billing {
+    fn to_config() -> oxana::QueueConfig {
+        oxana::QueueConfig::as_static("team#billing")
+    }
+}
+
+#[tokio::test]
+async fn legacy_hyphenated_queue_still_runs() -> TestResult {
+    let storage = oxana::Storage::builder()
+        .namespace(random_string())
+        .build_from_pool(setup())?;
+    storage.enqueue(LegacyTeam, WorkerNoopJob {}).await?;
+    let runtime = storage
+        .runtime(())
+        .queue::<LegacyTeam>()
+        .worker::<WorkerNoop, WorkerNoopJob>()
+        .exit_when_processed(1);
+    let stats = tokio::time::timeout(std::time::Duration::from_secs(3), runtime.run()).await??;
+    assert_eq!(stats.processed, 1);
+    assert_eq!(storage.enqueued_count(LegacyTeam).await?, 0);
+    Ok(())
+}
+
+struct West;
+
+impl oxana::Queue for West {
+    fn key(&self) -> String {
+        "team-west-1".into()
+    }
+
+    fn to_config() -> oxana::QueueConfig {
+        oxana::QueueConfig::as_dynamic("team-west")
+    }
+}
+
+#[tokio::test]
+async fn dynamic_watcher_respects_excluded_static_child_and_nested_family() -> TestResult {
+    let storage = oxana::Storage::builder()
+        .namespace(random_string())
+        .build_from_pool(setup())?;
+    storage.enqueue(Billing, WorkerNoopJob {}).await?;
+    storage.enqueue(West, WorkerNoopJob {}).await?;
+    let stats = storage
+        .runtime(())
+        .queue::<LegacyTeam>()
+        .queue::<Billing>()
+        .except_queue::<Billing>()
+        .queue::<West>()
+        .except_queue::<West>()
+        .worker::<WorkerNoop, WorkerNoopJob>()
+        .shutdown_on(async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            Ok(())
+        })
+        .run()
+        .await?;
+    assert_eq!(stats.processed, 0);
+    assert_eq!(storage.enqueued_count(Billing).await?, 1);
+    assert_eq!(storage.enqueued_count(West).await?, 1);
+    Ok(())
+}

@@ -589,6 +589,16 @@ where
         let new_queues: HashSet<String> = all_queues.difference(&tracked_queues).cloned().collect();
 
         for queue in new_queues {
+            // Respect more specific registrations even when this runtime
+            // excludes them or omits them from the allowlist.
+            if queue_config.kind.is_dynamic()
+                && config
+                    .queues
+                    .iter()
+                    .any(|other| other.kind.takes_precedence_over(&base_queue_key, &queue))
+            {
+                continue;
+            }
             tracing::info!(
                 queue = queue,
                 config.throttle = format!("{:?}", queue_config.throttle),
