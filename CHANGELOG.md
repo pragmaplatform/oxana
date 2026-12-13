@@ -16,6 +16,7 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - Give each runtime its own processing list. Recheck heartbeats before recovering claims or removing process records, so a resumed worker keeps its jobs. Report background task panics and shutdown signal errors to the caller. Compatible with 2.8 workers and existing Redis keys and payloads during rolling upgrades.
+- Restrict dynamic discovery to literal `prefix#` children, interrupt idle discovery on shutdown, preserve simultaneous pause and concurrency changes, and guard dashboard deletes against stale selections. Existing Redis names (including unprefixed legacy lists), configuration JSON and older dashboard forms remain supported during rolling upgrades.
 
 ## [2.8.0] - 2026-12-13
 

@@ -580,7 +580,7 @@ where
                 .storage
                 .internal
                 .track_redis_result(
-                    config.storage.internal.queues(&format!("{prefix}*")).await,
+                    config.storage.internal.dynamic_queues(prefix).await,
                     config.settings.redis_failure_tolerance,
                 )?
                 .map(|queues| queues.into_iter().collect())
@@ -652,7 +652,10 @@ where
             discovery_interval, ..
         } = queue_config.kind
         {
-            tokio::time::sleep(discovery_interval).await;
+            tokio::select! {
+                () = config.cancel_token.cancelled() => return Ok(()),
+                () = tokio::time::sleep(discovery_interval) => {}
+            }
         } else {
             return Ok(());
         }
