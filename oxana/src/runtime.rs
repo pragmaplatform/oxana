@@ -541,12 +541,25 @@ impl<DT> Runtime<DT> {
             .take()
     }
 
-    pub(crate) fn spawn(&self, future: impl Future<Output = ()> + Send + 'static) {
-        self.tasks.spawn(
-            self.force_cancel_token
-                .clone()
-                .run_until_cancelled_owned(future),
-        );
+    pub(crate) fn spawn(self: &Arc<Self>, future: impl Future<Output = ()> + Send + 'static)
+    where
+        DT: Send + Sync + 'static,
+    {
+        use futures::FutureExt;
+        // TaskTracker waits for completion but does not propagate panics.
+        let runtime = Arc::clone(self);
+        self.tasks.spawn(async move {
+            let task = runtime.force_cancel_token.run_until_cancelled(future);
+            if std::panic::AssertUnwindSafe(task)
+                .catch_unwind()
+                .await
+                .is_err()
+            {
+                runtime.fail(OxanaError::GenericError(
+                    "Background worker task panicked".into(),
+                ));
+            }
+        });
     }
 }
 
@@ -725,5 +738,33 @@ mod tests {
 
         assert!(matches!(excluded.kind, QueueKind::Dynamic { .. }));
         assert!(!runtime.settings.runs_queue(&DynamicQueue::to_config()));
+    }
+
+    #[tokio::test]
+    async fn detached_panic_cancels_runtime() {
+        let runtime = Arc::new(Runtime::new(
+            test_storage(),
+            Config::<()>::new(),
+            RuntimeSettings::new(),
+        ));
+        runtime.spawn(async { panic!("policy panic") });
+        runtime.tasks.close();
+        runtime.tasks.wait().await;
+        assert!(runtime.cancel_token.is_cancelled());
+        assert!(runtime.take_shutdown_error().is_some());
+    }
+
+    #[tokio::test]
+    async fn shutdown_listener_failure_is_returned() -> testresult::TestResult {
+        let storage = Storage::builder()
+            .namespace(crate::test_helper::random_string())
+            .build_from_pool(crate::test_helper::redis_pool().await?)?;
+        let result = storage
+            .runtime(())
+            .shutdown_on(async { Err(std::io::Error::other("listener failed")) })
+            .run()
+            .await;
+        assert!(matches!(result, Err(OxanaError::StdIoError(_))));
+        Ok(())
     }
 }

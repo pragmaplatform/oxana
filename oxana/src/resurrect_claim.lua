@@ -7,6 +7,9 @@ for i, expected in ipairs(types) do
         return redis.error_reply('WRONGTYPE recovery transition key is not a ' .. expected)
     end
 end
+-- A worker may have resumed heartbeating since the sweep began.
+local heartbeat = redis.call('zscore', KEYS[4], ARGV[4])
+if heartbeat and tonumber(heartbeat) >= tonumber(ARGV[5]) then return 0 end
 if not redis.call('lpos', KEYS[2], ARGV[1]) then return 0 end
 local payload = redis.call('hget', KEYS[1], ARGV[1])
 local expected = ARGV[2] ~= '' and ARGV[2] or false

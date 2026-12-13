@@ -309,7 +309,7 @@ async fn default_shutdown_signal() -> Result<(), std::io::Error> {
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
 
     tokio::select! {
-        _ = ctrl_c => Ok(()),
+        result = ctrl_c => result,
         _ = terminate.recv() => Ok(()),
     }
 }
