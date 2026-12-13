@@ -95,17 +95,17 @@
                 <p>Try queuing the same account sync twice. Add these dependencies to a new binary project using Rust 1.89 or newer.</p>
                 <div class="panel">
                     <div class="heading row">Cargo.toml</div>
-                    <pre><code>[dependencies]
-oxana = "2.8.0"
-serde = { version = "1", features = ["derive"] }
-tokio = { version = "1", features = [
-    "macros", "rt-multi-thread"
+                    <pre><code class="language-toml"><span class="table">[dependencies]</span>
+<span class="key">oxana</span> = <span class="string">"2.8.0"</span>
+<span class="key">serde</span> = { <span class="key">version</span> = <span class="string">"1"</span>, <span class="key">features</span> = [<span class="string">"derive"</span>] }
+<span class="key">tokio</span> = { <span class="key">version</span> = <span class="string">"1"</span>, <span class="key">features</span> = [
+    <span class="string">"macros"</span>, <span class="string">"rt-multi-thread"</span>
 ] }
-async-trait = "0.1"</code></pre>
+<span class="key">async-trait</span> = <span class="string">"0.1"</span></code></pre>
                 </div>
                 <p>Copy the example into <code>src/main.rs</code>. Start Redis locally, then run the worker.</p>
-                <pre class="panel"><code>export REDIS_URL=redis://127.0.0.1:6379
-cargo run</code></pre>
+                <pre class="panel"><code class="language-bash"><span class="keyword">export</span> <span class="variable">REDIS_URL</span>=<span class="string">redis://127.0.0.1:6379</span>
+<span class="command">cargo</span> run</code></pre>
                 <p>Both calls use <code>sync:42</code>. Oxana skips the second enqueue, so you’ll see <code>Syncing account 42</code> once. Press Ctrl+C for a graceful shutdown.</p>
                 <a href="https://github.com/pragmaplatform/oxana/tree/main/oxana/examples">More examples ↗</a>
             </div>
@@ -116,51 +116,51 @@ cargo run</code></pre>
                         <button hidden aria-controls="worker" aria-expanded="false">Expand</button>
                     </div>
                 </div>
-                <pre id="worker" tabindex="0" aria-label="Rust worker example"><code>use oxana::{BoxError, JobContext, Storage};
-use serde::{Deserialize, Serialize};
+                <pre id="worker" tabindex="0" aria-label="Rust worker example"><code class="language-rust"><span class="keyword">use</span> oxana::{<span class="type">BoxError</span>, <span class="type">JobContext</span>, <span class="type">Storage</span>};
+<span class="keyword">use</span> serde::{<span class="type">Deserialize</span>, <span class="type">Serialize</span>};
 
-#[derive(Debug, Serialize, Deserialize, oxana::Job)]
-#[oxana(unique_id = "sync:{id}", on_conflict = Skip)]
-struct SyncJob {
-    id: u64,
+#[<span class="attribute">derive</span>(<span class="type">Debug</span>, <span class="type">Serialize</span>, <span class="type">Deserialize</span>, oxana::<span class="type">Job</span>)]
+#[<span class="attribute">oxana</span>(unique_id = <span class="string">"sync:{id}"</span>, on_conflict = <span class="type">Skip</span>)]
+<span class="keyword">struct</span> <span class="type">SyncJob</span> {
+    id: <span class="type">u64</span>,
 }
 
-#[derive(oxana::Worker)]
-#[oxana(max_retries = 3)]
-struct SyncWorker;
+#[<span class="attribute">derive</span>(oxana::<span class="type">Worker</span>)]
+#[<span class="attribute">oxana</span>(max_retries = <span class="number">3</span>)]
+<span class="keyword">struct</span> <span class="type">SyncWorker</span>;
 
-impl SyncWorker {
-    async fn process(
-        &amp;self,
-        job: SyncJob,
-        _ctx: &amp;JobContext,
-    ) -&gt; Result&lt;(), BoxError&gt; {
-        println!("Syncing account {}", job.id);
-        Ok(())
+<span class="keyword">impl</span> <span class="type">SyncWorker</span> {
+    <span class="keyword">async</span> <span class="keyword">fn</span> <span class="function">process</span>(
+        &amp;<span class="keyword">self</span>,
+        job: <span class="type">SyncJob</span>,
+        _ctx: &amp;<span class="type">JobContext</span>,
+    ) -&gt; <span class="type">Result</span>&lt;(), <span class="type">BoxError</span>&gt; {
+        <span class="function">println!</span>(<span class="string">"Syncing account {}"</span>, job.id);
+        <span class="type">Ok</span>(())
     }
 }
 
-#[derive(oxana::Queue)]
-#[oxana(key = "sync", concurrency = 2)]
-struct SyncQueue;
+#[<span class="attribute">derive</span>(oxana::<span class="type">Queue</span>)]
+#[<span class="attribute">oxana</span>(key = <span class="string">"sync"</span>, concurrency = <span class="number">2</span>)]
+<span class="keyword">struct</span> <span class="type">SyncQueue</span>;
 
-#[derive(Clone)]
-struct WorkerContext;
+#[<span class="attribute">derive</span>(<span class="type">Clone</span>)]
+<span class="keyword">struct</span> <span class="type">WorkerContext</span>;
 
-#[tokio::main]
-async fn main() -&gt; Result&lt;(), oxana::OxanaError&gt; {
-    let storage = Storage::from_env()?;
-    for _ in 0..2 {
-        storage.enqueue(SyncQueue, SyncJob { id: 42 }).await?;
+#[<span class="attribute">tokio::main</span>]
+<span class="keyword">async</span> <span class="keyword">fn</span> <span class="function">main</span>() -&gt; <span class="type">Result</span>&lt;(), oxana::<span class="type">OxanaError</span>&gt; {
+    <span class="keyword">let</span> storage = <span class="type">Storage</span>::<span class="function">from_env</span>()?;
+    <span class="keyword">for</span> _ <span class="keyword">in</span> <span class="number">0</span>..<span class="number">2</span> {
+        storage.<span class="function">enqueue</span>(<span class="type">SyncQueue</span>, <span class="type">SyncJob</span> { id: <span class="number">42</span> }).<span class="keyword">await</span>?;
     }
 
     storage
-        .runtime(WorkerContext)
-        .queue::&lt;SyncQueue&gt;()
-        .worker::&lt;SyncWorker, SyncJob&gt;()
-        .run()
-        .await?;
-    Ok(())
+        .<span class="function">runtime</span>(<span class="type">WorkerContext</span>)
+        .<span class="function">queue</span>::&lt;<span class="type">SyncQueue</span>&gt;()
+        .<span class="function">worker</span>::&lt;<span class="type">SyncWorker</span>, <span class="type">SyncJob</span>&gt;()
+        .<span class="function">run</span>()
+        .<span class="keyword">await</span>?;
+    <span class="type">Ok</span>(())
 }</code></pre>
             </div>
         </section>

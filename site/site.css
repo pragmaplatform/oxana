@@ -129,6 +129,11 @@ h1 span { color: var(--chart-orange); }
 .heading button { padding: 5px 10px; border-color: var(--line); }
 pre { border-radius: 8px; padding: 18px var(--pad); overflow: auto; white-space: pre-wrap; }
 .panel pre { background: var(--subtle); border-radius: 0; }
+pre .keyword, pre .table { color: var(--hot); }
+pre .type, pre .variable { color: #ffda92; }
+pre .function, pre .command, pre .key { color: #91ccff; }
+pre .attribute, pre .number { color: #d3b1ff; }
+pre .string { color: var(--ok); }
 .example { display: flex; flex-direction: column; margin: 0; }
 .example:not(.expanded) pre { flex: 1 1 0; min-height: 480px; }
 .example pre:focus-visible { outline-offset: -3px; }
