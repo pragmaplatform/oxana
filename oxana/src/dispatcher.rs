@@ -53,7 +53,6 @@ where
                 &config.storage.internal,
                 &queue_config,
                 &queue_key,
-                config.settings.dequeue_timeout,
                 config.settings.throttled_queue_fallback_wait,
                 permits.len(),
             ) => result,
@@ -80,6 +79,22 @@ where
         } else {
             1
         };
+        if jobs.is_empty() && permits.len() == 1 && queue_config.throttle.is_none() {
+            drop(permits);
+            let delay = config.settings.dequeue_timeout;
+            let wait = async {
+                if let Some(client) = &config.storage.tracking_client {
+                    let key = config.storage.internal.namespace_queue(&queue_key);
+                    config.idle.wait(client, key, delay).await;
+                } else {
+                    sleep(delay).await;
+                }
+            };
+            tokio::select! {
+                _ = config.cancel_token.cancelled() => break,
+                () = wait => continue,
+            }
+        }
         for ((job_id, envelope), permit) in jobs.into_iter().zip(permits) {
             let job = WorkerJob {
                 job_id,
@@ -115,7 +130,6 @@ async fn pop_queue_messages(
     storage: &StorageInternal,
     queue_config: &QueueConfig,
     queue_key: &str,
-    timeout: Duration,
     throttled_queue_fallback_wait: Duration,
     limit: usize,
 ) -> Result<Vec<(JobId, Option<crate::JobEnvelope>)>, PopError> {
@@ -137,9 +151,6 @@ async fn pop_queue_messages(
             .map_err(PopError::Claim);
     }
     let job_id = claim_job(storage, queue_key).await?;
-    if job_id.is_none() {
-        sleep(timeout).await;
-    }
     Ok(job_id.into_iter().map(|id| (id, None)).collect())
 }
 
@@ -195,7 +206,6 @@ mod tests {
     use crate::runtime::Runtime;
     use crate::semaphores_map::QueueControlsMap;
     use crate::test_helper::random_string;
-    use crate::worker_event::WorkerJob;
     use crate::{QueueConfig, QueueRuntimeConfig, Storage, StorageBuilderTimeouts};
 
     #[tokio::test]
@@ -370,7 +380,6 @@ mod tests {
             &QueueConfig::as_static(&queue),
             &queue,
             Duration::from_millis(10),
-            Duration::from_millis(10),
             3,
         )
         .await;
@@ -392,40 +401,79 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn idle_dispatcher_does_not_hold_pool_connection() -> TestResult {
+    async fn idle_dispatchers_share_one_listener_and_leave_the_pool_free() -> TestResult {
+        use deadpool_redis::redis::AsyncCommands;
+        use tokio::time::timeout;
+
         dotenvy::from_filename(".env.test").ok();
-        let redis_url = std::env::var("REDIS_URL")?;
-        let queue = random_string();
         let storage = Storage::builder()
             .namespace(random_string())
             .max_pool_size(1)
-            .timeouts(StorageBuilderTimeouts::new(Duration::from_millis(50)))
-            .build_from_redis_url(redis_url)?;
+            .timeouts(StorageBuilderTimeouts::new(Duration::from_millis(500)))
+            .build_from_env()?;
         let runtime = Arc::new(Runtime::new(
             storage.clone(),
             Config::<()>::new(),
             RuntimeSettings::new(),
         ));
-        let (job_tx, _job_rx) = mpsc::channel::<WorkerJob>(1);
-        let queue_controls = QueueControlsMap::new();
-        let queue_control = queue_controls
-            .get_or_create(queue.clone(), QueueRuntimeConfig::new(1))
-            .await;
+        let (tx, mut rx) = mpsc::channel(16);
+        let controls = QueueControlsMap::new();
+        let mut tasks = tokio::task::JoinSet::new();
+        let mut queues = Vec::new();
+        for _ in 0..16 {
+            let queue = random_string();
+            let control = controls
+                .get_or_create(queue.clone(), QueueRuntimeConfig::new(1))
+                .await;
+            tasks.spawn(run(
+                Arc::clone(&runtime),
+                QueueConfig::as_static(&queue),
+                queue.clone(),
+                tx.clone(),
+                Arc::clone(&control),
+            ));
+            queues.push((storage.internal.namespace_queue(&queue), control));
+        }
+        let wait = Duration::from_secs(2);
+        timeout(wait, async {
+            while runtime.idle.watched_queues().await != queues.len() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
+        assert_eq!(controls.busy_count().await, 0);
 
-        let handle = tokio::spawn(run(
-            Arc::clone(&runtime),
-            QueueConfig::as_static(&queue),
-            queue.clone(),
-            job_tx,
-            queue_control,
-        ));
-
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(storage.internal.enqueued_count(&queue).await?, 0);
+        // A producer can borrow the only pool slot, and needs no wake command.
+        // Pausing an already idle dispatcher must prevent the next claim.
+        let [(paused, control), (active, _), (later, _), ..] = queues.as_slice() else {
+            panic!("expected at least three queues");
+        };
+        control.apply_config(QueueRuntimeConfig {
+            state: crate::QueueState::Paused,
+            concurrency: Some(1),
+        });
+        let mut producer = storage.internal.connection().await?;
+        let _: usize = producer.lpush(paused, "paused").await?;
+        let _: usize = producer.lpush(active, "active").await?;
+        drop(producer);
+        let job = timeout(wait, rx.recv()).await?.unwrap();
+        assert_eq!(job.job_id, "active");
+        drop(job);
+        control.apply_config(QueueRuntimeConfig::new(1));
+        assert_eq!(timeout(wait, rx.recv()).await?.unwrap().job_id, "paused");
 
         runtime.cancel_token.cancel();
-        tokio::time::timeout(Duration::from_secs(2), handle).await???;
-
+        timeout(wait, async {
+            while let Some(result) = tasks.join_next().await {
+                result??;
+            }
+            TestResult::Ok(())
+        })
+        .await??;
+        assert_eq!(controls.busy_count().await, 0);
+        let mut producer = storage.internal.connection().await?;
+        let _: usize = producer.lpush(later, "later").await?;
+        assert_eq!(producer.llen::<_, usize>(later).await?, 1);
         Ok(())
     }
 }

@@ -311,7 +311,9 @@ Runtime configuration is done on the typed runtime builder, which allows you to:
 
 #### Throughput and idle pickup
 
-By default, an unthrottled dispatcher claims one job per fetch and waits 10 seconds after an empty poll. For busy queues of short, idempotent jobs with recovery enabled, use the throughput preset.
+By default, an unthrottled dispatcher claims one job per fetch. With Redis URL or environment configuration, idle queues share one extra RESP3 connection per runtime. Redis `CLIENT TRACKING` wakes a dispatcher when its list changes. Oxana rechecks with `LLEN` every 10 seconds as a safeguard. Caller-supplied pools and servers without tracking fall back to polling at that interval. When several runtimes watch the same idle queue, a write can wake them all. Only one can claim each job, but the others also check Redis.
+
+For busy queues of short, idempotent jobs with recovery enabled, use the throughput preset.
 
 ```rust
 let runtime = storage
@@ -320,9 +322,9 @@ let runtime = storage
     .high_throughput();
 ```
 
-The preset polls empty queues every 100 ms and gradually increases fetches to 32 jobs as capacity allows. Throttled queues still claim singly. Each idle unthrottled queue per process, including each dynamic child, costs about 30 Redis commands/s with the default pool, up from 0.3. Larger fetches can give one process more of a burst and hold more payloads in memory.
+The preset rechecks empty queues every 100 ms and gradually increases fetches to 32 jobs as capacity allows. Throttled queues still claim singly. Per idle unthrottled queue, including each dynamic child, this raises rechecks from about 0.1 to 10 Redis commands/s per runtime (0.3 to 30 with fallback polling and the standard pool). Larger fetches can give one process more of a burst and hold more payloads in memory.
 
-Shutdown drains running handlers. Unstarted claims can wait for recovery after a deploy or crash. **With `resurrect = false`, even unstarted claims can be discarded.** In that case prefer single claims. For faster pickup alone, use `.dequeue_timeout(std::time::Duration::from_millis(100))`. For larger fetches alone, use `.prefetch_limit(32)`. Either setter can also follow `.high_throughput()` to override that setting.
+Shutdown drains running handlers. Unstarted claims can wait for recovery after a deploy or crash. **With `resurrect = false`, even unstarted claims can be discarded.** In that case prefer single claims. For faster fallback polling alone, use `.dequeue_timeout(std::time::Duration::from_millis(100))`. For larger fetches alone, use `.prefetch_limit(32)`. Either setter can also follow `.high_throughput()` to override that setting.
 
 #### Queue Selection
 

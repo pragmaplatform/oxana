@@ -19,32 +19,64 @@ Wait for PONG before running. To measure a code change, run the same profile bef
 
 ## Profiles
 
-The default profile uses one claim per fetch and a 10 s delay after an empty poll. `--high-throughput` applies `storage.runtime(ctx).high_throughput()` during both warmup and measurement. Producer-only cases do not use a runtime and serve as controls.
+The default profile uses one claim per fetch and a 10 s idle recheck interval. `--high-throughput` applies `storage.runtime(ctx).high_throughput()` during both warmup and measurement. Producer-only cases do not use a runtime and serve as controls.
 
-- **Polling** switches to 100 ms. Each idle unthrottled queue per process, including each dynamic child, goes from about 0.1 to 10 polls/s. With the default pool, UNWATCH, PING and LMOVE total about 0.3 versus 30 commands/s, excluding background tasks.
+- **Idle pickup** uses one additional RESP3 connection per runtime with URL or environment storage. After an empty claim, the dispatcher releases its permit and pool connection. An `LLEN` on the shared connection sees jobs already present and registers for Redis `CLIENT TRACKING` invalidations. A list change wakes the dispatcher to acquire a fresh permit and claim normally. No producer changes or server notification settings are needed. This applies to unthrottled queues, including discovered dynamic children.
+- **Rechecks** switch from 10 s to 100 ms with the preset. An idle queue costs about 0.1 or 10 LLEN commands/s respectively, excluding other runtime tasks. With caller-supplied pools or if tracking is unavailable, the same interval controls fallback polling (about 0.3 or 30 commands/s including UNWATCH, PING and LMOVE).
 - **Prefetch** grows from one to at most 32 claims per fetch using available queue permits. Busy queues pipeline LMOVE and read payloads with HMGET. Throttled queues still claim singly. More payloads can be buffered up to queue concurrency, and one process can take more of a burst.
 - **Recovery** still uses the processing list. Shutdown drains running handlers, but unstarted claims may wait for a recovery scan. After a crash, allow for heartbeat expiry (5 s by default), the next scan (every 2 s) and queue delay. Side effects can repeat after a crash before acknowledgment. With `resurrect = false`, even unstarted claims may be discarded on shutdown or crash.
 
-Use the preset for short, idempotent jobs with recovery enabled. Set `.prefetch_limit(32)` alone to keep the 10 s poll or `.dequeue_timeout(Duration::from_millis(100))` alone for quicker pickup with single claims. Either setter can override the preset when called after it.
+Use the preset for short, idempotent jobs with recovery enabled. Set `.prefetch_limit(32)` alone to keep the 10 s recheck or `.dequeue_timeout(Duration::from_millis(100))` alone for faster fallback polling with single claims. Either setter can override the preset when called after it.
 
 ## Cases
 
-Each sample uses one process with four Tokio runtime threads, one static queue, one producer and the default pool of 50. It warms up 1,000 jobs on the same storage before timing. Jobs carry one integer and use ordinary non-unique enqueue. Cases are independent.
+Except for `idle`, each sample uses one process with four Tokio runtime threads, one static queue, one producer and the default pool of 50. It warms up 1,000 jobs on the same storage before timing. Jobs carry one integer and use ordinary non-unique enqueue. Cases are independent.
 
 - **single / batch** measures 20,000 individual jobs or 200,000 in lists of 100 without a consumer. Queue verification and cleanup are outside the timer.
 - **work** measures 30,000 no-ops at queue concurrency 1, 2, 5, 10, 20, 50 and 100. Preload the entire queue in lists of 100 before timing runtime startup through all acknowledgments and shutdown. A full backlog keeps idle polling out of the measured work.
 - **target_100k** uses the same timing with 100,000 jobs at concurrency 100. The goal is a median of at least 100,000 successful jobs/s with one handler invocation per job.
 - **batch_worker** is a separate 100,000-job comparison at concurrency 100 using the public batch worker API with up to 50 jobs per invocation and a 10 ms batch timeout.
-- **end_to_end** includes enqueue time for 30,000 individual jobs at concurrency 100. The producer adds 100 jobs before starting the runtime, then enqueues the rest in lists of 100 alongside the worker. If the consumer catches up, the selected poll delay can affect this case.
-- **latency** warms up with busy no-ops, starts a new idle runtime at concurrency 10, then sends 1,980 jobs at 200/s starting 100 ms later. It measures monotonic elapsed time from just before enqueue to handler entry and reports nearest-rank p50, p95 and p99 in milliseconds. This tests the selected polling interval. The stream spans roughly one 10 s poll or 99 periods of 100 ms. Arrival phase matters.
+- **end_to_end** includes enqueue time for 30,000 individual jobs at concurrency 100. The producer adds 100 jobs before starting the runtime, then enqueues the rest in lists of 100 alongside the worker. If the consumer catches up, idle pickup can affect this case.
+- **latency** warms up with busy no-ops, starts a new idle runtime at concurrency 10, then sends 1,980 jobs at 200/s starting 100 ms later. It measures monotonic elapsed time from just before enqueue to handler entry and reports nearest-rank p50, p95 and p99 in milliseconds.
+- **idle** starts 100 empty static queues in one process with an eight-connection pool. After 2 s to settle, sample Redis `INFO` over 10 s. Report server commands/s, including pool checks and periodic runtime maintenance, and the change in connected clients from before startup to the end of sampling. Exclude the observer and its sampling command. Use an isolated server with `INFO` allowed.
 
 The existing Divan concurrency benchmark preloads jobs and includes a Tokio sleep even in its 0 ms case. Its timings have different boundaries.
 
-## Reference results
+## Idle pickup results (suite v4)
+
+The baseline uses the library at `4ef6ac7`. Both versions use the same v4 benchmark harness. Both release builds ran on an Intel Core i9-13900 (24 cores, 32 threads), 62.5 GiB RAM, Rust 1.100.1, Redis 8.10.1 over loopback with persistence disabled. Redis used CPU 2 and the benchmark used CPUs 4, 6, 8, 10 and 12. The individual and batch worker rows use 12 paired runs per profile on a quiet host. Each pair ran the builds back to back on the same Redis instance, alternating which ran first (six pairs each way). The other rows retain the original three runs per build with alternating profile order. Values are median [min, max]. Connection counts were identical across repetitions for each build.
+
+| Metric | Defaults before | Defaults after | Preset before | Preset after |
+|---|---:|---:|---:|---:|
+| Pickup p50 (ms) | 4,987.174 [4,986.194, 5,010.435] | 0.622 [0.619, 0.623] | 50.780 [50.681, 50.883] | 0.638 [0.634, 0.641] |
+| Pickup p95 (ms) | 9,409.858 [9,408.659, 9,425.732] | 0.881 [0.860, 0.915] | 96.496 [96.223, 96.647] | 0.927 [0.921, 0.933] |
+| Pickup p99 (ms) | 9,807.277 [9,806.386, 9,811.621] | 1.109 [1.014, 1.895] | 100.546 [100.392, 100.746] | 1.092 [1.070, 1.192] |
+| Individual jobs/s | 23,748 [23,458, 25,512] | 23,722 [23,443, 24,605] | 48,866 [48,349, 58,928] | 48,919 [48,743, 58,708] |
+| Batch worker jobs/s | 34,919 [34,317, 36,021] | 34,752 [34,209, 35,820] | 203,000 [185,675, 205,170] | 204,066 [193,153, 205,494] |
+| End-to-end jobs/s | 26,390 [22,275, 27,133] | 25,369 [25,352, 25,431] | 57,926 [55,396, 57,958] | 52,718 [52,377, 52,987] |
+| Idle commands/s | 367.1 [364.3, 389.3] | 348.3 [346.4, 350.3] | 3,277.6 [3,277.4, 3,279.1] | 1,328.0 [1,327.8, 1,331.8] |
+| Idle connections | 8 | 9 | 8 | 9 |
+
+The listener adds one connection across all 100 queues. Most remaining default idle traffic comes from runtime maintenance. Both profiles now wake on writes. With polling alone, the 9.9 s arrival stream covered roughly one default interval or 99 preset intervals, so arrival phase mattered. These are local enqueue-to-handler times, including Redis and scheduling overhead. Only the batch worker cleared 100,000 jobs/s.
+
+The earlier preset dips with preloaded jobs did not reproduce. For each pair we calculated `100 × (after / before − 1)` before taking the median, so these changes can differ from the ratios of the table medians. Assuming independent pairs, the third and tenth of the 12 sorted changes give a 96% sign-test confidence interval for the median.
+
+| Profile | Worker | Median paired change | 96% interval |
+|---|---|---:|---:|
+| Preset | Individual | −0.06% | −0.37% to +0.59% |
+| Preset | Batch worker | +0.56% | −0.21% to +4.75% |
+| Defaults | Individual | −0.04% | −1.21% to +0.72% |
+| Defaults | Batch worker | −0.48% | −1.05% to +1.01% |
+
+All four intervals include zero. Redis command counts showed at most two `CLIENT TRACKING` calls and two extra `LLEN` calls per run, including warmup. The listener starts when the backlog drains, so this workload adds no tracking command per job.
+
+These measurements cover one runtime. An isolated write can wake every runtime watching the same list. Each losing dispatcher can issue UNWATCH, PING, LMOVE and LLEN before going idle again. Factor that extra traffic into deployments with many consumers of a sparse queue. Tracking setup must complete within the idle interval. Slow handshakes or missed notifications can leave pickup dependent on the periodic check.
+
+## Historical throughput results (suite v3, before tracking)
 
 Intel Core i9-13900 (24 cores, 32 threads), 62.5 GiB RAM, Rust 1.100.1, Redis 8.10.1 over loopback. Redis ran on CPU 2 and the benchmark on CPUs 4, 6, 8, 10 and 12. Producer-only cases used `--enqueue-cpu 12`. The two profiles ran sequentially on the same release binary on a shared host. Each cell shows the median of three runs [min, max]. Rates are jobs/s and pickup latencies are in ms.
 
-The historical main column gives the median from `bd9a8a7` for context. That earlier suite (v2) used 100 ms polling for throughput and the main default of 10 s for latency. The current suite (v3) uses each profile throughout. Use fresh runs of the same suite for code comparisons.
+The historical main column gives the median from `bd9a8a7` for context. That earlier suite (v2) used 100 ms polling for throughput and the main default of 10 s for latency. Suite v3 used each profile throughout. Use fresh runs of the same suite for code comparisons.
 
 | Scenario | Main (v2) | Defaults | High throughput |
 |---|---:|---:|---:|

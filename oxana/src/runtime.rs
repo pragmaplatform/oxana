@@ -395,13 +395,13 @@ where
         self
     }
 
-    /// Tunes busy, unthrottled queues for short jobs. Sets the empty poll delay
+    /// Tunes busy, unthrottled queues for short jobs. Sets the idle recheck interval
     /// to 100 ms and the prefetch limit to 32. Override either afterwards with
     /// [`Self::dequeue_timeout`] or [`Self::prefetch_limit`].
     ///
-    /// - Each idle unthrottled queue (including each dynamic child) polls about
-    ///   10 times/s per process instead of 0.1. With the default pool's UNWATCH
-    ///   and PING plus LMOVE, that is about 30 Redis commands/s instead of 0.3.
+    /// - Each idle unthrottled queue (including each dynamic child) costs about
+    ///   10 LLEN commands/s per runtime instead of 0.1. When tracking is unavailable,
+    ///   polling with UNWATCH, PING and LMOVE costs about 30 commands/s instead of 0.3.
     /// - One process can claim more of a burst. Buffered payloads use memory
     ///   up to the queue's concurrency, across potentially several fetches.
     /// - Shutdown drains running handlers, but unstarted claims can wait for
@@ -431,9 +431,11 @@ where
         self
     }
 
-    /// Sets how long a dispatcher sleeps after polling an empty unthrottled
-    /// queue. Defaults to 10 seconds. Shorter delays reduce idle pickup
-    /// latency at the cost of more Redis traffic.
+    /// Sets the recheck interval for empty unthrottled queues (default 10 seconds).
+    /// With URL or environment storage, one extra RESP3 connection per runtime
+    /// uses Redis CLIENT TRACKING to wake dispatchers as soon as a queue changes.
+    /// Caller-supplied pools and servers without tracking use this interval to
+    /// poll instead. Shorter intervals cost more Redis commands.
     ///
     /// # Panics
     ///
@@ -537,6 +539,7 @@ pub(crate) struct Runtime<DT> {
     pub(crate) settings: RuntimeSettings,
     pub(crate) storage: Storage,
     pub(crate) cancel_token: CancellationToken,
+    pub(crate) idle: crate::idle::IdleQueues,
     /// Tracks descendants as well as direct children, so aborting a coordinator
     /// cannot leave batch workers or dispatchers running after shutdown returns.
     pub(crate) tasks: TaskTracker,
@@ -555,6 +558,7 @@ impl<DT> Runtime<DT> {
             settings,
             storage,
             cancel_token: CancellationToken::new(),
+            idle: crate::idle::IdleQueues::default(),
             tasks: TaskTracker::new(),
             force_cancel_token: CancellationToken::new(),
             shutdown_error: std::sync::Mutex::new(None),

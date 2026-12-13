@@ -145,6 +145,52 @@ async fn trial(
     }
 }
 
+// Use a disposable Redis. INFO counts the entire server, including periodic
+// maintenance. The observer connection is excluded from the client count.
+async fn idle(high_throughput: bool) -> serde_json::Value {
+    use deadpool_redis::redis::{Client, InfoDict, cmd};
+    let mut observer = Client::open(std::env::var("REDIS_URL").unwrap())
+        .unwrap()
+        .get_multiplexed_async_connection()
+        .await
+        .unwrap();
+    let info = |redis: &InfoDict, key: &str| redis.get::<u64>(key).unwrap();
+    let baseline: InfoDict = cmd("INFO").query_async(&mut observer).await.unwrap();
+    let store = Storage::builder()
+        .namespace(format!("bench-{}", uuid::Uuid::new_v4()))
+        .max_pool_size(8)
+        .build_from_env()
+        .unwrap();
+    let mut runtime = store.runtime(State).worker::<Noop, NoopJob>();
+    if high_throughput {
+        runtime = runtime.high_throughput();
+    }
+    for i in 0..100 {
+        runtime = runtime.queue_with(oxana::QueueConfig::as_static(format!("idle-{i}")));
+    }
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let runtime = runtime.shutdown_on(async move { stopped.await.map_err(std::io::Error::other) });
+    let measure = async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let before: InfoDict = cmd("INFO").query_async(&mut observer).await.unwrap();
+        let start = Instant::now();
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let after: InfoDict = cmd("INFO").query_async(&mut observer).await.unwrap();
+        let seconds = start.elapsed().as_secs_f64();
+        stop.send(()).unwrap();
+        let commands = info(&after, "total_commands_processed")
+            - info(&before, "total_commands_processed")
+            - 1;
+        json!({
+            "commands_s": commands as f64 / seconds,
+            "connections": info(&after,"connected_clients") - info(&baseline,"connected_clients"),
+        })
+    };
+    let (stats, sample) = tokio::join!(runtime.run(), measure);
+    assert_eq!(stats.unwrap().processed, 0);
+    sample
+}
+
 #[tokio::main(worker_threads = 4)]
 async fn main() {
     let mut args = std::env::args().skip(1);
@@ -163,6 +209,10 @@ async fn main() {
         args.next().is_none(),
         "unexpected extra benchmark arguments"
     );
+    if case == "idle" {
+        println!("{}", idle(high_throughput).await);
+        return;
+    }
     let count = match case.as_str() {
         "single" => 20_000,
         "batch" => 200_000,

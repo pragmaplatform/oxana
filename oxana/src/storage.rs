@@ -49,6 +49,7 @@ use crate::prometheus::PrometheusMetrics;
 #[derive(Clone)]
 pub struct Storage {
     pub(crate) internal: StorageInternal,
+    pub(crate) tracking_client: Option<Arc<deadpool_redis::redis::Client>>,
     monitoring_settings: Arc<StorageMonitoringSettings>,
 }
 
@@ -56,6 +57,7 @@ impl Storage {
     pub(crate) fn new(internal: StorageInternal) -> Self {
         Self {
             internal,
+            tracking_client: None,
             monitoring_settings: Arc::new(StorageMonitoringSettings::default()),
         }
     }

@@ -2462,7 +2462,7 @@ impl StorageInternal {
         }
     }
 
-    fn namespace_queue(&self, queue: &str) -> String {
+    pub(crate) fn namespace_queue(&self, queue: &str) -> String {
         if queue.starts_with(self.keys.namespace.as_str()) {
             queue.to_string()
         } else {

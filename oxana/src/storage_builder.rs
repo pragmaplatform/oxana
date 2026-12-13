@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use deadpool_redis::redis::{Client, IntoConnectionInfo, ProtocolVersion};
+
 use crate::{OxanaError, PoolRetryConfig, Storage, storage_internal::StorageInternal};
 
 const DEFAULT_REDIS_RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -112,15 +114,16 @@ impl StorageBuilder {
     }
 
     pub fn build_from_redis_url(self, url: impl Into<String>) -> Result<Storage, OxanaError> {
+        let url = url.into();
         let pool = Self::build_redis_pool(
-            url,
+            url.as_str(),
             self.max_pool_size.unwrap_or(50),
             self.timeouts.unwrap_or_default(),
             self.redis_response_timeout
                 .unwrap_or(DEFAULT_REDIS_RESPONSE_TIMEOUT),
         )?;
 
-        self.build_from_pool(pool)
+        Self::with_tracking(self.build_from_pool(pool)?, url)
     }
 
     pub fn build_from_redis_urls(
@@ -133,11 +136,27 @@ impl StorageBuilder {
         let redis_response_timeout = self
             .redis_response_timeout
             .unwrap_or(DEFAULT_REDIS_RESPONSE_TIMEOUT);
-        let pool = Self::build_redis_pool(url, max_pool_size, timeouts, redis_response_timeout)?;
+        let url = url.into();
+        let pool = Self::build_redis_pool(
+            url.as_str(),
+            max_pool_size,
+            timeouts,
+            redis_response_timeout,
+        )?;
         let stats_pool =
             Self::build_redis_pool(stats_url, max_pool_size, timeouts, redis_response_timeout)?;
 
-        self.build_from_pools(pool, stats_pool)
+        Self::with_tracking(self.build_from_pools(pool, stats_pool)?, url)
+    }
+
+    fn with_tracking(mut storage: Storage, url: String) -> Result<Storage, OxanaError> {
+        let info = url.into_connection_info()?;
+        let settings = info
+            .redis_settings()
+            .clone()
+            .set_protocol(ProtocolVersion::RESP3);
+        storage.tracking_client = Some(Client::open(info.set_redis_settings(settings))?.into());
+        Ok(storage)
     }
 
     fn build_redis_pool(

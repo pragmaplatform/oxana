@@ -82,6 +82,7 @@ mod drainer;
 mod error;
 mod executor;
 mod failure;
+mod idle;
 mod job_control;
 mod job_envelope;
 mod job_state;

@@ -17,6 +17,7 @@ CASES = [
     ("batch_worker",),
     ("end_to_end",),
     ("latency",),
+    ("idle",),
 ]
 REPEATS = 3
 
@@ -46,7 +47,7 @@ def run(enqueue_cpu, high_throughput):
     if binary_hash != hashlib.sha256(binary.read_bytes()).hexdigest():
         raise SystemExit("Benchmark executable changed during the run")
     return {
-        "suite": 3,
+        "suite": 4,
         "profile": "high_throughput" if high_throughput else "default",
         "enqueue_cpu": enqueue_cpu,
         "revision": revision,
