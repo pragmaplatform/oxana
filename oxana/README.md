@@ -4,56 +4,59 @@
 [![Latest Version](https://img.shields.io/crates/v/oxana.svg)](https://crates.io/crates/oxana)
 [![docs.rs](https://img.shields.io/docsrs/oxana)](https://docs.rs/oxana/latest)
 
-Oxana is a Redis-backed job processing library for Rust. It powers the background job infrastructure behind [Player.gg](https://player.gg) and [Firstlook.gg](https://firstlook.gg), serving hundreds of studios and millions of players.
+Oxana is a Redis-backed job queue for Rust. Async workers process typed jobs on Tokio.
+Retries and crash recovery can run a job more than once, so handlers should be idempotent.
 
-Use it to enqueue typed jobs, run workers with shared application state, and monitor queues through a Rust web dashboard. Jobs can be retried or recovered after a worker stops, so handlers should tolerate repeated execution.
+[Website](https://pragmaplatform.github.io/oxana/) · [Quick start](#quick-start) · [Examples](https://github.com/pragmaplatform/oxana/tree/main/oxana/examples) · [Web dashboard](#web-dashboard) · [Core concepts](#core-concepts) · [API docs](https://docs.rs/oxana/latest/oxana/)
 
-<p align="center">
-  <picture>
-    <img alt="Oxana Web Dashboard" src="https://raw.githubusercontent.com/pragmaplatform/oxana/refs/heads/main/web.png">
-  </picture>
-</p>
+![Oxana dashboard with demo job counts, an hour of queue lengths, and active and paused queues](https://raw.githubusercontent.com/pragmaplatform/oxana/refs/heads/main/web.png)
 
 ## Key Features
 
-- **Queue controls**: static and dynamic queues with independent concurrency, pause/resume, and rate limits.
-- **Scheduling**: immediate, delayed, scheduled, and cron jobs.
-- **Retries and recovery**: configurable retry backoff, dead jobs, crash recovery, and graceful shutdown.
-- **Unique jobs**: deduplicate by job ID, with skip or replace policies.
-- **Resumable jobs**: persist application checkpoints and progress between attempts.
-- **Batch processing**: collect jobs by batch size and timeout.
-- **Monitoring**: an Axum web dashboard, Prometheus metrics, Sentry error reporting (enabled by default), and a separate read-only MCP server.
-
-[Quick start](#quick-start) · [Core concepts](#core-concepts) · [Monitoring](#web-dashboard) · [Comparison](#comparison-with-similar-libraries) · [API docs](https://docs.rs/oxana/latest/oxana/) · [Examples](https://github.com/pragmaplatform/oxana/tree/main/oxana/examples)
+| Feature | Behavior |
+| --- | --- |
+| Jobs and workers | Derive or implement the job and worker traits. Workers receive per-job metadata and can share application state. |
+| Runtime | Recover interrupted jobs using heartbeats. Configure polling and graceful shutdown. Drain one queue or exit after processing a set number of jobs. |
+| Retries | Configure retry limits and backoff. Return `Snooze` to postpone a job without using a retry or `Terminal` to move it directly to the dead queue. |
+| Scheduling | Enqueue now, after a delay, or at a specific time. Run cron jobs on static queues and expose jobs for on-demand runs. |
+| Queues | Use static queues or discover dynamic subqueues. Select or exclude queues per runtime, pause or resume them, and set fixed or adjustable concurrency. |
+| Monitoring | Mount the `oxana-web` dashboard in Axum or use the separate `oxana-mcp` server for read-only access with a bearer token. |
+| Deduplication | Skip or replace duplicates by unique ID. `try_enqueue` reports skips. Cron jobs require `Skip`. |
+| Job management | Look up, list, or delete jobs. Retry pending failures, revive dead jobs, and clear queues. |
+| Metrics | Track queue length, latency, rates, drain estimates, and worker timing histograms. Query up to 24 hours of history or export Prometheus metrics. |
+| Throttling | Set a limit and time window per queue, with optional per-job costs. |
+| State and progress | Persist checkpoints, cursors, totals, and notes across attempts. Resume iteration with `iter_with_progress` or opt out of restoring state. |
+| Batches | Enqueue multiple jobs in one call. Batch workers collect jobs until they reach a size limit or timeout. |
+| Diagnostics | Job tracing and Sentry error reporting are on by default. Enable `sentry-panic` for panic reports or supply a custom failure reporter. |
+| Registration | Register components explicitly or via `registry`. Inspect them with `runtime.catalog()`. Workers can accept legacy job names. |
+| Retention | Oxana cleans up expired job payloads automatically. Set a separate limit for dead jobs per namespace. |
+| Redis | Configure namespaces, pools, timeouts, and connection retries for claimed jobs. Optionally store metrics and counters in a separate Redis instance. |
 
 ## Quick Start
 
-Requires Rust 1.89 or newer and a running Redis instance. In a new Rust binary project, add the dependencies used below:
+Start with Rust 1.89 or newer and a running Redis instance. Add these dependencies to a new binary project.
 
 ```bash
 cargo add oxana@2.8.0 --features registry
 cargo add serde --features derive
 cargo add tokio --features macros,rt-multi-thread
-cargo add async-trait thiserror
+cargo add async-trait
 ```
 
-Set the Redis connection URL:
+Set `REDIS_URL` to point to your Redis instance.
 
 ```bash
 export REDIS_URL=redis://127.0.0.1:6379
 ```
 
-The opt-in `registry` feature discovers the queues and workers below. Put this code in `src/main.rs`:
+Put the following in `src/main.rs`. Here, `ComponentRegistry` discovers the queue and worker.
 
 ```rust
 use oxana::Storage;
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 
 #[derive(oxana::Registry)]
 struct ComponentRegistry(oxana::ComponentRegistry<MyContext>);
-
-#[derive(Debug, thiserror::Error)]
-enum MyError {}
 
 #[derive(Debug, Clone)]
 struct MyContext {}
@@ -64,11 +67,15 @@ struct MyJob {
 }
 
 #[derive(oxana::Worker)]
-#[oxana(context = MyContext, error = MyError)]
+#[oxana(context = MyContext)]
 struct MyWorker;
 
 impl MyWorker {
-    async fn process(&self, job: MyJob, _ctx: &oxana::JobContext) -> Result<(), MyError> {
+    async fn process(
+        &self,
+        job: MyJob,
+        _ctx: &oxana::JobContext,
+    ) -> Result<(), oxana::BoxError> {
         println!("Processing: {}", job.data);
         Ok(())
     }
@@ -91,13 +98,13 @@ async fn main() -> Result<(), oxana::OxanaError> {
 }
 ```
 
-Run `cargo run` to enqueue and process the job. The runtime keeps listening for more work until shutdown: SIGINT or SIGTERM on Unix, or Ctrl+C on Windows.
+Start the worker with `cargo run`. It prints `Processing: hello` and waits for more jobs. Press Ctrl+C to shut it down.
 
 Examples: [scheduling](https://github.com/pragmaplatform/oxana/blob/main/oxana/examples/scheduled.rs), [cron](https://github.com/pragmaplatform/oxana/blob/main/oxana/examples/cron.rs), [unique jobs](https://github.com/pragmaplatform/oxana/blob/main/oxana/examples/unique.rs), [dynamic queues](https://github.com/pragmaplatform/oxana/blob/main/oxana/examples/dynamic.rs), [throttling](https://github.com/pragmaplatform/oxana/blob/main/oxana/examples/throttled.rs), [batches](https://github.com/pragmaplatform/oxana/blob/main/oxana/examples/batch.rs), and [resumable jobs](https://github.com/pragmaplatform/oxana/blob/main/oxana/examples/resumable.rs).
 
 ## Web Dashboard
 
-The separate `oxana-web` crate provides a dashboard for jobs, queues, worker metrics, and cron schedules, with no separate JavaScript build step. Add `oxana-web` to your Axum application and nest its router:
+The `oxana-web` crate includes the dashboard and its assets. Add it to your Axum application with `cargo add oxana-web` and nest its router under the same path you pass to `OxanaWebState`.
 
 ```rust
 use oxana_web::OxanaWebState;
@@ -120,7 +127,7 @@ The dashboard shows active jobs, queues, worker metrics, cron schedules, schedul
 
 - Manually trigger cron jobs or enqueue jobs marked `#[oxana(on_demand)]`.
 - Pause and resume queues, or change dynamic queue concurrency.
-- Retry all pending retries immediately or revive all dead jobs.
+- Run pending retries immediately, revive dead jobs individually or in bulk, or clear the dead queue.
 - Delete individual jobs or clear queues.
 
 Routes below are relative to the mount path (`/oxana` in the example):
@@ -155,7 +162,8 @@ Jobs carry the data that gets enqueued and define enqueue-time metadata. Workers
 |  | `#[oxana(cron(schedule = "*/5 * * * * *", queue = MyQueue))]` - schedule periodic jobs |
 |  | `#[oxana(batch_size = 100, batch_timeout_ms = 500)]` - process jobs in batches |
 
-Cron jobs may define a `unique_id` to prevent overlapping occurrences. Their conflict strategy
+Cron jobs require a static queue and a job type that deserializes from `{}`.
+They may define a `unique_id` to prevent overlapping occurrences. Their conflict strategy
 must be `Skip`; `on_conflict = Replace` is rejected because replacing an in-flight occurrence can
 corrupt the following occurrence.
 
@@ -226,6 +234,10 @@ Call `storage.runtime(ctx)` to create a typed worker runtime, register queues an
 
 Use `enqueue` for immediate work, `enqueue_in` or `enqueue_at` for delayed work, and `enqueue_list` for bulk enqueueing. For unique jobs, `try_enqueue` returns `Some(job_id)` when inserted or replaced and `None` when skipped. Storage failures return an error.
 
+The runtime periodically removes job payloads older than seven days, measured from the later of creation and scheduled time.
+Dead jobs have a separate retention limit of 1,000 per namespace by default.
+Set `StorageBuilder::dead_job_limit` consistently across consumers. Pass `None` to keep all dead jobs until you remove or revive them.
+
 ### Redis Connection Retries
 
 Claimed-job start, acknowledgment, retry, and dead-letter transitions retry
@@ -268,8 +280,8 @@ The `Worker` derive supports unit or empty workers, and workers with exactly one
 
 Each execution also receives a `JobContext` with job metadata and persistent state.
 
-Workers can persist job state with `ctx.state.update(...)` and read the state from
-the current attempt with `ctx.state.get::<T>()`. This is useful for resumable jobs
+Workers can persist job state with `ctx.state.update(...)` and read the state loaded
+at the start of the attempt with `ctx.state.get::<T>()`. This is useful for resumable jobs
 that need to continue from the last completed item after a retry. Jobs resume
 state by default; use `#[oxana(resume = false)]` to clear prior-attempt state
 before each retry.
@@ -427,19 +439,6 @@ let metrics = storage.metrics().await?;
 let output = metrics.encode_to_string()?;
 // Serve `output` on your metrics endpoint
 ```
-
-## Comparison with Similar Libraries
-
-These libraries differ in storage, worker APIs, and integrations. The comparison below reflects the linked project documentation checked on 2026-10-29; backend and feature choices can affect availability.
-
-| Library | Storage | Worker model and documented capabilities |
-| --- | --- | --- |
-| **Oxana 2.5** | Redis | Typed jobs and workers; static and dynamic queues; per-queue throttling; unique jobs; persisted job state and progress; batch processing; `oxana-web` dashboard and read-only MCP tools. |
-| **[Apalis 1.0](https://docs.rs/apalis/latest/apalis/)** | Redis, PostgreSQL, SQLite, MySQL, and additional queue backends | Async task handlers with Tower middleware; rate limits; deduplication; resumable jobs and workflows; `apalis-board` web UI. Capabilities vary by backend and crate. |
-| **[rusty-sidekiq 0.15](https://docs.rs/crate/rusty-sidekiq/latest)** | Redis | Rust client and workers compatible with Ruby Sidekiq; server middleware; cron; unique jobs with a configurable TTL based on worker, queue, and arguments. |
-| **[Fang 0.11](https://docs.rs/fang/0.11.0/fang/)** | PostgreSQL, SQLite, MySQL | Async or threaded workers; scheduled and cron tasks; unique tasks; task-type filtering; configurable retry backoff. |
-
-Oxana fits applications that want Redis queues with built-in queue controls, job checkpoints, and monitoring. Apalis offers backend choice, Tower middleware, and workflow composition. rusty-sidekiq is useful when Rust and Ruby services need to exchange Sidekiq jobs. Fang keeps the queue in a SQL database and supports both async and threaded execution.
 
 ## License
 

@@ -10,6 +10,7 @@ All notable changes to this project will be documented in this file.
 
 ### Documentation
 
+- Refresh the README feature list, quick start, and dashboard screenshot, and link to the project website. No compatibility changes.
 - Add a GitHub Pages site with a quick start and an overview of the `oxana-web` dashboard. No compatibility changes.
 
 ### Fixed
