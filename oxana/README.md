@@ -7,7 +7,7 @@
 Oxana is a Redis-backed job queue for Rust. Async workers process typed jobs on Tokio.
 Retries and crash recovery can run a job more than once, so handlers should be idempotent.
 
-[Website](https://pragmaplatform.github.io/oxana/) · [Quick start](#quick-start) · [Examples](https://github.com/pragmaplatform/oxana/tree/main/oxana/examples) · [Web dashboard](#web-dashboard) · [Core concepts](#core-concepts) · [API docs](https://docs.rs/oxana/latest/oxana/)
+[Website](https://oxana.run/) · [Quick start](#quick-start) · [Examples](https://github.com/pragmaplatform/oxana/tree/main/oxana/examples) · [Web dashboard](#web-dashboard) · [Core concepts](#core-concepts) · [API docs](https://docs.rs/oxana/latest/oxana/)
 
 ![Oxana dashboard with demo job counts, an hour of queue lengths, and active and paused queues](https://raw.githubusercontent.com/pragmaplatform/oxana/refs/heads/main/web.png)
 
