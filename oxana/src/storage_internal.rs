@@ -424,12 +424,80 @@ impl StorageInternal {
         Ok(())
     }
 
-    pub async fn set_queue_state(&self, queue: &str, state: QueueState) -> Result<(), OxanaError> {
-        let mut config = self.queue_config(queue).await?.unwrap_or_default();
-        config.state = state;
-        self.set_queue_config(queue, &config).await
+    pub(crate) async fn change_queue_config(
+        &self,
+        queue: &str,
+        skip_missing: bool,
+        change: impl Fn(&mut QueueRuntimeConfig),
+    ) -> Result<(), OxanaError> {
+        static UPDATE: std::sync::LazyLock<redis::Script> = std::sync::LazyLock::new(|| {
+            redis::Script::new(
+                r"
+            local previous = redis.call('hget', KEYS[1], ARGV[1])
+            if (previous or '') ~= ARGV[2] then return 0 end
+            redis.call('hset', KEYS[1], ARGV[1], ARGV[3])
+            return 1
+        ",
+            )
+        });
+        let mut redis = self.connection().await?;
+        loop {
+            let previous: Option<String> = redis.hget(&self.keys.queue_configs, queue).await?;
+            let mut config = previous
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?
+                .unwrap_or_default();
+            change(&mut config);
+            if skip_missing && previous.is_none() {
+                return Ok(());
+            }
+            let updated: bool = UPDATE
+                .key(&self.keys.queue_configs)
+                .arg(queue)
+                .arg(previous.unwrap_or_default())
+                .arg(serde_json::to_string(&config)?)
+                .invoke_async(&mut *redis)
+                .await?;
+            if updated {
+                return Ok(());
+            }
+        }
     }
 
+    pub async fn set_queue_state(&self, queue: &str, state: QueueState) -> Result<(), OxanaError> {
+        self.change_queue_config(queue, false, |config| config.state = state)
+            .await
+    }
+
+    pub(crate) async fn dynamic_queues(&self, prefix: &str) -> Result<Vec<String>, OxanaError> {
+        // Queue derives separate the literal prefix and instance with '#'.
+        // Escape SCAN metacharacters, including any in the namespace.
+        let base = format!("{prefix}#");
+        let key = self.namespace_queue(&base);
+        let mut pattern = String::new();
+        for ch in key.chars() {
+            if matches!(ch, '*' | '?' | '[' | '\\') {
+                pattern.push('\\');
+            }
+            pattern.push(ch);
+        }
+        pattern.push('*');
+        let mut redis = self.connection().await?;
+        // Build names from the matched suffix. Older deployments store queues
+        // beginning with the namespace verbatim, without a queue prefix.
+        Ok(self
+            .scan_keys_w_conn(&mut redis, &pattern)
+            .await?
+            .into_iter()
+            .filter_map(|name| {
+                name.strip_prefix(&key)
+                    .map(|suffix| format!("{base}{suffix}"))
+            })
+            .collect())
+    }
+
+    #[cfg(test)]
     pub(crate) async fn queues(&self, pattern: &str) -> Result<Vec<String>, OxanaError> {
         let mut redis = self.connection().await?;
         self.queues_w_conn(&mut redis, pattern).await
@@ -985,6 +1053,44 @@ impl StorageInternal {
             envelope.meta.started_at = Some(now);
         }
         self.update_jobs(envelopes).await
+    }
+
+    pub(crate) async fn delete_job_if_current(
+        &self,
+        id: &JobId,
+        queue: &str,
+        created_at: Option<i64>,
+    ) -> Result<bool, OxanaError> {
+        let mut redis = self.connection().await?;
+        let (Some(raw), Some(job)) = self.transition_snapshot(&mut redis, id).await? else {
+            return Ok(false);
+        };
+        if job.queue != queue || created_at.is_some_and(|ts| ts != job.meta.created_at) {
+            return Ok(false);
+        }
+        // Compare original bytes again in Redis to catch replacement after HGET.
+        static DELETE: std::sync::LazyLock<redis::Script> = std::sync::LazyLock::new(|| {
+            redis::Script::new(
+                r"
+            if redis.call('hget', KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
+            redis.call('lrem', KEYS[2], 0, ARGV[1])
+            redis.call('zrem', KEYS[3], ARGV[1])
+            redis.call('zrem', KEYS[4], ARGV[1])
+            redis.call('lrem', KEYS[5], 0, ARGV[1])
+            return redis.call('hdel', KEYS[1], ARGV[1])
+        ",
+            )
+        });
+        Ok(DELETE
+            .key(&self.keys.jobs)
+            .key(self.namespace_queue(queue))
+            .key(&self.keys.schedule)
+            .key(&self.keys.retry)
+            .key(self.current_processing_queue())
+            .arg(id)
+            .arg(raw)
+            .invoke_async(&mut *redis)
+            .await?)
     }
 
     pub async fn delete_job(&self, id: &JobId) -> Result<(), OxanaError> {
@@ -3077,6 +3183,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dynamic_discovery_matches_only_literal_children_with_legacy_keys() -> TestResult {
+        let storage = StorageInternal::new(redis_pool().await?, Some(random_string()));
+        for prefix in [
+            "team".to_string(),
+            "team*?".to_string(),
+            format!("{}team", storage.namespace()),
+        ] {
+            let child = format!("{prefix}#a");
+            for name in [
+                child.clone(),
+                format!("{prefix}_other"),
+                format!("{prefix}2#b"),
+            ] {
+                storage.enqueue(JobEnvelope::new(name, TestJob {})?).await?;
+            }
+            assert_eq!(storage.dynamic_queues(&prefix).await?, vec![child]);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn test_queue_discovery_only_returns_queue_keys() -> TestResult {
         let storage = StorageInternal::new(redis_pool().await?, Some(random_string()));
         let queue_a = storage.namespace_queue("prefix-a");
@@ -3160,6 +3287,31 @@ mod tests {
         storage.reset_queue_config(&queue).await?;
         assert_eq!(storage.queue_config(&queue).await?, None);
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn concurrent_concurrency_change_keeps_pause() -> TestResult {
+        use crate::test_helper::redis_proxy::RedisProxy;
+        let storage = StorageInternal::new(redis_pool().await?, Some(random_string()));
+        let proxy =
+            RedisProxy::pause_once(vec!["HGET".into(), storage.keys.queue_configs.clone()]).await?;
+        let peer = StorageInternal::new(proxy.pool.clone(), Some(storage.namespace().into()));
+        let change = tokio::spawn(async move {
+            peer.change_queue_config("q", false, |c| c.concurrency = Some(3))
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(3), proxy.wait_until_paused()).await?;
+        storage.set_queue_state("q", QueueState::Paused).await?;
+        proxy.resume();
+        change.await??;
+        assert_eq!(
+            storage.queue_config("q").await?,
+            Some(QueueRuntimeConfig {
+                state: QueueState::Paused,
+                concurrency: Some(3)
+            })
+        );
         Ok(())
     }
 

@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Restrict dynamic discovery to literal `prefix#` children, interrupt idle discovery on shutdown, preserve simultaneous pause and concurrency changes, and guard dashboard deletes against stale selections. Existing Redis names (including unprefixed legacy lists), configuration JSON and older dashboard forms remain supported during rolling upgrades.
+
 ## [2.8.0] - 2026-12-13
 
 Oxana 2.8.0 is a minor release that adds a redesigned dashboard and theme controls. The public Rust API and host configuration are unchanged.

@@ -49,3 +49,24 @@ pub async fn test_dynamic() -> TestResult {
 
     Ok(())
 }
+
+#[tokio::test]
+async fn idle_discovery_does_not_delay_shutdown() -> TestResult {
+    use std::time::Duration;
+    let storage = oxana::Storage::builder()
+        .namespace(random_string())
+        .build_from_pool(setup())?;
+    storage
+        .runtime(())
+        .queue_with(
+            oxana::QueueConfig::as_dynamic("idle").discovery_interval(Duration::from_secs(60)),
+        )
+        .shutdown_on(async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            Ok(())
+        })
+        .shutdown_timeout(Duration::from_secs(2))
+        .run()
+        .await?;
+    Ok(())
+}
