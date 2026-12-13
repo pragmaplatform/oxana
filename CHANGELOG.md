@@ -4,9 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-13
+
+Oxana 2.7.0 is a minor release because the optional Prometheus integration has a breaking API change. There are no breaking API changes with the default features.
+
 ### Breaking changes
 
-- Update `prometheus-client` from 0.25.2 to 0.26.0. `PrometheusMetrics::registry()` and the public label types now expose `prometheus-client` 0.26 types; downstream crates passing these types across must also use 0.26. This is a breaking API change for downstream users; all Oxana workspace crates remain at 2.6.0. The upstream debug panic for counter names ending in `_total` does not affect Oxana, which uses gauges only.
+- The optional `prometheus` feature updates `prometheus-client` from 0.25.2 to 0.26.0. If your crate uses `PrometheusMetrics::registry()` or Oxana's public label types with `prometheus-client`, update that dependency to 0.26. The upstream debug panic for counter names ending in `_total` does not affect Oxana, which uses gauges only.
 
 ### Changed
 
