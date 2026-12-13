@@ -36,7 +36,6 @@ jobs:
           path: screenshots
       - name: Assemble static site
         run: |
-          mkdir site/assets
           cp oxana-web/assets/{logo-dark.svg,inter.woff2,jetbrains-mono.woff2,OFL.txt} site/assets/
           cp screenshots/overview-dark.png site/assets/
       - uses: actions/upload-pages-artifact@v5

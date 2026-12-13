@@ -19,6 +19,7 @@ All notable changes to this project will be documented in this file.
 - Add a GitHub Pages site with a quick start and an overview of the `oxana-web` dashboard. No compatibility changes.
 - Highlight Rust, TOML, and shell examples on the project website, even with JavaScript disabled.
 - Move the documentation site to [oxana.run](https://oxana.run/).
+- Add production users’ logos and daily job volume to [oxana.run](https://oxana.run/).
 
 ### Fixed
 
