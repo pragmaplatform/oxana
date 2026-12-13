@@ -293,7 +293,7 @@ async fn recovery_survives_rejected_commands_and_lost_replies() -> TestResult {
     for committed in [false, true] {
         let (storage, envelope) = fixture().await?;
         storage.dequeue(&envelope.queue).await?;
-        let prefix = script_prefix(include_str!("../resurrect_claim.lua"), &storage, 3);
+        let prefix = script_prefix(include_str!("../resurrect_claim.lua"), &storage, 4);
         let proxy = if committed {
             RedisProxy::start(prefix, true).await?
         } else {
@@ -519,15 +519,21 @@ async fn transfers_ignore_payloads_replaced_after_the_snapshot() -> TestResult {
         } else {
             include_str!("../promote_scheduled.lua")
         });
-        let moved: usize = script
+        let mut invocation = script.prepare_invoke();
+        invocation
             .key(&storage.keys.jobs)
             .key(&source)
             .key(storage.namespace_queue(&envelope.queue))
             .arg(&envelope.id)
             .arg(snapshot.unwrap())
-            .arg(1)
-            .invoke_async(&mut *redis)
-            .await?;
+            .arg(1);
+        if recovery {
+            invocation
+                .key(&storage.keys.processes)
+                .arg(storage.current_process().id())
+                .arg(unix_timestamp_secs_f64());
+        }
+        let moved: usize = invocation.invoke_async(&mut *redis).await?;
         assert_eq!(moved, 0);
         assert_eq!(storage.enqueued_count(&envelope.queue).await?, 0);
         if recovery {
@@ -554,5 +560,51 @@ async fn scheduled_missing_payload_is_cleaned_without_an_empty_job() -> TestResu
     assert_eq!(storage.enqueue_scheduled(&source).await?, 0);
     assert_eq!(storage.retries_count().await?, 0);
     assert_eq!(storage.enqueued_count(&envelope.queue).await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn restarted_runtime_on_same_storage_recovers_previous_claims() -> TestResult {
+    let (storage, envelope) = fixture().await?;
+    let shared = crate::Storage::new(storage);
+    let first = shared.runtime(());
+    let second = shared.runtime(());
+    let first = &first.storage().internal;
+    let second = &second.storage().internal;
+    first.ping().await?;
+    first.dequeue(&envelope.queue).await?;
+    second.ping().await?;
+    assert_eq!(shared.processes().await?.len(), 2);
+    first.self_cleanup().await?;
+    second.resurrect(Duration::from_secs(5)).await?;
+    assert_eq!(second.enqueued_count(&envelope.queue).await?, 1);
+    assert_eq!(shared.processes().await?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn heartbeat_after_sweep_snapshot_preserves_claims_and_registration() -> TestResult {
+    for still_running in [false, true] {
+        let (worker, envelope) = fixture().await?;
+        worker.dequeue(&envelope.queue).await?;
+        let proxy =
+            RedisProxy::pause_once(vec!["LRANGE".into(), worker.current_processing_queue()])
+                .await?;
+        let peer = StorageInternal::new(proxy.pool.clone(), Some(worker.namespace().into()));
+        let sweep = tokio::spawn(async move { peer.resurrect(Duration::from_secs(5)).await });
+        tokio::time::timeout(Duration::from_secs(3), proxy.wait_until_paused()).await?;
+        worker.ping().await?;
+        if !still_running {
+            worker.finish_with_success(&envelope).await?;
+        }
+        proxy.resume();
+        sweep.await??;
+        assert_eq!(worker.processes(Duration::from_secs(5)).await?.len(), 1);
+        assert_eq!(
+            worker.currently_processing_job_ids().await?.len(),
+            usize::from(still_running)
+        );
+        assert_eq!(worker.enqueued_count(&envelope.queue).await?, 0);
+    }
     Ok(())
 }

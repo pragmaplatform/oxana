@@ -105,7 +105,9 @@ impl Storage {
     where
         DT: Clone + Send + Sync + 'static,
     {
-        RuntimeBuilder::new(self.clone(), ctx)
+        let mut storage = self.clone();
+        storage.internal = self.internal.for_new_process();
+        RuntimeBuilder::new(storage, ctx)
     }
 
     /// Enqueues a job to be processed immediately.
