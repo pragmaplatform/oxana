@@ -6,7 +6,16 @@
     <div class="actions">
         <h1>{{ queue_key }}</h1>
         <span class="badge {{ self.state_class() }}">{{ self.state_label() }}</span>
-        <span class="badge">Concurrency: {{ self.concurrency_label() }}{% if self.has_concurrency_override() %} (default {{ self.concurrency_default_label() }}){% endif %}</span>
+        <span class="badge">
+            Concurrency:
+            {% let active = self.concurrency_label() %}
+            {% if self.has_concurrency_override() %}
+                {% let default_value = self.concurrency_default_label() %}
+                {% include "_concurrency_override.html" %}
+            {% else %}
+                {{ active }}
+            {% endif %}
+        </span>
     </div>
     <div class="actions">
         {% if self.can_change_concurrency() %}

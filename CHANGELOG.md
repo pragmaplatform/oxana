@@ -7,7 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - Redesign the `oxana-web` dashboard with responsive tables, job details, and interactive charts. The previously dark-only dashboard now follows the system color scheme, including the new Oxana logo in the header and favicon. Styles, fonts, charts, and logos ship with the crate and load under the dashboard’s base path without a CDN. No host configuration or Rust API changes are required.
-- Keep stacked bars proportional to job totals and mark tiny segments below the baseline. Clarify concurrency defaults and time axes, and improve keyboard and screen reader feedback. Fix queue links and actions for keys containing reserved URL characters. Dashboard links, redirects, and assets now work at the root and under mount paths with or without a trailing slash.
+- Keep stacked bars proportional to job totals and mark tiny segments below the baseline. Show the crossed-out concurrency default beside the active override, with a tooltip explaining both values. Clarify time axes and improve keyboard and screen reader feedback. Fix queue links and actions for keys containing reserved URL characters. Dashboard links, redirects, and assets now work at the root and under mount paths with or without a trailing slash.
 
 ## [2.7.0] - 2026-12-13
 

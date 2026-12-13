@@ -103,6 +103,7 @@
 }
 
 * { box-sizing: border-box; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 body, h1, h2, p, pre, dl, dd { margin: 0; }
 a { color: inherit; text-decoration: none; }
 a:hover, summary:hover, .kpis a:hover small { color: var(--hot); }
@@ -225,6 +226,8 @@ button:hover, a.btn:hover, summary:hover .btn { background: var(--hover); color:
 }
 .count { margin-left: 4px; }
 .badge { padding: 4px 9px; font-family: Inter, sans-serif; }
+.concurrency-override { color: var(--ink); cursor: help; white-space: nowrap; }
+.concurrency-override s { color: var(--dim); }
 .ok { color: var(--ok); background: var(--ok-bg); }
 .paused, .badge.retrying { color: var(--warning); background: var(--warning-bg); }
 .scroll { overflow: auto; border-radius: 0 0 13px 13px; }

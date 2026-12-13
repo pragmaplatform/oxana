@@ -504,7 +504,7 @@ mod tests {
             minutes: 60,
             queues: Vec::new(),
         });
-        template.stats.queues = vec![queue_stats("emails")];
+        template.stats.queues = vec![queue_stats("emails"), queue_stats("reports")];
         template.queue_configs.insert(
             "emails".to_string(),
             QueueRuntimeConfigView {
@@ -513,11 +513,32 @@ mod tests {
             },
         );
 
+        template.queue_configs.insert(
+            "reports".to_string(),
+            QueueRuntimeConfigView {
+                config: oxana::QueueRuntimeConfig::new(3),
+                concurrency_status: QueueConcurrencyStatus::Default { default: 3 },
+            },
+        );
         let rendered = template.render().unwrap();
-
-        assert!(rendered.contains("5 (default 2)"));
         assert!(!rendered.contains("action=\"/admin/queues/emails/concurrency\""));
         assert!(!rendered.contains("data-default-concurrency=\"2\""));
+        let detail = super::QueueDetailTemplate {
+            base_path: template.base_path,
+            active_tab: "/queues",
+            queue_key: "emails".to_string(),
+            queue_stats: None,
+            queue_config: template.queue_configs["emails"].clone(),
+            active_jobs: Vec::new(),
+            busy: 0,
+            page: super::JobPage::new(1, 0, Vec::new()),
+        };
+        for html in [rendered, detail.render().unwrap()] {
+            assert_eq!(html.matches("<s>").count(), 1);
+            assert!(html.contains("2 (crossed out) is the default. 5 is the active override."));
+            assert!(html.contains("Default </span><s>2</s>"));
+            assert!(html.contains("Active override </span>5"));
+        }
     }
 }
 
