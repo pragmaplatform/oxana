@@ -20,6 +20,7 @@ All notable changes to this project will be documented in this file.
 - Highlight Rust, TOML, and shell examples on the project website, even with JavaScript disabled.
 - Move the documentation site to [oxana.run](https://oxana.run/).
 - Add production users’ logos and daily job volume to [oxana.run](https://oxana.run/).
+- Balance the production logos on [oxana.run](https://oxana.run/) across screen sizes and use a subtle fade on hover with a separate keyboard focus ring.
 
 ### Fixed
 
