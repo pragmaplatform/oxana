@@ -472,10 +472,21 @@ impl StorageInternal {
     }
 
     pub(crate) async fn dynamic_queues(&self, prefix: &str) -> Result<Vec<String>, OxanaError> {
-        // Escape SCAN metacharacters, including any in the namespace.
+        // The namespace may extend into a child key (namespace "team#",
+        // prefix "team"). In that case both raw and qualified lists exist.
         let key = self.namespace_queue(prefix);
+        let namespace = self.namespace();
+        let scan_prefix = if namespace
+            .strip_prefix(prefix)
+            .is_some_and(crate::queue::is_dynamic_suffix)
+        {
+            namespace
+        } else {
+            &key
+        };
+        // Escape SCAN metacharacters, including any in the namespace.
         let mut pattern = String::new();
-        for ch in key.chars() {
+        for ch in scan_prefix.chars() {
             if matches!(ch, '*' | '?' | '[' | '\\') {
                 pattern.push('\\');
             }
@@ -490,7 +501,15 @@ impl StorageInternal {
             .await?
             .into_iter()
             .filter_map(|name| {
-                let suffix = name.strip_prefix(&key)?;
+                let suffix = if let Some(suffix) = name.strip_prefix(&key) {
+                    suffix
+                } else {
+                    // Ignore the namespace's other queues and internal lists.
+                    if name.strip_prefix(namespace)?.starts_with(':') {
+                        return None;
+                    }
+                    name.strip_prefix(prefix)?
+                };
                 crate::queue::is_dynamic_suffix(suffix).then(|| format!("{prefix}{suffix}"))
             })
             .collect())
@@ -926,8 +945,9 @@ impl StorageInternal {
             let processing = self.current_processing_queue();
             let mut limit = usize::MAX;
             let mut offset = 0;
+            let mut boundary = String::new();
             while offset < limit {
-                let (id, length): (Option<JobId>, usize) = CLAIM
+                let (id, length, next, last): (Option<JobId>, usize, usize, String) = CLAIM
                     .key(&key)
                     .key(&processing)
                     .key(&self.keys.jobs)
@@ -935,13 +955,15 @@ impl StorageInternal {
                     .key(&self.keys.retry)
                     .arg(offset)
                     .arg(SCAN_BATCH_SIZE)
+                    .arg(&boundary)
                     .invoke_async(&mut **redis)
                     .await?;
                 if id.is_some() {
                     return Ok(id);
                 }
                 limit = limit.min(length);
-                offset += SCAN_BATCH_SIZE;
+                offset = next;
+                boundary = last;
             }
             return Ok(None);
         }
@@ -2081,6 +2103,9 @@ impl StorageInternal {
     pub async fn cleanup(&self) -> Result<usize, OxanaError> {
         let mut redis = self.connection().await?;
 
+        static EXPIRE_RAW: std::sync::LazyLock<redis::Script> =
+            std::sync::LazyLock::new(|| redis::Script::new(include_str!("expire_raw_queue.lua")));
+        let mut expired_raw = 0;
         let job_ids_to_clean = {
             let now = chrono::Utc::now().timestamp();
             let mut job_ids = vec![];
@@ -2104,7 +2129,22 @@ impl StorageInternal {
                                 .created_at
                                 .max(job_envelope.meta.scheduled_at)
                                 / 1_000_000;
-                            if retention_start_secs < now - JOB_EXPIRE_TIME {
+                            if retention_start_secs >= now - JOB_EXPIRE_TIME {
+                                continue;
+                            }
+                            if job_envelope.queue.starts_with(self.namespace()) {
+                                // Raw claims cannot discard an unowned ID. Remove our
+                                // ready membership while we can still prove ownership.
+                                expired_raw += EXPIRE_RAW
+                                    .key(&self.keys.jobs)
+                                    .key(&job_envelope.queue)
+                                    .key(&self.keys.schedule)
+                                    .key(&self.keys.retry)
+                                    .arg(job_id)
+                                    .arg(job_str)
+                                    .invoke_async::<usize>(&mut *redis)
+                                    .await?;
+                            } else {
                                 job_ids.push(job_id);
                             }
                         }
@@ -2122,10 +2162,12 @@ impl StorageInternal {
             job_ids
         };
 
-        let count = job_ids_to_clean.len();
-        if count > 0 {
-            tracing::info!("Cleaning up {count} expired jobs");
+        let count = job_ids_to_clean.len() + expired_raw;
+        if !job_ids_to_clean.is_empty() {
             let () = redis.hdel(&self.keys.jobs, job_ids_to_clean).await?;
+        }
+        if count > 0 {
+            tracing::info!("Cleaned up {count} expired jobs");
         }
 
         Ok(count)
@@ -3234,6 +3276,70 @@ mod tests {
             "a process that registered after the scan was taken for dead: {dead:?}"
         );
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn raw_queue_discovery_handles_namespace_overlapping_suffix() -> TestResult {
+        for suffix in ["#", "-west"] {
+            let prefix = random_string();
+            let storage =
+                StorageInternal::new(redis_pool().await?, Some(format!("{prefix}{suffix}")));
+            let raw = format!("{prefix}{suffix}1");
+            let regular = format!("{prefix}-east");
+            for name in [&raw, &regular] {
+                storage
+                    .enqueue(JobEnvelope::new(name.clone(), TestJob {})?)
+                    .await?;
+            }
+            storage
+                .enqueue(JobEnvelope::new("other".into(), TestJob {})?)
+                .await?;
+            let found: HashSet<_> = storage.dynamic_queues(&prefix).await?.into_iter().collect();
+            assert_eq!(found, HashSet::from([raw, regular]));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn raw_queue_claim_rechecks_page_after_concurrent_removal() -> TestResult {
+        use crate::test_helper::redis_proxy::RedisProxy;
+        let storage = StorageInternal::new(redis_pool().await?, Some(random_string()));
+        let queue = format!("{}#shared", storage.namespace());
+        let mut redis = storage.connection().await?;
+        let ids: Vec<_> = (0..SCAN_BATCH_SIZE).map(|i| i.to_string()).collect();
+        let _: () = redis.lpush(&queue, ids).await?;
+        let first = JobEnvelope::new(queue.clone(), TestJob {})?;
+        let second = JobEnvelope::new(queue.clone(), TestJob {})?;
+        storage.enqueue_list(vec![first.clone(), second]).await?;
+        let script = redis::Script::new(include_str!("claim_raw_queue.lua"));
+        script.load_async(&mut *redis).await?;
+        let proxy =
+            RedisProxy::pause_once(vec!["EVALSHA".into(), script.get_hash().into()]).await?;
+        let mut other = storage.clone();
+        other.pool = proxy.pool.clone();
+        let key = queue.clone();
+        let claim = tokio::spawn(async move { other.dequeue(&key).await });
+        tokio::time::timeout(Duration::from_secs(5), proxy.wait_until_paused()).await?;
+        let _: String = redis.rpop(&queue, None).await?;
+        proxy.resume();
+        assert_eq!(claim.await??, Some(first.id));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn raw_queue_expiry_removes_only_the_local_membership() -> TestResult {
+        let storage = StorageInternal::new(redis_pool().await?, Some(random_string()));
+        let queue = format!("{}#shared", storage.namespace());
+        let mut expired = JobEnvelope::new(queue.clone(), TestJob {})?;
+        expired.meta.created_at = 1;
+        expired.meta.scheduled_at = 1;
+        storage.enqueue(expired.clone()).await?;
+        let _: () = storage.connection().await?.lpush(&queue, "foreign").await?;
+        assert_eq!(storage.cleanup().await?, 1);
+        assert!(storage.get_job(&expired.id).await?.is_none());
+        let remaining: Vec<String> = storage.connection().await?.lrange(&queue, 0, -1).await?;
+        assert_eq!(remaining, ["foreign"]);
         Ok(())
     }
 
