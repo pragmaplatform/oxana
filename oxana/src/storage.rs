@@ -832,6 +832,7 @@ mod tests {
         assert_eq!(settings.cron_lookahead, Duration::from_secs(30));
         assert_eq!(settings.cron_tick_interval, Duration::from_secs(1));
         assert_eq!(settings.dequeue_timeout, Duration::from_secs(10));
+        assert_eq!(settings.prefetch_limit, 1);
         assert_eq!(settings.dispatcher_idle_sleep, Duration::from_secs(1));
         assert_eq!(
             settings.throttled_queue_fallback_wait,
@@ -839,6 +840,40 @@ mod tests {
         );
         assert_eq!(settings.shutdown_timeout, Some(Duration::from_secs(180)));
         assert_eq!(settings.exit_when_processed, None);
+    }
+
+    #[test]
+    fn high_throughput_settings_can_be_overridden_independently() {
+        let storage = test_storage();
+        let preset = storage.runtime(()).high_throughput().settings();
+        assert_eq!(preset.dequeue_timeout, Duration::from_millis(100));
+        assert_eq!(preset.prefetch_limit, 32);
+
+        let single = storage
+            .runtime(())
+            .high_throughput()
+            .prefetch_limit(1)
+            .settings();
+        assert_eq!(single.prefetch_limit, 1);
+        assert_eq!(single.dequeue_timeout, preset.dequeue_timeout);
+
+        let slower = storage
+            .runtime(())
+            .high_throughput()
+            .dequeue_timeout(Duration::from_secs(1))
+            .settings();
+        assert_eq!(slower.prefetch_limit, preset.prefetch_limit);
+        assert_eq!(slower.dequeue_timeout, Duration::from_secs(1));
+    }
+
+    #[test]
+    fn prefetch_limit_rejects_out_of_range_values() {
+        for limit in [0, 33] {
+            assert!(
+                std::panic::catch_unwind(|| test_storage().runtime(()).prefetch_limit(limit))
+                    .is_err()
+            );
+        }
     }
 
     #[test]

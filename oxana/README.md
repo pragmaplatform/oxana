@@ -309,6 +309,21 @@ Runtime configuration is done on the typed runtime builder, which allows you to:
 - Configure exit conditions and runtime timing/backoff knobs
 - Customize how worker errors are stored on retry and dead jobs
 
+#### Throughput and idle pickup
+
+By default, an unthrottled dispatcher claims one job per fetch and waits 10 seconds after an empty poll. For busy queues of short, idempotent jobs with recovery enabled, use the throughput preset.
+
+```rust
+let runtime = storage
+    .runtime(ctx)
+    .register::<Components>()
+    .high_throughput();
+```
+
+The preset polls empty queues every 100 ms and gradually increases fetches to 32 jobs as capacity allows. Throttled queues still claim singly. Each idle unthrottled queue per process, including each dynamic child, costs about 30 Redis commands/s with the default pool, up from 0.3. Larger fetches can give one process more of a burst and hold more payloads in memory.
+
+Shutdown drains running handlers. Unstarted claims can wait for recovery after a deploy or crash. **With `resurrect = false`, even unstarted claims can be discarded.** In that case prefer single claims. For faster pickup alone, use `.dequeue_timeout(std::time::Duration::from_millis(100))`. For larger fetches alone, use `.prefetch_limit(32)`. Either setter can also follow `.high_throughput()` to override that setting.
+
 #### Queue Selection
 
 To run only selected queues while keeping every queue and worker registered,

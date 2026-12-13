@@ -79,6 +79,66 @@ async fn committed_claim_with_lost_reply_is_recovered() -> TestResult {
 }
 
 #[tokio::test]
+async fn shutdown_during_prefetch_recovers_unstarted_claims() -> TestResult {
+    let namespace = random_string();
+    let queue = random_string();
+    let storage = Storage::builder()
+        .namespace(&namespace)
+        .build_from_pool(setup())?;
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        ids.push(
+            storage
+                .enqueue(RecoveryQueue(queue.clone()), RecoveryJob { block: false })
+                .await?,
+        );
+    }
+
+    // Let the first single claim finish, but hold the next two after LMOVE
+    // and before the dispatcher receives their payloads.
+    let proxy = RedisProxy::pause_once(vec!["HMGET".into(), format!("{namespace}:jobs")]).await?;
+    let worker_storage = Storage::builder()
+        .namespace(&namespace)
+        .build_from_pool(proxy.pool.clone())?;
+    let state = Arc::new(State::default());
+    let queue_config = QueueConfig::as_static(queue).concurrency(3);
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+    let runtime = worker_storage
+        .runtime(Arc::clone(&state))
+        .high_throughput()
+        .queue_with(queue_config.clone())
+        .worker::<RecoveryWorker, RecoveryJob>()
+        .shutdown_on(async move {
+            shutdown_rx.await.map_err(std::io::Error::other)?;
+            Ok(())
+        });
+    let shutdown = async {
+        proxy.wait_until_paused().await;
+        assert_eq!(proxy.claim_count(), 3);
+        while storage.get_job(&ids[0]).await?.is_some() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        shutdown_tx.send(()).unwrap();
+        TestResult::Ok(())
+    };
+    let (run, stopped) =
+        tokio::time::timeout(WAIT, async { tokio::join!(runtime.run(), shutdown) }).await?;
+    proxy.resume();
+    stopped?;
+    assert_eq!(run?.processed, 1);
+    assert_eq!(*state.executed.lock().await, ids[..1]);
+
+    let stats = run_replacement(&storage, queue_config, Arc::clone(&state), 2).await?;
+    assert_eq!(stats.processed, 2);
+    let mut executed = state.executed.lock().await.clone();
+    executed.sort();
+    ids.sort();
+    assert_eq!(executed, ids);
+    assert_eq!(storage.jobs_count().await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn payload_error_drains_active_handler_then_recovers_claim() -> TestResult {
     recovers_after_claim_error(Fault::Payload, true).await
 }
@@ -337,7 +397,7 @@ async fn recovers_after_claim_error(fault: Fault, active_handler: bool) -> TestR
     assert_eq!(envelope.meta.retries, 0);
 
     // A distinct process identity uses the ordinary resurrection path.
-    let stats = run_replacement(&storage, queue_config, Arc::clone(&state)).await?;
+    let stats = run_replacement(&storage, queue_config, Arc::clone(&state), 1).await?;
     assert_eq!(stats.processed, 1);
     let mut expected: Vec<String> = active_id.into_iter().collect();
     expected.push(job_id.clone());
@@ -471,7 +531,7 @@ async fn interrupted_payload_read_retains_claim(cancel: bool, throttled: bool) -
     assert_eq!(claimed, vec![job_id.clone()]);
 
     proxy.restore_reads();
-    let stats = run_replacement(&storage, queue_config, Arc::clone(&state)).await?;
+    let stats = run_replacement(&storage, queue_config, Arc::clone(&state), 1).await?;
     assert_eq!(stats.processed, 1);
     assert_eq!(*state.executed.lock().await, vec![job_id.clone()]);
     assert!(storage.get_job(&job_id).await?.is_none());
@@ -504,6 +564,7 @@ async fn run_replacement(
     storage: &Storage,
     queue_config: QueueConfig,
     state: Arc<State>,
+    count: u64,
 ) -> TestResult<oxana::RunStats> {
     let replacement = storage
         .runtime(state)
@@ -511,7 +572,7 @@ async fn run_replacement(
         .worker::<RecoveryWorker, RecoveryJob>()
         .dequeue_timeout(Duration::from_millis(10))
         .resurrect_scan_interval(Duration::from_millis(20))
-        .exit_when_processed(1);
+        .exit_when_processed(count);
     Ok(tokio::time::timeout(WAIT, replacement.run()).await??)
 }
 
@@ -740,7 +801,7 @@ async fn acknowledgment_failure_stops_runtime_and_recovers_only_uncommitted_work
         if !committed {
             assert!(storage.get_job(&id).await?.is_some());
             assert_eq!(
-                run_replacement(&storage, queue_config, Arc::clone(&state))
+                run_replacement(&storage, queue_config, Arc::clone(&state), 1)
                     .await?
                     .succeeded,
                 1

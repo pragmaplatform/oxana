@@ -53,6 +53,17 @@ where
 
     loop {
         tokio::select! {
+            // Reap finished workers before accepting more work from a busy queue.
+            biased;
+            Some(task_result) = joinset.join_next() => {
+                if let Err(error) = task_result.map_err(OxanaError::from).and_then(|result| result) {
+                    config.fail(error);
+                    break;
+                }
+            }
+            _ = config.cancel_token.cancelled() => {
+                break;
+            }
             job = job_rx.recv() => {
                 if let Some(job) = job
                     && let Err(error) = route_job(
@@ -67,15 +78,6 @@ where
                     config.fail(error);
                     break;
                 }
-            }
-            Some(task_result) = joinset.join_next() => {
-                if let Err(error) = task_result.map_err(OxanaError::from).and_then(|result| result) {
-                    config.fail(error);
-                    break;
-                }
-            }
-            _ = config.cancel_token.cancelled() => {
-                break;
             }
         }
     }
@@ -160,14 +162,21 @@ async fn load_pending_job<DT>(
 where
     DT: Send + Sync + Clone + 'static,
 {
-    tracing::trace!("Processing job: {:?}", job_event);
+    tracing::trace!(job_id = job_event.job_id, "Processing job");
 
     let result = tokio::select! {
         biased;
         // Cancellation leaves the claim for ordinary shutdown recovery. It
         // must not be treated as a missing payload and delete the job.
         _ = config.cancel_token.cancelled() => return Ok(None),
-        result = config.storage.internal.get_claimed_job(&job_event.job_id) => result,
+        result = async {
+            // A producer can replace a unique payload while its ID is buffered.
+            // Keep the original read-at-routing behavior for those jobs.
+            match job_event.envelope.filter(|envelope| !envelope.meta.unique) {
+                Some(envelope) => Ok(Some(envelope)),
+                None => config.storage.internal.get_claimed_job(&job_event.job_id).await,
+            }
+        } => result,
     };
     let envelope: JobEnvelope = match result {
         Ok(Some(envelope)) => envelope,
@@ -808,6 +817,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn buffered_unique_claim_reads_the_latest_payload() -> TestResult {
+        #[derive(Serialize)]
+        struct ReplaceJob(u32);
+        impl Job for ReplaceJob {
+            fn unique_id(&self) -> Option<String> {
+                Some("key".into())
+            }
+            fn on_conflict(&self) -> crate::JobConflictStrategy {
+                crate::JobConflictStrategy::Replace
+            }
+        }
+
+        let storage = Storage::builder()
+            .namespace(random_string())
+            .build_from_pool(redis_pool().await?)?;
+        let queue = random_string();
+        let original = JobEnvelope::new(queue.clone(), ReplaceJob(1))?;
+        storage.internal.enqueue(original.clone()).await?;
+        let id = storage.internal.dequeue(&queue).await?.unwrap();
+        let control = QueueControlsMap::new()
+            .get_or_create(queue.clone(), QueueRuntimeConfig::new(1))
+            .await;
+        let event = crate::worker_event::WorkerJob {
+            job_id: id,
+            envelope: Some(original),
+            permit: control.acquire().await,
+        };
+        storage
+            .internal
+            .enqueue(JobEnvelope::new(queue, ReplaceJob(2))?)
+            .await?;
+        let runtime = Arc::new(Runtime::new(
+            storage,
+            Config::<()>::new(),
+            RuntimeSettings::new(),
+        ));
+        let pending = load_pending_job(runtime, event).await?.unwrap();
+        assert_eq!(pending.envelope.job.args, 2);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn missing_job_cleanup_error_is_propagated() -> TestResult {
         let pool = redis_pool().await?;
         let storage = Storage::builder()
@@ -831,6 +882,7 @@ mod tests {
             .await;
         let event = crate::worker_event::WorkerJob {
             job_id: envelope.id,
+            envelope: None,
             permit: control.acquire().await,
         };
         let runtime = Arc::new(Runtime::new(

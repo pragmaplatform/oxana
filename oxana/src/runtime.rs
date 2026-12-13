@@ -19,6 +19,8 @@ use crate::worker::{FromContext, Job, Worker};
 #[cfg(feature = "registry")]
 use crate::registry::RegisterComponents;
 
+const MAX_PREFETCH: usize = 32;
+
 pub struct RuntimeBuilder<DT>
 where
     DT: Clone + Send + Sync + 'static,
@@ -393,9 +395,45 @@ where
         self
     }
 
-    /// Sets how long a dispatcher sleeps after polling an empty queue, which
-    /// bounds the pickup latency of jobs enqueued while a queue is idle.
-    /// Defaults to 10s.
+    /// Tunes busy, unthrottled queues for short jobs. Sets the empty poll delay
+    /// to 100 ms and the prefetch limit to 32. Override either afterwards with
+    /// [`Self::dequeue_timeout`] or [`Self::prefetch_limit`].
+    ///
+    /// - Each idle unthrottled queue (including each dynamic child) polls about
+    ///   10 times/s per process instead of 0.1. With the default pool's UNWATCH
+    ///   and PING plus LMOVE, that is about 30 Redis commands/s instead of 0.3.
+    /// - One process can claim more of a burst. Buffered payloads use memory
+    ///   up to the queue's concurrency, across potentially several fetches.
+    /// - Shutdown drains running handlers, but unstarted claims can wait for
+    ///   recovery. A crash also requires heartbeat expiry. Recovered jobs can
+    ///   repeat side effects if the process died before acknowledgment.
+    /// - With `resurrect = false`, even unstarted claims can be discarded after
+    ///   a crash or graceful shutdown. Prefer single claims for these jobs.
+    pub fn high_throughput(self) -> Self {
+        self.dequeue_timeout(Duration::from_millis(100))
+            .prefetch_limit(MAX_PREFETCH)
+    }
+
+    /// Sets the maximum number of claims per unthrottled fetch (default 1).
+    /// Fetches grow gradually with demand, never wait to fill a batch and
+    /// use only available concurrency. Throttled queues always claim singly.
+    /// See [`Self::high_throughput`] for the risks of buffering claims.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the limit is outside `1..=32`.
+    pub fn prefetch_limit(mut self, limit: usize) -> Self {
+        assert!(
+            (1..=MAX_PREFETCH).contains(&limit),
+            "prefetch_limit must be in 1..={MAX_PREFETCH}"
+        );
+        self.settings.prefetch_limit = limit;
+        self
+    }
+
+    /// Sets how long a dispatcher sleeps after polling an empty unthrottled
+    /// queue. Defaults to 10 seconds. Shorter delays reduce idle pickup
+    /// latency at the cost of more Redis traffic.
     ///
     /// # Panics
     ///

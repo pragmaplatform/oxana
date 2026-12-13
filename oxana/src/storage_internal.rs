@@ -928,6 +928,43 @@ impl StorageInternal {
         Ok(job_id)
     }
 
+    /// Pipeline ordinary claims in FIFO order. Each LMOVE still records its own
+    /// processing-list entry, even if the connection loses the pipeline reply.
+    pub(crate) async fn dequeue_many_w_conn(
+        &self,
+        redis: &mut deadpool_redis::Connection,
+        queue: &str,
+        limit: usize,
+    ) -> Result<Vec<(JobId, Option<JobEnvelope>)>, OxanaError> {
+        let source = self.namespace_queue(queue);
+        let processing = self.current_processing_queue();
+        let mut pipe = redis::pipe();
+        for _ in 0..limit {
+            pipe.cmd("LMOVE")
+                .arg(&source)
+                .arg(&processing)
+                .arg("RIGHT")
+                .arg("LEFT");
+        }
+        let replies: Vec<Option<JobId>> = pipe.query_async(&mut **redis).await?;
+        let ids: Vec<_> = replies.into_iter().flatten().collect();
+        let keys: Vec<_> = ids.iter().map(String::as_str).collect();
+        // Only reads can be repeated. Fall back to the coordinator's per-job
+        // read and retry policy without ever replaying the claims.
+        let envelopes = match self.jobs_w_conn(redis, &keys).await {
+            Ok(envelopes) if envelopes.len() == ids.len() => envelopes,
+            Ok(_) => {
+                tracing::warn!("Unexpected HMGET result length, reading claimed jobs individually");
+                vec![None; ids.len()]
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Falling back to individual claimed job reads");
+                vec![None; ids.len()]
+            }
+        };
+        Ok(ids.into_iter().zip(envelopes).collect())
+    }
+
     /// Retry transient payload reads while the caller retains the claim and permit.
     /// The retry window starts after the first failure and is independent of
     /// successful heartbeats or other operations resetting the failure counter.
