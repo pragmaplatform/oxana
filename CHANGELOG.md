@@ -4,19 +4,37 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-### Breaking changes
-
-- Update `prometheus-client` from 0.25.2 to 0.26.0. `PrometheusMetrics::registry()` and the public label types now expose `prometheus-client` 0.26 types; downstream crates passing these types across must also use 0.26. This is a breaking API change for downstream users; all Oxana workspace crates remain at 2.6.0. The upstream debug panic for counter names ending in `_total` does not affect Oxana, which uses gauges only.
-
 ### Changed
 
 - Redesign the `oxana-web` dashboard with responsive tables, job details, and interactive charts. The previously dark-only dashboard now follows the system color scheme, including the new Oxana logo in the header and favicon. Styles, fonts, charts, and logos ship with the crate and load under the dashboard’s base path without a CDN. No host configuration or Rust API changes are required.
 - Keep stacked bars proportional to job totals and mark tiny segments below the baseline. Clarify concurrency defaults and time axes, and improve keyboard and screen reader feedback. Fix queue links and actions for keys containing reserved URL characters. Dashboard links, redirects, and assets now work at the root and under mount paths with or without a trailing slash.
+
+## [2.7.0] - 2026-12-13
+
+Oxana 2.7.0 is a minor release because the optional Prometheus integration has a breaking API change. There are no breaking API changes with the default features.
+
+### Breaking changes
+
+- The optional `prometheus` feature updates `prometheus-client` from 0.25.2 to 0.26.0. If your crate uses `PrometheusMetrics::registry()` or Oxana's public label types with `prometheus-client`, update that dependency to 0.26. The upstream debug panic for counter names ending in `_total` does not affect Oxana, which uses gauges only.
+
+### Changed
+
 - Update the exact `sentry-core` and `sentry-panic` dev-dependency pins from 0.49.5 to 0.49.6.
 - Update `rmcp` and `rmcp-macros` from 3.8.0 to 3.12.1.
 - Update `uuid` from 1.29.0 to 1.29.3.
 - Update `syn` from 3.0.9 to 3.0.10, `trybuild` (dev) from 1.0.122 to 1.0.126, and `rand` (dev) from 0.10.3 to 0.10.4.
 - Refresh 35 other locked dependency versions, mostly patch updates, and add 15 transitive package entries. Compatible minor updates include `cc`, `http`, and `hyper`.
+- Batch Redis writes for ordinary jobs. Enqueuing 100 jobs on one queue now takes 2 Redis commands instead of 200. Median time fell 42.0% in nine paired runs of release builds against local Redis.
+- Batch metrics reads and skip unused queue-length history. In the same benchmark, median time fell 18.9% for 60 minutes of worker metrics, 24.6% for all queue stats and 40.5% for stats filtered to 250 queues.
+
+### Fixed
+
+- Reuse one Redis connection to list queued, retry and scheduled jobs so nonempty pages work with a single-connection pool. Listing 25 queued jobs took 13.9% less time in the local benchmark with the default pool.
+
+### Compatibility
+
+- `Storage::job_metrics_for` now reads worker counters with `HMGET`. Redis ACLs must allow `HMGET` as well as `HGET`, including for dedicated stats credentials.
+- `Storage::stats`, `Storage::stats_queues` and `Storage::stats_queues_for` now use only the first historical queue length in the rate window. Malformed intermediate queue lengths no longer raise an error.
 
 ## [2.6.0] - 2026-11-24
 

@@ -1,6 +1,6 @@
 //! Pure aggregation of queue counters and cached lengths before live Redis reads.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::{
     metrics::{QUEUE_RATE_WINDOW_MINUTES, QueueCounterTotals},
@@ -38,14 +38,20 @@ pub(super) fn aggregate_queue_stats(
         .collect();
     let mut snapshots: HashMap<String, QueueLengthSnapshot> = HashMap::new();
 
+    let selected = filter.then(|| {
+        queues
+            .iter()
+            .map(|queue| queue_base(queue))
+            .collect::<HashSet<_>>()
+    });
+
     for (key, value) in stats {
         let Some((queue, stat)) = key.rsplit_once(':') else {
             continue;
         };
-        if filter
-            && !queues
-                .iter()
-                .any(|selected| queue_base(selected) == queue_base(queue))
+        if selected
+            .as_ref()
+            .is_some_and(|bases| !bases.contains(queue_base(queue)))
         {
             continue;
         }
@@ -125,12 +131,11 @@ fn queue_base(queue: &str) -> &str {
 pub(super) fn queue_rate_stats(
     queue: &str,
     enqueued: usize,
-    queue_length_hashes: &[HashMap<String, i64>],
+    starting_lengths: &HashMap<String, i64>,
     queue_counter_totals: &HashMap<String, QueueCounterTotals>,
 ) -> QueueRateStats {
-    let window_start_enqueued = queue_length_hashes
-        .first()
-        .and_then(|hash| hash.get(queue))
+    let window_start_enqueued = starting_lengths
+        .get(queue)
         .and_then(|value| usize::try_from(*value).ok())
         .unwrap_or_default();
     let counters = queue_counter_totals.get(queue).copied().unwrap_or_default();

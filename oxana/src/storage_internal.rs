@@ -66,10 +66,6 @@ fn unix_timestamp_secs_f64() -> f64 {
     chrono::Utc::now().timestamp_millis() as f64 / 1000.0
 }
 
-fn enqueue_list_chunks(envelopes: &[JobEnvelope]) -> std::slice::Chunks<'_, JobEnvelope> {
-    envelopes.chunks(ENQUEUE_LIST_CHUNK_SIZE)
-}
-
 #[derive(Clone)]
 pub(crate) struct StorageInternal {
     pool: deadpool_redis::Pool,
@@ -148,7 +144,7 @@ impl EnqueueSnapshot {
 
 struct QueueStatsInputs {
     stats: HashMap<String, i64>,
-    queue_length_rate_hashes: Vec<HashMap<String, i64>>,
+    starting_lengths: HashMap<String, i64>,
     queue_counter_totals: HashMap<String, QueueCounterTotals>,
 }
 
@@ -254,8 +250,8 @@ impl StorageInternal {
         self.stats_pool.is_some()
     }
 
-    pub async fn pool(&self) -> Result<deadpool_redis::Pool, OxanaError> {
-        Ok(self.pool.clone())
+    pub fn pool(&self) -> deadpool_redis::Pool {
+        self.pool.clone()
     }
 
     pub async fn connection(&self) -> Result<deadpool_redis::Connection, OxanaError> {
@@ -368,21 +364,10 @@ impl StorageInternal {
         queue: &str,
         default_config: QueueRuntimeConfig,
     ) -> Result<QueueRuntimeConfig, OxanaError> {
-        let mut redis = self.connection().await?;
-        self.queue_config_or_default_w_conn(&mut redis, queue, default_config)
-            .await
-    }
-
-    async fn queue_config_or_default_w_conn(
-        &self,
-        redis: &mut deadpool_redis::Connection,
-        queue: &str,
-        default_config: QueueRuntimeConfig,
-    ) -> Result<QueueRuntimeConfig, OxanaError> {
-        let config = self.queue_config_w_conn(redis, queue).await?;
-        Ok(config
-            .map(|config| config.with_defaults(default_config.clone()))
-            .unwrap_or(default_config))
+        Ok(match self.queue_config(queue).await? {
+            Some(config) => config.with_defaults(default_config),
+            None => default_config,
+        })
     }
 
     pub async fn queue_config(
@@ -390,18 +375,10 @@ impl StorageInternal {
         queue: &str,
     ) -> Result<Option<QueueRuntimeConfig>, OxanaError> {
         let mut redis = self.connection().await?;
-        self.queue_config_w_conn(&mut redis, queue).await
-    }
-
-    async fn queue_config_w_conn(
-        &self,
-        redis: &mut deadpool_redis::Connection,
-        queue: &str,
-    ) -> Result<Option<QueueRuntimeConfig>, OxanaError> {
-        let config: Option<String> = (*redis).hget(&self.keys.queue_configs, queue).await?;
-        config
-            .map(|config| serde_json::from_str(&config).map_err(OxanaError::from))
-            .transpose()
+        let config: Option<String> = redis.hget(&self.keys.queue_configs, queue).await?;
+        Ok(config
+            .map(|value| serde_json::from_str(&value))
+            .transpose()?)
     }
 
     pub async fn queue_configs(
@@ -413,11 +390,7 @@ impl StorageInternal {
         }
 
         let mut redis = self.connection().await?;
-        let configs: Vec<Option<String>> = redis::cmd("HMGET")
-            .arg(&self.keys.queue_configs)
-            .arg(queues)
-            .query_async(&mut redis)
-            .await?;
+        let configs: Vec<Option<String>> = redis.hmget(&self.keys.queue_configs, queues).await?;
         let mut map = HashMap::new();
 
         for (queue, config) in queues.iter().zip(configs) {
@@ -511,8 +484,17 @@ impl StorageInternal {
         }
 
         let mut redis = self.connection().await?;
-        self.enqueue_list_w_conn(&mut redis, envelopes, JobDestination::Queue)
-            .await
+        let mut written_unique = HashSet::new();
+        for chunk in envelopes.chunks(ENQUEUE_LIST_CHUNK_SIZE) {
+            self.enqueue_chunk_w_conn(
+                &mut redis,
+                chunk,
+                JobDestination::Queue,
+                &mut written_unique,
+            )
+            .await?;
+        }
+        Ok(envelopes.into_iter().map(|envelope| envelope.id).collect())
     }
 
     async fn enqueue_w_conn(
@@ -531,20 +513,6 @@ impl StorageInternal {
         Ok(envelope.id)
     }
 
-    async fn enqueue_list_w_conn(
-        &self,
-        redis: &mut deadpool_redis::Connection,
-        envelopes: Vec<JobEnvelope>,
-        destination: JobDestination,
-    ) -> Result<Vec<JobId>, OxanaError> {
-        let mut written_unique = HashSet::new();
-        for chunk in enqueue_list_chunks(&envelopes) {
-            self.enqueue_chunk_w_conn(redis, chunk, destination, &mut written_unique)
-                .await?;
-        }
-        Ok(envelopes.into_iter().map(|envelope| envelope.id).collect())
-    }
-
     async fn enqueue_chunk_w_conn(
         &self,
         redis: &mut deadpool_redis::Connection,
@@ -558,22 +526,25 @@ impl StorageInternal {
         // Ordinary jobs need no uniqueness check or replacement cleanup.
         if envelopes.iter().all(|envelope| !envelope.meta.unique) {
             let mut pipe = redis::pipe();
+            pipe.cmd("HSET").arg(&self.keys.jobs);
             for envelope in envelopes {
-                pipe.hset(
-                    &self.keys.jobs,
-                    &envelope.id,
-                    serde_json::to_string(envelope)?,
-                );
-                match destination {
-                    JobDestination::Queue => {
-                        pipe.lpush(self.namespace_queue(&envelope.queue), &envelope.id);
+                pipe.arg(&envelope.id).arg(serde_json::to_string(envelope)?);
+            }
+            match destination {
+                JobDestination::Queue => {
+                    // Multi-value LPUSH preserves the order of successive pushes.
+                    for group in envelopes.chunk_by(|a, b| a.queue == b.queue) {
+                        let queue = &group.first().expect("nonempty queue group").queue;
+                        pipe.cmd("LPUSH").arg(self.namespace_queue(queue));
+                        for envelope in group {
+                            pipe.arg(&envelope.id);
+                        }
                     }
-                    JobDestination::Schedule => {
-                        pipe.zadd(
-                            &self.keys.schedule,
-                            &envelope.id,
-                            envelope.meta.scheduled_at,
-                        );
+                }
+                JobDestination::Schedule => {
+                    pipe.cmd("ZADD").arg(&self.keys.schedule);
+                    for envelope in envelopes {
+                        pipe.arg(envelope.meta.scheduled_at).arg(&envelope.id);
                     }
                 }
             }
@@ -945,11 +916,7 @@ impl StorageInternal {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let records: Vec<Option<String>> = redis::cmd("HMGET")
-            .arg(&self.keys.jobs)
-            .arg(ids)
-            .query_async(redis)
-            .await?;
+        let records: Vec<Option<String>> = redis.hmget(&self.keys.jobs, ids).await?;
         records
             .into_iter()
             .map(|record| {
@@ -962,13 +929,20 @@ impl StorageInternal {
 
     pub async fn update_job(&self, envelope: &JobEnvelope) -> Result<(), OxanaError> {
         let mut redis = self.connection().await?;
-        let _: () = redis::pipe()
+        self.update_job_w_conn(&mut redis, envelope).await
+    }
+
+    async fn update_job_w_conn(
+        &self,
+        redis: &mut deadpool_redis::Connection,
+        envelope: &JobEnvelope,
+    ) -> Result<(), OxanaError> {
+        let _: () = redis
             .hset(
                 &self.keys.jobs,
                 &envelope.id,
                 serde_json::to_string(envelope)?,
             )
-            .query_async(&mut redis)
             .await?;
         Ok(())
     }
@@ -993,12 +967,13 @@ impl StorageInternal {
         id: &JobId,
         state: serde_json::Value,
     ) -> Result<(), OxanaError> {
-        let mut envelope = match self.get_job(id).await? {
-            Some(envelope) => envelope,
-            None => return Err(OxanaError::JobNotFound),
-        };
+        let mut redis = self.connection().await?;
+        let mut envelope = self
+            .get_job_w_conn(&mut redis, id)
+            .await?
+            .ok_or(OxanaError::JobNotFound)?;
         envelope.meta.state = Some(state);
-        self.update_job(&envelope).await
+        self.update_job_w_conn(&mut redis, &envelope).await
     }
 
     pub async fn set_started_at_batch(
@@ -1009,8 +984,7 @@ impl StorageInternal {
         for envelope in envelopes.iter_mut() {
             envelope.meta.started_at = Some(now);
         }
-        self.update_jobs(envelopes).await?;
-        Ok(())
+        self.update_jobs(envelopes).await
     }
 
     pub async fn delete_job(&self, id: &JobId) -> Result<(), OxanaError> {
@@ -1046,19 +1020,6 @@ impl StorageInternal {
 
         let _: () = pipe.query_async(&mut redis).await?;
         Ok(())
-    }
-
-    pub async fn get_many(&self, ids: &[JobId]) -> Result<Vec<JobEnvelope>, OxanaError> {
-        let mut redis = self.connection().await?;
-        let mut cmd = redis::cmd("HMGET");
-        cmd.arg(&self.keys.jobs);
-        cmd.arg(ids);
-        let envelopes_str: Vec<Option<String>> = cmd.query_async(&mut redis).await?;
-        let mut envelopes: Vec<JobEnvelope> = vec![];
-        for envelope_str in envelopes_str.into_iter().flatten() {
-            envelopes.push(serde_json::from_str(&envelope_str)?);
-        }
-        Ok(envelopes)
     }
 
     pub async fn kill(&self, envelope: &JobEnvelope, error: String) -> Result<(), OxanaError> {
@@ -1173,18 +1134,31 @@ impl StorageInternal {
         queue: &str,
         opts: &QueueListOpts,
     ) -> Result<Vec<JobEnvelope>, OxanaError> {
+        self.list_jobs(redis::cmd("LRANGE").arg(self.namespace_queue(queue)), opts)
+            .await
+    }
+
+    async fn list_jobs(
+        &self,
+        range: &mut redis::Cmd,
+        opts: &QueueListOpts,
+    ) -> Result<Vec<JobEnvelope>, OxanaError> {
         let mut redis = self.connection().await?;
-        let start = opts.offset as isize;
         let stop = (opts.offset + opts.count).saturating_sub(1) as isize;
-        let job_ids: Vec<JobId> = (*redis)
-            .lrange(self.namespace_queue(queue), start, stop)
+        let ids: Vec<JobId> = range
+            .arg(opts.offset as isize)
+            .arg(stop)
+            .query_async(&mut redis)
             .await?;
-
-        if job_ids.is_empty() {
-            return Ok(vec![]);
+        if ids.is_empty() {
+            return Ok(Vec::new());
         }
-
-        self.get_many(&job_ids).await
+        let records: Vec<Option<String>> = redis.hmget(&self.keys.jobs, &ids).await?;
+        records
+            .into_iter()
+            .flatten()
+            .map(|record| Ok(serde_json::from_str(&record)?))
+            .collect()
     }
 
     pub async fn wipe_queue(&self, queue: &str) -> Result<(), OxanaError> {
@@ -1301,46 +1275,21 @@ impl StorageInternal {
     }
 
     pub async fn list_retries(&self, opts: &QueueListOpts) -> Result<Vec<JobEnvelope>, OxanaError> {
-        let mut redis = self.connection().await?;
-        let start = opts.offset as isize;
-        let stop = (opts.offset + opts.count).saturating_sub(1) as isize;
-        let job_ids: Vec<JobId> = (*redis).zrange(&self.keys.retry, start, stop).await?;
-
-        if job_ids.is_empty() {
-            return Ok(vec![]);
-        }
-
-        self.get_many(&job_ids).await
+        self.list_jobs(redis::cmd("ZRANGE").arg(&self.keys.retry), opts)
+            .await
     }
 
     pub async fn list_scheduled(
         &self,
         opts: &QueueListOpts,
     ) -> Result<Vec<JobEnvelope>, OxanaError> {
-        let mut redis = self.connection().await?;
-        let start = opts.offset as isize;
-        let stop = (opts.offset + opts.count).saturating_sub(1) as isize;
-        let job_ids: Vec<JobId> = (*redis).zrange(&self.keys.schedule, start, stop).await?;
-
-        if job_ids.is_empty() {
-            return Ok(vec![]);
-        }
-
-        self.get_many(&job_ids).await
+        self.list_jobs(redis::cmd("ZRANGE").arg(&self.keys.schedule), opts)
+            .await
     }
 
     pub async fn enqueued_count(&self, queue: &str) -> Result<usize, OxanaError> {
         let mut redis = self.connection().await?;
-        self.enqueued_count_w_conn(&mut redis, queue).await
-    }
-
-    async fn enqueued_count_w_conn(
-        &self,
-        redis: &mut deadpool_redis::Connection,
-        queue: &str,
-    ) -> Result<usize, OxanaError> {
-        let count: i64 = (*redis).llen(self.namespace_queue(queue)).await?;
-        Ok(count as usize)
+        Ok(redis.llen(self.namespace_queue(queue)).await?)
     }
 
     pub async fn latency_ms(&self, queue: &str) -> Result<f64, OxanaError> {
@@ -1351,25 +1300,13 @@ impl StorageInternal {
 
     pub async fn latency_micros(&self, queue: &str) -> Result<f64, OxanaError> {
         let mut redis = self.connection().await?;
-        self.latency_micros_w_conn(&mut redis, queue).await
-    }
-
-    async fn latency_micros_w_conn(
-        &self,
-        redis: &mut deadpool_redis::Connection,
-        queue: &str,
-    ) -> Result<f64, OxanaError> {
-        let result: Option<String> = (*redis).lindex(self.namespace_queue(queue), -1).await?;
-        match result.as_ref() {
-            Some(job_id) => {
-                let envelope = self.get_job_w_conn(redis, job_id).await?;
-                Ok(envelope.map_or(0.0, |envelope| {
-                    let now = chrono::Utc::now().timestamp_micros();
-                    (now - envelope.meta.effective_scheduled_at_micros()) as f64
-                }))
-            }
-            None => Ok(0.0),
-        }
+        let head: Option<JobId> = redis.lindex(self.namespace_queue(queue), -1).await?;
+        let Some(id) = head else { return Ok(0.0) };
+        let envelope = self.get_job_w_conn(&mut redis, &id).await?;
+        Ok(envelope.map_or(0.0, |envelope| {
+            let now = chrono::Utc::now().timestamp_micros();
+            (now - envelope.meta.effective_scheduled_at_micros()) as f64
+        }))
     }
 
     pub async fn dead_count(&self) -> Result<usize, OxanaError> {
@@ -1556,7 +1493,7 @@ impl StorageInternal {
                     value.rate = queue_rate_stats(
                         &value.key,
                         value.enqueued,
-                        &inputs.queue_length_rate_hashes,
+                        &inputs.starting_lengths,
                         &inputs.queue_counter_totals,
                     );
                 }
@@ -1573,7 +1510,7 @@ impl StorageInternal {
                         dynamic_queue.rate = queue_rate_stats(
                             &dynamic_queue_key,
                             dynamic_queue.enqueued,
-                            &inputs.queue_length_rate_hashes,
+                            &inputs.starting_lengths,
                             &inputs.queue_counter_totals,
                         );
                     }
@@ -1654,31 +1591,29 @@ impl StorageInternal {
         redis: &mut deadpool_redis::Connection,
         rate_minutes: &[i64],
     ) -> Result<QueueStatsInputs, OxanaError> {
-        if self.stats_pool.is_some() {
-            let mut stats_redis = self.stats_connection().await?;
-            self.queue_stats_inputs_w_conn(&mut stats_redis, rate_minutes)
-                .await
+        let mut stats_redis;
+        let redis = if let Some(pool) = &self.stats_pool {
+            stats_redis = Self::connection_from_pool(pool).await?;
+            &mut stats_redis
         } else {
-            self.queue_stats_inputs_w_conn(redis, rate_minutes).await
+            redis
+        };
+
+        let mut pipe = redis::pipe();
+        pipe.hgetall(&self.keys.stats);
+        if let Some(start) = rate_minutes.first() {
+            // Growth needs only the initial length. Throughput uses every minute.
+            pipe.hgetall(self.metrics_queue_length_key(*start));
+            for minute in rate_minutes {
+                pipe.hgetall(self.metrics_queue_counter_key(*minute));
+            }
         }
-    }
-
-    async fn queue_stats_inputs_w_conn(
-        &self,
-        redis: &mut deadpool_redis::Connection,
-        rate_minutes: &[i64],
-    ) -> Result<QueueStatsInputs, OxanaError> {
-        let stats: HashMap<String, i64> = (*redis).hgetall(&self.keys.stats).await?;
-        let queue_length_rate_hashes = self.queue_length_metric_hashes(redis, rate_minutes).await?;
-        let queue_counter_rate_hashes = self
-            .queue_counter_metric_hashes(redis, rate_minutes)
-            .await?;
-        let queue_counter_totals = aggregate_queue_counter_hashes(queue_counter_rate_hashes);
-
+        let hashes: Vec<HashMap<String, i64>> = pipe.query_async(redis).await?;
+        let mut hashes = hashes.into_iter();
         Ok(QueueStatsInputs {
-            stats,
-            queue_length_rate_hashes,
-            queue_counter_totals,
+            stats: hashes.next().expect("stats are always requested"),
+            starting_lengths: hashes.next().unwrap_or_default(),
+            queue_counter_totals: aggregate_queue_counter_hashes(hashes),
         })
     }
 
@@ -1833,8 +1768,12 @@ impl StorageInternal {
     ) -> Result<JobMetricsSnapshot, OxanaError> {
         let mut redis = self.stats_connection().await?;
         let minutes = metric_minutes(chrono::Utc::now().timestamp(), query);
-        let hashes = self.metrics_counter_hashes(&mut redis, &minutes).await?;
-        let aggregation = aggregate_counter_hashes(&minutes, hashes, None);
+        let mut pipe = redis::pipe();
+        for minute in &minutes {
+            pipe.hgetall(self.metrics_counter_key(*minute));
+        }
+        let hashes = pipe.query_async(&mut redis).await?;
+        let aggregation = aggregate_counter_hashes(&minutes, hashes);
         let starts_at = minutes.first().copied().unwrap_or_default() * 60;
         let ends_at = minutes.last().copied().unwrap_or_default() * 60;
 
@@ -1855,10 +1794,13 @@ impl StorageInternal {
     ) -> Result<JobMetricsDetail, OxanaError> {
         let mut redis = self.stats_connection().await?;
         let minutes = metric_minutes(chrono::Utc::now().timestamp(), query);
-        let hashes = self
-            .metrics_counter_hashes_for(&mut redis, &minutes, identity)
-            .await?;
-        let aggregation = aggregate_counter_hashes(&minutes, hashes, Some(identity));
+        let fields = JOB_METRIC_KEYS.map(|metric| identity.metric_field(metric));
+        let mut pipe = redis::pipe();
+        for minute in &minutes {
+            pipe.hmget(self.metrics_counter_key(*minute), &fields);
+        }
+        let rows = pipe.query_async(&mut redis).await?;
+        let (totals, series) = aggregate_worker_counters(&minutes, rows);
         let histogram = self
             .metrics_histogram_counts_for(&mut redis, &minutes, identity)
             .await?;
@@ -1870,8 +1812,8 @@ impl StorageInternal {
             starts_at,
             ends_at,
             minutes: minutes.len(),
-            totals: aggregation.totals,
-            series: aggregation.series,
+            totals,
+            series,
             histogram: histogram_buckets_from_counts(&histogram),
         })
     }
@@ -1882,9 +1824,11 @@ impl StorageInternal {
     ) -> Result<QueueLengthMetricsSnapshot, OxanaError> {
         let mut redis = self.stats_connection().await?;
         let minutes = metric_minutes(chrono::Utc::now().timestamp(), query);
-        let hashes = self
-            .queue_length_metric_hashes(&mut redis, &minutes)
-            .await?;
+        let mut pipe = redis::pipe();
+        for minute in &minutes {
+            pipe.hgetall(self.metrics_queue_length_key(*minute));
+        }
+        let hashes = pipe.query_async(&mut redis).await?;
         let starts_at = minutes.first().copied().unwrap_or_default() * 60;
         let ends_at = minutes.last().copied().unwrap_or_default() * 60;
 
@@ -2384,119 +2328,25 @@ impl StorageInternal {
         )
     }
 
-    async fn metrics_counter_hashes(
-        &self,
-        redis: &mut deadpool_redis::Connection,
-        minutes: &[i64],
-    ) -> Result<Vec<HashMap<String, i64>>, OxanaError> {
-        if minutes.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let mut pipe = redis::pipe();
-        for minute in minutes {
-            pipe.hgetall(self.metrics_counter_key(*minute));
-        }
-        Ok(pipe.query_async(redis).await?)
-    }
-
-    async fn queue_length_metric_hashes(
-        &self,
-        redis: &mut deadpool_redis::Connection,
-        minutes: &[i64],
-    ) -> Result<Vec<HashMap<String, i64>>, OxanaError> {
-        if minutes.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let mut pipe = redis::pipe();
-        for minute in minutes {
-            pipe.hgetall(self.metrics_queue_length_key(*minute));
-        }
-        Ok(pipe.query_async(redis).await?)
-    }
-
-    async fn queue_counter_metric_hashes(
-        &self,
-        redis: &mut deadpool_redis::Connection,
-        minutes: &[i64],
-    ) -> Result<Vec<HashMap<String, i64>>, OxanaError> {
-        if minutes.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let mut pipe = redis::pipe();
-        for minute in minutes {
-            pipe.hgetall(self.metrics_queue_counter_key(*minute));
-        }
-        Ok(pipe.query_async(redis).await?)
-    }
-
-    async fn metrics_counter_hashes_for(
-        &self,
-        redis: &mut deadpool_redis::Connection,
-        minutes: &[i64],
-        identity: &MetricIdentity,
-    ) -> Result<Vec<HashMap<String, i64>>, OxanaError> {
-        if minutes.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let fields = JOB_METRIC_KEYS.map(|metric| identity.metric_field(metric));
-        let mut pipe = redis::pipe();
-        for minute in minutes {
-            let counter_key = self.metrics_counter_key(*minute);
-            for field in &fields {
-                pipe.hget(&counter_key, field);
-            }
-        }
-
-        let values: Vec<Option<i64>> = pipe.query_async(redis).await?;
-        let mut hashes = vec![HashMap::new(); minutes.len()];
-
-        for (idx, values) in values.chunks(fields.len()).enumerate() {
-            let Some(hash) = hashes.get_mut(idx) else {
-                continue;
-            };
-            for (field, value) in fields.iter().zip(values.iter()) {
-                if let Some(value) = value {
-                    hash.insert(field.clone(), *value);
-                }
-            }
-        }
-
-        Ok(hashes)
-    }
-
     async fn metrics_histogram_counts_for(
         &self,
         redis: &mut deadpool_redis::Connection,
         minutes: &[i64],
         identity: &MetricIdentity,
     ) -> Result<[u64; HISTOGRAM_BUCKET_COUNT], OxanaError> {
-        if minutes.is_empty() {
-            return Ok([0; HISTOGRAM_BUCKET_COUNT]);
-        }
-
         let fetch_args = histogram_bitfield_fetch_args();
         let mut pipe = redis::pipe();
         for minute in minutes {
-            let mut cmd = redis::cmd("BITFIELD");
-            cmd.arg(self.metrics_histogram_key(identity, *minute));
-            for arg in &fetch_args {
-                cmd.arg(arg);
-            }
-            pipe.add_command(cmd);
+            pipe.cmd("BITFIELD")
+                .arg(self.metrics_histogram_key(identity, *minute))
+                .arg(&fetch_args);
         }
 
         let values: Vec<Vec<Option<u64>>> = pipe.query_async(redis).await?;
         let mut totals = [0_u64; HISTOGRAM_BUCKET_COUNT];
 
         for bucket_values in values {
-            for (idx, value) in bucket_values.into_iter().enumerate() {
-                let Some(total) = totals.get_mut(idx) else {
-                    continue;
-                };
+            for (total, value) in totals.iter_mut().zip(bucket_values) {
                 *total = total.saturating_add(value.unwrap_or_default());
             }
         }
@@ -2857,23 +2707,6 @@ mod tests {
         );
 
         Ok(latency_micros)
-    }
-
-    #[test]
-    fn enqueue_list_chunks_batches_by_one_hundred() -> TestResult {
-        let queue = random_string();
-        let envelopes = (0..(ENQUEUE_LIST_CHUNK_SIZE * 2 + 1))
-            .map(|_| JobEnvelope::new(queue.clone(), TestJob {}))
-            .collect::<Result<Vec<_>, _>>()?;
-
-        let chunk_sizes = enqueue_list_chunks(&envelopes)
-            .map(<[JobEnvelope]>::len)
-            .collect::<Vec<_>>();
-
-        assert_eq!(ENQUEUE_LIST_CHUNK_SIZE, 100);
-        assert_eq!(chunk_sizes, vec![100, 100, 1]);
-
-        Ok(())
     }
 
     #[tokio::test]
@@ -3585,6 +3418,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn queue_rates_use_starting_length_and_all_counter_minutes() -> TestResult {
+        let storage = StorageInternal::new(redis_pool().await?, Some(random_string()));
+        let mut redis = storage.connection().await?;
+        let processed = queue_metric_field("queue", QUEUE_METRIC_PROCESSED_JOBS);
+        redis::pipe()
+            .hset(storage.metrics_queue_length_key(10), "queue", 8)
+            .hset(storage.metrics_queue_length_key(11), "queue", 3)
+            .hset(storage.metrics_queue_counter_key(10), &processed, 2)
+            .hset(storage.metrics_queue_counter_key(11), &processed, 5)
+            .query_async::<()>(&mut redis)
+            .await?;
+        let inputs = storage.queue_stats_inputs(&mut redis, &[10, 11]).await?;
+        assert_eq!(inputs.starting_lengths.get("queue"), Some(&8));
+        assert_eq!(
+            inputs.queue_counter_totals.get("queue").unwrap().processed,
+            7
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn test_stats_include_queue_rates_from_historical_counters() -> TestResult {
         let storage = StorageInternal::new(redis_pool().await?, Some(random_string()));
         let static_queue = random_string();
@@ -3955,34 +3809,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_get_many_with_missing_jobs() -> TestResult {
-        let storage = StorageInternal::new(redis_pool().await?, Some(random_string()));
+    async fn list_jobs_with_one_connection_skips_missing_payloads_in_order() -> TestResult {
+        let pool = redis_pool().await?;
+        pool.resize(1);
+        let storage = StorageInternal::new(pool, Some(random_string()));
         let queue = random_string();
+        let first = storage
+            .enqueue(JobEnvelope::new(queue.clone(), TestJob {})?)
+            .await?;
+        let last = storage
+            .enqueue(JobEnvelope::new(queue.clone(), TestJob {})?)
+            .await?;
+        let mut redis = storage.connection().await?;
+        let mut pipe = redis::pipe();
+        pipe.lpush(storage.namespace_queue(&queue), "missing");
+        for key in [&storage.keys.retry, &storage.keys.schedule] {
+            pipe.zadd(key, "missing", 0)
+                .zadd(key, &last, 1)
+                .zadd(key, &first, 2);
+        }
+        pipe.query_async::<()>(&mut redis).await?;
+        drop(redis);
 
-        let envelope1 = JobEnvelope::new(queue.clone(), TestJob {})?;
-        let envelope2 = JobEnvelope::new(queue.clone(), TestJob {})?;
-        let envelope3 = JobEnvelope::new(queue.clone(), TestJob {})?;
-
-        storage.enqueue(envelope1.clone()).await?;
-        storage.enqueue(envelope2.clone()).await?;
-        storage.enqueue(envelope3.clone()).await?;
-
-        storage.delete_job(&envelope2.id).await?;
-
-        let job_ids = vec![
-            envelope1.id.clone(),
-            envelope2.id.clone(),
-            envelope3.id.clone(),
-        ];
-        let envelopes = storage.get_many(&job_ids).await?;
-
-        assert_eq!(envelopes.len(), 2);
-
-        let returned_ids: Vec<String> = envelopes.iter().map(|e| e.id.clone()).collect();
-        assert!(returned_ids.contains(&envelope1.id));
-        assert!(!returned_ids.contains(&envelope2.id));
-        assert!(returned_ids.contains(&envelope3.id));
-
+        let opts = QueueListOpts {
+            offset: 0,
+            count: 3,
+        };
+        tokio::time::timeout(Duration::from_secs(2), async {
+            for jobs in [
+                storage.list_queue_jobs(&queue, &opts).await?,
+                storage.list_retries(&opts).await?,
+                storage.list_scheduled(&opts).await?,
+            ] {
+                let ids: Vec<_> = jobs.iter().map(|job| &job.id).collect();
+                assert_eq!(ids, [&last, &first]);
+            }
+            Ok::<_, OxanaError>(())
+        })
+        .await??;
         Ok(())
     }
 
@@ -4013,6 +3877,29 @@ mod tests {
         assert_eq!(storage.retries_count().await?, 0);
         assert!(storage.currently_processing_job_ids().await?.is_empty());
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ordinary_bulk_enqueue_preserves_fifo_across_queues_and_chunks() -> TestResult {
+        let storage = StorageInternal::new(redis_pool().await?, Some(random_string()));
+        let envelopes = (0..=ENQUEUE_LIST_CHUNK_SIZE)
+            .map(|index| {
+                let queue = if index == 2 { "other" } else { "ready" };
+                JobEnvelope::new(queue.to_string(), TestJob {})
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut expected: Vec<_> = envelopes.iter().map(|job| job.id.clone()).collect();
+        assert_eq!(storage.enqueue_list(envelopes).await?, expected);
+        let other = expected.remove(2);
+        assert_eq!(storage.dequeue("other").await?, Some(other));
+        let opts = QueueListOpts {
+            offset: 0,
+            count: expected.len(),
+        };
+        let jobs = storage.list_queue_jobs("ready", &opts).await?;
+        let fifo: Vec<_> = jobs.into_iter().rev().map(|job| job.id).collect();
+        assert_eq!(fifo, expected);
         Ok(())
     }
 

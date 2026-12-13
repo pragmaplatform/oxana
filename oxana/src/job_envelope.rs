@@ -177,26 +177,11 @@ impl JobEnvelope {
         self
     }
 
-    pub(crate) fn with_retries_incremented(self, error: String) -> Self {
-        Self {
-            id: self.id.clone(),
-            queue: self.queue,
-            job: self.job,
-            meta: JobMeta {
-                id: self.id,
-                on_demand: self.meta.on_demand,
-                retries: self.meta.retries + 1,
-                unique: self.meta.unique,
-                on_conflict: self.meta.on_conflict,
-                created_at: self.meta.created_at,
-                scheduled_at: self.meta.scheduled_at,
-                started_at: None,
-                state: self.meta.state,
-                resurrect: self.meta.resurrect,
-                error: Some(error),
-                throttle_cost: self.meta.throttle_cost,
-            },
-        }
+    pub(crate) fn with_retries_incremented(mut self, error: String) -> Self {
+        self.meta.id.clone_from(&self.id);
+        self.meta.retries += 1;
+        self.meta.started_at = None;
+        self.with_error(error)
     }
 }
 
