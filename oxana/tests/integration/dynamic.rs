@@ -127,6 +127,7 @@ async fn dynamic_watcher_respects_excluded_static_child_and_nested_family() -> T
         .build_from_pool(setup())?;
     storage.enqueue(Billing, WorkerNoopJob {}).await?;
     storage.enqueue(West, WorkerNoopJob {}).await?;
+    storage.enqueue(LegacyTeam, WorkerNoopJob {}).await?;
     let stats = storage
         .runtime(())
         .queue::<LegacyTeam>()
@@ -141,7 +142,8 @@ async fn dynamic_watcher_respects_excluded_static_child_and_nested_family() -> T
         })
         .run()
         .await?;
-    assert_eq!(stats.processed, 0);
+    assert_eq!(stats.processed, 1);
+    assert_eq!(storage.enqueued_count(LegacyTeam).await?, 0);
     assert_eq!(storage.enqueued_count(Billing).await?, 1);
     assert_eq!(storage.enqueued_count(West).await?, 1);
     Ok(())

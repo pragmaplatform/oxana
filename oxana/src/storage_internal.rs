@@ -501,11 +501,18 @@ impl StorageInternal {
             .await?
             .into_iter()
             .filter_map(|name| {
-                let suffix = if let Some(suffix) = name.strip_prefix(&key) {
+                let suffix = if key != prefix
+                    && let Some(suffix) = name.strip_prefix(&key)
+                {
                     suffix
                 } else {
-                    // Ignore the namespace's other queues and internal lists.
-                    if name.strip_prefix(namespace)?.starts_with(':') {
+                    // Raw names can include ':' in the instance. Skip only
+                    // reserved lists, including those in sibling namespaces.
+                    let raw = name.strip_prefix(namespace)?;
+                    if raw.contains(":queue:")
+                        || raw.contains(":processing:")
+                        || raw.ends_with(":dead")
+                    {
                         return None;
                     }
                     name.strip_prefix(prefix)?
@@ -937,7 +944,7 @@ impl StorageInternal {
     ) -> Result<Option<JobId>, OxanaError> {
         let key = self.namespace_queue(queue);
         if key == queue {
-            // Only raw lists can be shared across namespaces. Check ownership
+            // Legacy raw lists can be shared across namespaces. Check ownership
             // and claim atomically, scanning bounded pages from the oldest end.
             static CLAIM: std::sync::LazyLock<redis::Script> = std::sync::LazyLock::new(|| {
                 redis::Script::new(include_str!("claim_raw_queue.lua"))
@@ -946,6 +953,7 @@ impl StorageInternal {
             let mut limit = usize::MAX;
             let mut offset = 0;
             let mut boundary = String::new();
+            let mut restarted = false;
             while offset < limit {
                 let (id, length, next, last): (Option<JobId>, usize, usize, String) = CLAIM
                     .key(&key)
@@ -960,6 +968,14 @@ impl StorageInternal {
                     .await?;
                 if id.is_some() {
                     return Ok(id);
+                }
+                // A moving boundary restarts the scan at page one. Yield the
+                // connection after a second shift, even if the list grows.
+                if next <= offset {
+                    if restarted {
+                        break;
+                    }
+                    restarted = true;
                 }
                 limit = limit.min(length);
                 offset = next;
@@ -3280,12 +3296,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn raw_queue_discovery_skips_sibling_internal_lists() -> TestResult {
+        let prefix = random_string();
+        let storage = StorageInternal::new(redis_pool().await?, Some(prefix.clone()));
+        let mut redis = storage.connection().await?;
+        for suffix in ["-staging:dead", "-staging:queue:x", "-staging:processing:1"] {
+            let _: () = redis.lpush(format!("{prefix}{suffix}"), "foreign").await?;
+        }
+        let local = format!("{prefix}-west");
+        storage
+            .enqueue(JobEnvelope::new(local.clone(), TestJob {})?)
+            .await?;
+        assert_eq!(storage.dynamic_queues(&prefix).await?, [local]);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn raw_queue_discovery_handles_namespace_overlapping_suffix() -> TestResult {
-        for suffix in ["#", "-west"] {
+        for (suffix, instance) in [("#", "1"), ("-west", "1"), ("#eu", ":1")] {
             let prefix = random_string();
             let storage =
                 StorageInternal::new(redis_pool().await?, Some(format!("{prefix}{suffix}")));
-            let raw = format!("{prefix}{suffix}1");
+            let raw = format!("{prefix}{suffix}{instance}");
             let regular = format!("{prefix}-east");
             for name in [&raw, &regular] {
                 storage
@@ -3303,11 +3335,25 @@ mod tests {
 
     #[tokio::test]
     async fn raw_queue_claim_rechecks_page_after_concurrent_removal() -> TestResult {
+        check_raw_page_shift(false).await
+    }
+
+    #[tokio::test]
+    async fn raw_queue_claim_yields_after_repeated_page_shifts() -> TestResult {
+        check_raw_page_shift(true).await
+    }
+
+    async fn check_raw_page_shift(repeated: bool) -> TestResult {
         use crate::test_helper::redis_proxy::RedisProxy;
         let storage = StorageInternal::new(redis_pool().await?, Some(random_string()));
         let queue = format!("{}#shared", storage.namespace());
         let mut redis = storage.connection().await?;
-        let ids: Vec<_> = (0..SCAN_BATCH_SIZE).map(|i| i.to_string()).collect();
+        let foreign = if repeated {
+            SCAN_BATCH_SIZE + 2
+        } else {
+            SCAN_BATCH_SIZE
+        };
+        let ids: Vec<_> = (0..foreign).map(|i| i.to_string()).collect();
         let _: () = redis.lpush(&queue, ids).await?;
         let first = JobEnvelope::new(queue.clone(), TestJob {})?;
         let second = JobEnvelope::new(queue.clone(), TestJob {})?;
@@ -3322,8 +3368,17 @@ mod tests {
         let claim = tokio::spawn(async move { other.dequeue(&key).await });
         tokio::time::timeout(Duration::from_secs(5), proxy.wait_until_paused()).await?;
         let _: String = redis.rpop(&queue, None).await?;
-        proxy.resume();
-        assert_eq!(claim.await??, Some(first.id));
+        if repeated {
+            proxy.resume_and_pause_next();
+            tokio::time::timeout(Duration::from_secs(5), proxy.wait_until_paused()).await?;
+            let _: String = redis.rpop(&queue, None).await?;
+            proxy.resume();
+            assert_eq!(claim.await??, None);
+            assert_eq!(storage.dequeue(&queue).await?, Some(first.id));
+        } else {
+            proxy.resume();
+            assert_eq!(claim.await??, Some(first.id));
+        }
         Ok(())
     }
 
