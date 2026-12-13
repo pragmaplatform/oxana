@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Add `RuntimeBuilder::high_throughput()` for unthrottled queues. It sets a 100 ms empty poll delay and pipelines up to 32 claims within available concurrency. Override either with `dequeue_timeout` or `prefetch_limit`. Defaults remain 10 seconds and one claim per fetch. Redis keys, payloads and acknowledgments are compatible with existing workers during rolling upgrades.
+- Opting into prefetch can increase memory use and skew bursts toward one process. Ordinary payloads are read earlier, so deletion after claim cannot guarantee cancellation. Unique jobs are reread at routing time. A crash or shutdown can leave more unstarted jobs awaiting recovery, and jobs with `resurrect = false` can be discarded.
+
 ### Changed
 
 - `oxana-web` now always uses the dark theme. The dashboard no longer shows a theme selector and ignores saved theme preferences. This UI-only change leaves the Rust API and host configuration unchanged.
@@ -15,6 +20,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Reap completed worker tasks before accepting more jobs to limit memory growth under a continuous backlog.
 - Give each runtime its own processing list. Recheck heartbeats before recovering claims or removing process records, so a resumed worker keeps its jobs. Report background task panics and shutdown signal errors to the caller. Compatible with 2.8 workers and existing Redis keys and payloads during rolling upgrades.
 - Restrict dynamic discovery to literal `prefix#` children, interrupt idle discovery on shutdown, preserve simultaneous pause and concurrency changes, and guard dashboard deletes against stale selections. Existing Redis names (including unprefixed legacy lists), configuration JSON and older dashboard forms remain supported during rolling upgrades.
 
