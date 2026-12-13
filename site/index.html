@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="color-scheme" content="dark">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Oxana · Background jobs for Rust</title>
+    <meta name="description" content="Queue typed jobs in Redis and run them on Tokio. Oxana gives Rust workers per-queue limits, resumable jobs, cron scheduling, and an Axum dashboard.">
+    <link rel="icon" type="image/svg+xml" href="assets/logo-dark.svg">
+    <link rel="stylesheet" href="site.css">
+</head>
+<body>
+    <header>
+        <div class="wrap bar row">
+            <a class="brand" href="./">
+                <img src="assets/logo-dark.svg" width="32" height="32" alt="">
+                Oxana
+            </a>
+            <nav>
+                <a href="https://docs.rs/oxana/latest/oxana/">API docs ↗</a>
+                <a href="#dashboard">Dashboard</a>
+                <a href="https://github.com/pragmaplatform/oxana/blob/main/CHANGELOG.md">Changelog</a>
+                <a href="https://github.com/pragmaplatform/oxana">GitHub ↗</a>
+            </nav>
+        </div>
+    </header>
+
+    <main class="wrap">
+        <div class="hero">
+            <div>
+                <h1>Queue work as<br><span>Rust</span> structs.</h1>
+                <p>Oxana is a Redis-backed job queue for Tokio. Write an async worker and let Oxana handle scheduling, retries, and crash recovery.</p>
+                <div class="actions">
+                    <a class="btn primary" href="#quick-start">Quick start <span aria-hidden="true">↓</span></a>
+                    <a class="btn" href="https://crates.io/crates/oxana">crates.io <span aria-hidden="true">↗</span></a>
+                </div>
+            </div>
+            <div class="flow" aria-hidden="true">
+                <svg viewBox="0 0 540 300" fill="none" stroke="currentColor" stroke-width="2">
+                    <defs>
+                        <g id="lane">
+                            <rect width="108" height="36" rx="10" stroke="var(--line)" fill="var(--surface)"/>
+                            <path d="M12 18h84" stroke="var(--accent)" stroke-width="14" stroke-dasharray="14 9"/>
+                        </g>
+                        <g id="done">
+                            <circle r="17" fill="var(--ok-bg)" stroke="var(--success)"/>
+                            <path d="M-7 0l5 5L7-5" stroke="var(--ok)" stroke-linecap="round" stroke-linejoin="round"/>
+                        </g>
+                    </defs>
+                    <path d="M99 62h49c48 0 22 88 90 88h64c68 0 42-88 90-88h61
+                             M99 238h49c48 0 22-88 90-88h64c68 0 42 88 90 88h61
+                             M120 150h344"/>
+                    <use href="#lane" x="14" y="44"/>
+                    <use href="#lane" x="42" y="132"/>
+                    <use href="#lane" x="14" y="220"/>
+                    <use href="#done" x="452" y="62"/>
+                    <use href="#done" x="480" y="150"/>
+                    <use href="#done" x="452" y="238"/>
+                </svg>
+                <div class="mark"><img src="assets/logo-dark.svg" alt=""></div>
+            </div>
+        </div>
+
+        <section class="features">
+            <h2>Why Oxana?</h2>
+            <div>
+                <h3><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>Queues per tenant</h3>
+                <p>Create queues by tenant ID at runtime. Limit concurrent imports and throttle requests to each customer’s API.</p>
+            </div>
+            <div>
+                <h3><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6M3 10a9 9 0 1 1 1 7"/></svg>Resumable jobs</h3>
+                <p>Save a cursor in <code>JobContext</code> as you import rows. If the worker stops, the next attempt can pick up at the last checkpoint.</p>
+            </div>
+            <div>
+                <h3><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>Failure handling</h3>
+                <p>Retry errors with backoff. Use <code>Snooze</code> to wait without spending a retry, or <code>Terminal</code> to send bad input straight to the dead queue.</p>
+            </div>
+            <div>
+                <h3><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2"/></svg>Scheduling and cron</h3>
+                <p>Delay a follow-up email, schedule a report for a specific time, or put a nightly cron schedule directly on the worker.</p>
+            </div>
+            <div>
+                <h3><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h12M9 12h12M9 18h12M3 6h1m-1 6h1m-1 6h1"/></svg>Job deduplication</h3>
+                <p>Build a unique ID from job fields. If a sync is already queued, skip the duplicate or replace it with the latest payload.</p>
+            </div>
+            <div>
+                <h3><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3v18h17M9 16v-5m5 5V5m5 11V8"/></svg>Batched Redis writes</h3>
+                <p>With deduplication off, <code>enqueue_list</code> adds 100 jobs to one queue in two Redis commands.</p>
+            </div>
+        </section>
+
+        <section class="split" id="quick-start">
+            <div>
+                <h2>Quick start</h2>
+                <p>Try queuing the same account sync twice. Add these dependencies to a new binary project using Rust 1.89 or newer.</p>
+                <div class="panel">
+                    <div class="heading row">Cargo.toml</div>
+                    <pre><code>[dependencies]
+oxana = "2.8.0"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = [
+    "macros", "rt-multi-thread"
+] }
+async-trait = "0.1"</code></pre>
+                </div>
+                <p>Copy the example into <code>src/main.rs</code>. Start Redis locally, then run the worker.</p>
+                <pre class="panel"><code>export REDIS_URL=redis://127.0.0.1:6379
+cargo run</code></pre>
+                <p>Both calls use <code>sync:42</code>. Oxana skips the second enqueue, so you’ll see <code>Syncing account 42</code> once. Press Ctrl+C for a graceful shutdown.</p>
+                <a href="https://github.com/pragmaplatform/oxana/tree/main/oxana/examples">More examples ↗</a>
+            </div>
+            <div class="panel example">
+                <div class="heading row">
+                    src/main.rs
+                    <div class="actions">
+                        <button hidden aria-controls="worker" aria-expanded="false">Expand</button>
+                    </div>
+                </div>
+                <pre id="worker" tabindex="0" aria-label="Rust worker example"><code>use oxana::{BoxError, JobContext, Storage};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Serialize, Deserialize, oxana::Job)]
+#[oxana(unique_id = "sync:{id}", on_conflict = Skip)]
+struct SyncJob {
+    id: u64,
+}
+
+#[derive(oxana::Worker)]
+#[oxana(max_retries = 3)]
+struct SyncWorker;
+
+impl SyncWorker {
+    async fn process(
+        &amp;self,
+        job: SyncJob,
+        _ctx: &amp;JobContext,
+    ) -&gt; Result&lt;(), BoxError&gt; {
+        println!("Syncing account {}", job.id);
+        Ok(())
+    }
+}
+
+#[derive(oxana::Queue)]
+#[oxana(key = "sync", concurrency = 2)]
+struct SyncQueue;
+
+#[derive(Clone)]
+struct WorkerContext;
+
+#[tokio::main]
+async fn main() -&gt; Result&lt;(), oxana::OxanaError&gt; {
+    let storage = Storage::from_env()?;
+    for _ in 0..2 {
+        storage.enqueue(SyncQueue, SyncJob { id: 42 }).await?;
+    }
+
+    storage
+        .runtime(WorkerContext)
+        .queue::&lt;SyncQueue&gt;()
+        .worker::&lt;SyncWorker, SyncJob&gt;()
+        .run()
+        .await?;
+    Ok(())
+}</code></pre>
+            </div>
+        </section>
+
+        <section class="split" id="dashboard">
+            <div>
+                <h2>Oxana dashboard</h2>
+                <p>Mount <code>oxana-web</code> in your Axum app. Check queue latency and worker timings, then open a job to inspect its payload, progress, and errors.</p>
+                <p>Pause a queue or trigger a cron job on demand. After a fix, retry all pending failures or revive all dead jobs.</p>
+                <p>Enable Oxana’s <code>prometheus</code> feature to export queue depth, latency, and failures per queue.</p>
+                <a href="https://github.com/pragmaplatform/oxana#web-dashboard">Set up the dashboard ↗</a>
+            </div>
+            <img class="panel" src="assets/overview-dark.png" alt="Oxana queue overview showing job counts, active processes, and queue status" width="2560" height="2080" loading="lazy">
+        </section>
+    </main>
+
+    <footer class="wrap row">
+        <span>Oxana · MIT License</span>
+        <div class="actions">
+            <a href="https://docs.rs/oxana/latest/oxana/">docs.rs</a>
+            <a href="https://crates.io/crates/oxana">crates.io</a>
+            <a href="https://github.com/pragmaplatform/oxana">GitHub</a>
+            <a href="https://github.com/pragmaplatform/oxana/blob/main/CHANGELOG.md">Changelog</a>
+        </div>
+    </footer>
+    <script>
+        const expand = document.querySelector('[aria-controls="worker"]');
+        expand.hidden = false;
+        expand.onclick = () => {
+            const expanded = document.querySelector('.example').classList.toggle('expanded');
+            expand.setAttribute('aria-expanded', expanded);
+            expand.textContent = expanded ? 'Collapse' : 'Expand';
+        };
+
+        if (navigator.clipboard) {
+            for (const heading of document.querySelectorAll('.panel .heading')) {
+                const button = document.createElement('button');
+                button.textContent = 'Copy';
+                button.title = 'Copy ' + heading.firstChild.textContent.trim();
+                button.setAttribute('aria-live', 'polite');
+                button.onclick = async () => {
+                    try {
+                        await navigator.clipboard.writeText(heading.nextElementSibling.textContent);
+                        button.textContent = 'Copied';
+                    } catch {
+                        button.textContent = 'Copy failed';
+                    }
+                    setTimeout(() => button.textContent = 'Copy', 2000);
+                };
+                (heading.querySelector('.actions') || heading).append(button);
+            }
+        }
+    </script>
+</body>
+</html>

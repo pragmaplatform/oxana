@@ -2289,6 +2289,7 @@ impl StorageInternal {
 
     pub async fn resurrect(&self, dead_process_threshold: Duration) -> Result<(), OxanaError> {
         let mut redis = self.connection().await?;
+        let cutoff = unix_timestamp_secs_f64() - dead_process_threshold.as_secs_f64();
         for process_id in self
             .dead_process_ids(&mut redis, dead_process_threshold)
             .await?
@@ -2325,9 +2326,12 @@ impl StorageInternal {
                     .key(&self.keys.jobs)
                     .key(&processing_queue)
                     .key(self.namespace_queue(queue))
+                    .key(&self.keys.processes)
                     .arg(&id)
                     .arg(payload.unwrap_or_default())
                     .arg(usize::from(should_resurrect))
+                    .arg(&process_id)
+                    .arg(cutoff)
                     .invoke_async(&mut *redis)
                     .await?;
                 resurrected_count += moved;
@@ -2347,13 +2351,28 @@ impl StorageInternal {
                 }
             }
 
-            if redis.llen::<_, usize>(&processing_queue).await? == 0 {
-                let _: () = redis::pipe()
-                    .zrem(&self.keys.processes, &process_id)
-                    .hdel(&self.keys.processes_data, &process_id)
-                    .query_async(&mut redis)
-                    .await?;
-            }
+            // The registration and empty-list checks must hold at removal too.
+            static UNREGISTER: std::sync::LazyLock<redis::Script> =
+                std::sync::LazyLock::new(|| {
+                    redis::Script::new(
+                        r"
+                    local heartbeat = redis.call('zscore', KEYS[1], ARGV[1])
+                    if heartbeat and tonumber(heartbeat) >= tonumber(ARGV[2]) then return end
+                    if redis.call('llen', KEYS[3]) == 0 then
+                        redis.call('zrem', KEYS[1], ARGV[1])
+                        redis.call('hdel', KEYS[2], ARGV[1])
+                    end
+                ",
+                    )
+                });
+            let _: () = UNREGISTER
+                .key(&self.keys.processes)
+                .key(&self.keys.processes_data)
+                .key(&processing_queue)
+                .arg(&process_id)
+                .arg(cutoff)
+                .invoke_async(&mut *redis)
+                .await?;
 
             if resurrected_count > 0 {
                 tracing::info!(
