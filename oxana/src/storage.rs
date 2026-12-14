@@ -831,7 +831,7 @@ mod tests {
         assert_eq!(settings.cron_initial_offset, Duration::from_secs(3));
         assert_eq!(settings.cron_lookahead, Duration::from_secs(30));
         assert_eq!(settings.cron_tick_interval, Duration::from_secs(1));
-        assert_eq!(settings.dequeue_timeout, Duration::from_secs(10));
+        assert_eq!(settings.dequeue_timeout, Duration::from_secs(1));
         assert_eq!(settings.prefetch_limit, 1);
         assert_eq!(settings.dispatcher_idle_sleep, Duration::from_secs(1));
         assert_eq!(

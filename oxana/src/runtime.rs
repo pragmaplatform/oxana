@@ -400,8 +400,8 @@ where
     /// [`Self::dequeue_timeout`] or [`Self::prefetch_limit`].
     ///
     /// - Each idle unthrottled queue (including each dynamic child) polls about
-    ///   10 times/s per process instead of 0.1. With the default pool's UNWATCH
-    ///   and PING plus LMOVE, that is about 30 Redis commands/s instead of 0.3.
+    ///   10 times/s per process, up from 1. With the default pool's UNWATCH
+    ///   and PING plus LMOVE, that is about 30 Redis commands/s, up from 3.
     /// - One process can claim more of a burst. Buffered payloads use memory
     ///   up to the queue's concurrency, across potentially several fetches.
     /// - Shutdown drains running handlers, but unstarted claims can wait for
@@ -432,7 +432,7 @@ where
     }
 
     /// Sets how long a dispatcher sleeps after polling an empty unthrottled
-    /// queue. Defaults to 10 seconds. Shorter delays reduce idle pickup
+    /// queue. Defaults to 1 second. Shorter delays reduce idle pickup
     /// latency at the cost of more Redis traffic.
     ///
     /// # Panics
