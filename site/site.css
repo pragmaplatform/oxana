@@ -175,6 +175,37 @@ pre .string { color: var(--ok); }
 .example { display: flex; flex-direction: column; margin: 0; }
 .example:not(.expanded) pre { flex: 1 1 0; min-height: 480px; }
 .example pre:focus-visible { outline-offset: -3px; }
+#benchmarks { align-items: center; }
+#benchmarks pre { background: var(--subtle); margin-top: 12px; padding: 14px; }
+#benchmarks figure { margin: 0; padding: var(--pad); }
+#benchmarks figcaption { font-size: 19px; font-weight: 620; letter-spacing: -.03em; text-align: left; }
+#benchmarks figcaption span {
+    display: block;
+    margin-top: 6px;
+    color: var(--dim);
+    font: 14px/1.6 Inter, system-ui, sans-serif;
+    letter-spacing: normal;
+}
+#benchmarks :is(figcaption code, pre span) { white-space: nowrap; }
+#benchmarks dl { margin: 0; }
+#benchmarks dt { margin: 20px 0 6px; font-weight: 560; }
+#benchmarks dd {
+    display: grid;
+    grid-template-columns: 1fr 7ch;
+    align-items: center;
+    column-gap: 12px;
+    margin: 0;
+    text-align: right;
+    font: 650 14px var(--mono);
+}
+#benchmarks dd::before {
+    content: "";
+    width: calc(100% * var(--rate) / 200000);
+    height: 10px;
+    border-radius: 2px;
+    background: var(--chart-orange);
+}
+#benchmarks figure p { margin: 14px 0 0; font-size: 13px; }
 #dashboard { align-items: center; border: 0; }
 #dashboard img { margin: 0; }
 footer { padding-block: 28px; color: var(--dim); font-size: 13px; border-top: 1px solid var(--line); }
@@ -210,6 +241,9 @@ footer .actions { gap: 20px; }
     nav { gap: 14px; font-size: 13px; }
     nav a[href$="CHANGELOG.md"] { display: none; }
     .hero .btn { gap: 8px; padding: 12px 14px; }
+}
+@media (max-width: 480px) {
+    nav a[href="#benchmarks"] { display: none; }
 }
 @media (max-width: 380px) {
     nav a[href="#dashboard"] { display: none; }

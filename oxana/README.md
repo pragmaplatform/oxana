@@ -7,7 +7,7 @@
 Oxana is a Redis-backed job queue for Rust. Async workers process typed jobs on Tokio.
 Retries and crash recovery can run a job more than once, so handlers should be idempotent.
 
-[Website](https://oxana.run/) · [Quick start](#quick-start) · [Examples](https://github.com/pragmaplatform/oxana/tree/main/oxana/examples) · [Web dashboard](#web-dashboard) · [Core concepts](#core-concepts) · [API docs](https://docs.rs/oxana/latest/oxana/)
+[Website](https://oxana.run/) · [Quick start](#quick-start) · [Examples](https://github.com/pragmaplatform/oxana/tree/main/oxana/examples) · [Benchmarks](#benchmarks) · [Web dashboard](#web-dashboard) · [Core concepts](#core-concepts) · [API docs](https://docs.rs/oxana/latest/oxana/)
 
 ![Oxana dashboard with demo job counts, an hour of queue lengths, and active and paused queues](https://raw.githubusercontent.com/pragmaplatform/oxana/refs/heads/main/web.png)
 
@@ -101,6 +101,53 @@ async fn main() -> Result<(), oxana::OxanaError> {
 Start the worker with `cargo run`. It prints `Processing: hello` and waits for more jobs. Press Ctrl+C to shut it down.
 
 Examples: [scheduling](https://github.com/pragmaplatform/oxana/blob/main/oxana/examples/scheduled.rs), [cron](https://github.com/pragmaplatform/oxana/blob/main/oxana/examples/cron.rs), [unique jobs](https://github.com/pragmaplatform/oxana/blob/main/oxana/examples/unique.rs), [dynamic queues](https://github.com/pragmaplatform/oxana/blob/main/oxana/examples/dynamic.rs), [throttling](https://github.com/pragmaplatform/oxana/blob/main/oxana/examples/throttled.rs), [batches](https://github.com/pragmaplatform/oxana/blob/main/oxana/examples/batch.rs), and [resumable jobs](https://github.com/pragmaplatform/oxana/blob/main/oxana/examples/resumable.rs).
+
+## Benchmarks
+
+| Redis 8.10.1 | Jobs/s |
+| --- | ---: |
+| Individual jobs | **47,309** |
+| Batch jobs | **183,524** |
+
+Individual jobs are timed from enqueue through shutdown. Batch jobs start with a full queue and run in groups of up to 50.
+
+These are medians of three runs with [`.high_throughput()`](#throughput-and-idle-pickup), one process and one queue at concurrency 100. Faster polling and prefetching increase idle Redis traffic and memory use.
+
+<details>
+<summary>Reproduce the Redis benchmarks on Linux</summary>
+
+Oxana and Redis ran on the same Intel Core i9-13900 (24 cores, 62.5 GiB RAM) over loopback. Each release run used four Tokio threads, a 50-connection pool and 1,000 warmup jobs per sample.
+
+The individual test enqueues 30,000 no-op jobs in lists of 100 while processing each job separately. The batch test processes 100,000 preloaded no-op jobs with a 10 ms batch timeout. Both timers include worker startup, acknowledgments and shutdown.
+
+Use [Oxana at 516d507](https://github.com/pragmaplatform/oxana/tree/516d507), Rust 1.100.1, Python 3.9+ and Docker. Start a disposable Redis 8.10.1 instance with persistence off. We pinned Redis to CPU 2 and the benchmark to CPUs 4, 6, 8, 10 and 12. Adjust the CPU IDs for your host.
+
+```sh
+docker run --rm -d --name oxana-bench --network host --cpuset-cpus=2 \
+  redis@sha256:298e5b3bc566bade82f46ad5511777a4a07a294097ce16ada2f6a42be5239df5 \
+  redis-server --bind 127.0.0.1 --port 46182 --save '' --appendonly no
+docker exec oxana-bench redis-cli -p 46182 ping
+```
+
+Once Redis returns `PONG`, run the suite from the repository root. The [benchmark guide](https://github.com/pragmaplatform/oxana/blob/516d5070e3fea39e19153528cb3fd839ae0ac45e/BENCHMARKS.md) describes the cases. These commands print the two medians from the saved samples.
+
+```sh
+export REDIS_URL=redis://127.0.0.1:46182/0
+unset REDIS_STATS_URL
+out=$(mktemp -d)
+taskset -c 4,6,8,10,12 python3 scripts/queue_bench.py run --high-throughput > "$out/jobs.json"
+docker stop oxana-bench
+python3 - "$out/jobs.json" <<'PYTHON'
+import json, statistics, sys
+
+with open(sys.argv[1]) as results:
+    samples = json.load(results)["samples"]
+for name, case in [("Individual jobs", "end_to_end"), ("Batch jobs", "batch_worker")]:
+    print(name, f"{statistics.median(samples[case + '/jobs_s']):,.0f} jobs/s")
+PYTHON
+```
+
+</details>
 
 ## Web Dashboard
 
