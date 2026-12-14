@@ -144,7 +144,7 @@ h1 span { color: var(--chart-orange); }
 .used-by img { width: 40px; height: 40px; border-radius: 50%; }
 .used-by img[src$="firstlook.svg"] { padding: 3px; border-radius: 0; }
 .used-by img[src$="creators.svg"] { padding: 4px; }
-.used-by img[src$="fetlife.png"] { padding: 4px; border-radius: 0; filter: brightness(1.6); }
+.used-by img[src$="fetlife.svg"] { padding: 4px; border-radius: 0; filter: brightness(1.6); }
 
 .features { grid-template-columns: repeat(3, 1fr); row-gap: 30px; padding-block: 40px; }
 .features h2 { grid-column: 1 / -1; }
