@@ -311,7 +311,9 @@ Runtime configuration is done on the typed runtime builder, which allows you to:
 
 #### Throughput and idle pickup
 
-By default, an unthrottled dispatcher claims one job per fetch and waits 10 seconds after an empty poll. For busy queues of short, idempotent jobs with recovery enabled, use the throughput preset.
+By default, an unthrottled dispatcher claims one job per fetch and waits 1 second after an empty poll. Each idle unthrottled queue, including each dynamic child, costs about 1 poll and 3 Redis commands per second per process with the default pool.
+
+For sub-second polling on busy queues of short, idempotent jobs with recovery enabled, use the throughput preset.
 
 ```rust
 let runtime = storage
@@ -320,7 +322,7 @@ let runtime = storage
     .high_throughput();
 ```
 
-The preset polls empty queues every 100 ms and gradually increases fetches to 32 jobs as capacity allows. Throttled queues still claim singly. Each idle unthrottled queue per process, including each dynamic child, costs about 30 Redis commands/s with the default pool, up from 0.3. Larger fetches can give one process more of a burst and hold more payloads in memory.
+The preset polls empty queues every 100 ms (about 30 Redis commands/s per idle unthrottled queue per process) and gradually increases fetches to 32 jobs as capacity allows. Throttled queues still claim singly. Larger fetches can give one process more of a burst and hold more payloads in memory.
 
 Shutdown drains running handlers. Unstarted claims can wait for recovery after a deploy or crash. **With `resurrect = false`, even unstarted claims can be discarded.** In that case prefer single claims. For faster pickup alone, use `.dequeue_timeout(std::time::Duration::from_millis(100))`. For larger fetches alone, use `.prefetch_limit(32)`. Either setter can also follow `.high_throughput()` to override that setting.
 

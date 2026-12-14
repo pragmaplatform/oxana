@@ -6,11 +6,12 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
-- Add `RuntimeBuilder::high_throughput()` for unthrottled queues. It sets a 100 ms empty poll delay and pipelines up to 32 claims within available concurrency. Override either with `dequeue_timeout` or `prefetch_limit`. Defaults remain 10 seconds and one claim per fetch. Redis keys, payloads and acknowledgments are compatible with existing workers during rolling upgrades.
+- Add `RuntimeBuilder::high_throughput()` for unthrottled queues. It sets a 100 ms empty poll delay and pipelines up to 32 claims within available concurrency. Override either with `dequeue_timeout` or `prefetch_limit`. Redis keys, payloads and acknowledgments are compatible with existing workers during rolling upgrades.
 - Opting into prefetch can increase memory use and skew bursts toward one process. Ordinary payloads are read earlier, so deletion after claim cannot guarantee cancellation. Unique jobs are reread at routing time. A crash or shutdown can leave more unstarted jobs awaiting recovery, and jobs with `resurrect = false` can be discarded.
 
 ### Changed
 
+- **Behavior change.** The default `dequeue_timeout` drops from 10 seconds to 1 second for faster pickup after an empty poll. With the default pool, each idle unthrottled queue now uses about 3 Redis commands/s per process, a tenfold increase. Prefetch stays at 1. Restore the previous delay with `.dequeue_timeout(Duration::from_secs(10))`.
 - `oxana-web` now always uses the dark theme. The dashboard no longer shows a theme selector and ignores saved theme preferences. This UI-only change leaves the Rust API and host configuration unchanged.
 
 ### Documentation
