@@ -19,6 +19,7 @@
             </a>
             <nav>
                 <a href="https://docs.rs/oxana/latest/oxana/">API docs ↗</a>
+                <a href="#benchmarks">Benchmarks</a>
                 <a href="#dashboard">Dashboard</a>
                 <a href="https://github.com/pragmaplatform/oxana/blob/main/CHANGELOG.md">Changelog</a>
                 <a href="https://github.com/pragmaplatform/oxana">GitHub ↗</a>
@@ -184,6 +185,29 @@
     <span class="type">Ok</span>(())
 }</code></pre>
             </div>
+        </section>
+
+        <section class="split" id="benchmarks">
+            <div>
+                <h2>Benchmarks</h2>
+                <p>One Oxana process ran no-op jobs on one queue at concurrency 100. Oxana and Redis 8.10.1 shared an Intel Core i9-13900 with 62.5 GiB RAM. Redis used one logical CPU, loopback networking and no persistence.</p>
+                <p>The <a href="https://github.com/pragmaplatform/oxana/blob/main/oxana/README.md#throughput-and-idle-pickup">high-throughput configuration</a> polls more often and prefetches up to 32 jobs, increasing idle Redis traffic and memory use.</p>
+                <a href="https://github.com/pragmaplatform/oxana#benchmarks">Redis setup and reproduction steps ↗</a>
+                <pre><code>python3 scripts/queue_bench.py run <span>--high-throughput</span></code></pre>
+            </div>
+            <figure class="panel">
+                <figcaption>
+                    Jobs per second
+                    <span>Median of three runs with <code>.high_throughput()</code></span>
+                </figcaption>
+                <dl>
+                    <dt>Individual jobs</dt>
+                    <dd style="--rate: 47309">47,309</dd>
+                    <dt>Batch jobs</dt>
+                    <dd style="--rate: 183524">183,524</dd>
+                </dl>
+                <p>Individual jobs are timed from enqueue through shutdown. Batch jobs start with a full queue and run in groups of up to 50.</p>
+            </figure>
         </section>
 
         <section class="split" id="dashboard">

@@ -16,6 +16,7 @@ All notable changes to this project will be documented in this file.
 
 ### Documentation
 
+- Document individual and batch job throughput on Redis 8.10.1 in the README and on oxana.run, with reproduction steps.
 - Refresh the README feature list, quick start, and dashboard screenshot, and link to the project website. No compatibility changes.
 - Add a GitHub Pages site with a quick start and an overview of the `oxana-web` dashboard. No compatibility changes.
 - Highlight Rust, TOML, and shell examples on the project website, even with JavaScript disabled.
