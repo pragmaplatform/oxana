@@ -929,6 +929,15 @@ impl StorageInternal {
         Ok(job_id)
     }
 
+    pub(crate) fn throttle_return_keys(&self, queue: &str) -> (String, String, &str, &str) {
+        (
+            self.current_processing_queue(),
+            self.namespace_queue(queue),
+            &self.keys.jobs,
+            &self.keys.recovery_epoch,
+        )
+    }
+
     /// Pipeline ordinary claims in FIFO order. Each LMOVE still records its own
     /// processing-list entry, even if the connection loses the pipeline reply.
     pub(crate) async fn dequeue_many_w_conn(
@@ -2214,6 +2223,35 @@ impl StorageInternal {
         }
     }
 
+    async fn enqueue_cron(&self, job: &JobEnvelope, occurrence: i64) -> Result<(), OxanaError> {
+        static ENQUEUE_CRON: std::sync::LazyLock<redis::Script> =
+            std::sync::LazyLock::new(|| redis::Script::new(include_str!("enqueue_cron.lua")));
+        let mut redis = self.connection().await?;
+        let now = chrono::Utc::now().timestamp_micros();
+        let scheduled = job.meta.scheduled_at > now;
+        let destination = if scheduled {
+            self.keys.schedule.clone()
+        } else {
+            self.namespace_queue(&job.queue)
+        };
+        // Use the original occurrence, even when a late factory clamps scheduled_at
+        // to now or a unique job uses the same ID for every occurrence.
+        let marker = format!("{}:cron:{}:{occurrence}", self.keys.namespace, job.job.name);
+        let until_due = u64::try_from(occurrence - now).unwrap_or_default();
+        let ttl_secs = until_due.div_ceil(1_000_000) + 3600;
+        let _: () = ENQUEUE_CRON
+            .key(&self.keys.jobs)
+            .key(destination)
+            .key(marker)
+            .arg(&job.id)
+            .arg(serde_json::to_string(job)?)
+            .arg(if scheduled { job.meta.scheduled_at } else { 0 })
+            .arg(ttl_secs)
+            .invoke_async(&mut *redis)
+            .await?;
+        Ok(())
+    }
+
     pub async fn cron_job_loop<F>(
         &self,
         cancel_token: CancellationToken,
@@ -2232,6 +2270,8 @@ impl StorageInternal {
             .checked_add_signed(initial_offset)
             .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC);
         let iterator = cron_job.schedule.after(&start);
+        let wait_for_tick =
+            || cancel_token.run_until_cancelled(tokio::time::sleep(settings.cron_tick_interval));
 
         let mut previous: Option<chrono::DateTime<chrono::Utc>> = None;
 
@@ -2249,14 +2289,14 @@ impl StorageInternal {
                     .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC);
 
                 if next > max_schedule_time {
-                    tokio::time::sleep(settings.cron_tick_interval).await;
+                    wait_for_tick().await;
                     continue;
                 }
 
                 if let Some(previous) = previous
                     && previous > now
                 {
-                    tokio::time::sleep(settings.cron_tick_interval).await;
+                    wait_for_tick().await;
                     continue;
                 }
 
@@ -2298,7 +2338,7 @@ impl StorageInternal {
                             break false;
                         }
                         UniqueCronAction::Wait => {
-                            tokio::time::sleep(settings.cron_tick_interval).await;
+                            wait_for_tick().await;
                         }
                         UniqueCronAction::Enqueue => break true,
                     }
@@ -2313,12 +2353,12 @@ impl StorageInternal {
                         return Ok(());
                     }
                     match self.track_redis_result(
-                        self.enqueue_at(envelope.clone()).await,
+                        self.enqueue_cron(&envelope, scheduled_at).await,
                         settings.redis_failure_tolerance,
                     )? {
                         Some(_) => break,
                         None => {
-                            tokio::time::sleep(settings.cron_tick_interval).await;
+                            wait_for_tick().await;
                         }
                     }
                 }
@@ -2813,6 +2853,88 @@ mod tests {
             .await;
         assert!(result.is_err());
         assert_eq!(calls.get(), 5);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cron_marker_lasts_an_hour_beyond_a_fractional_wait() -> TestResult {
+        let storage = StorageInternal::new(redis_pool().await?, Some(random_string()));
+        let occurrence = chrono::Utc::now().timestamp_micros() + 30_500_000;
+        let (job, _) = JobEnvelope::new_cron(
+            random_string(),
+            random_string(),
+            &TestJob {},
+            occurrence,
+            true,
+        )?;
+        storage.enqueue_cron(&job, occurrence).await?;
+        let marker = format!("{}:cron:{}:{occurrence}", storage.namespace(), job.job.name);
+        let ttl_ms: i64 = storage.connection().await?.pttl(marker).await?;
+        let expiry = chrono::Utc::now().timestamp_micros() + ttl_ms * 1000;
+        assert!(expiry >= occurrence + 3_600_000_000);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn lost_cron_reply_cannot_replay_a_finished_occurrence() -> TestResult {
+        use crate::test_helper::redis_proxy::RedisProxy;
+        let storage = StorageInternal::new(redis_pool().await?, Some(random_string()));
+        let queue = random_string();
+        let occurrence = chrono::Utc::now().timestamp_micros() - 2_000_000;
+        let (job, _) = JobEnvelope::new_cron(
+            queue.clone(),
+            random_string(),
+            &TestJob {},
+            occurrence,
+            true,
+        )?;
+        let proxy = RedisProxy::start(
+            vec![
+                "EVALSHA".into(),
+                redis::Script::new(include_str!("enqueue_cron.lua"))
+                    .get_hash()
+                    .into(),
+            ],
+            true,
+        )
+        .await?;
+        let mut other = storage.clone();
+        other.pool = proxy.pool.clone();
+        assert!(other.enqueue_cron(&job, occurrence).await.is_err());
+        assert!(proxy.injected());
+        assert_eq!(storage.dequeue(&queue).await?, Some(job.id.clone()));
+        storage.finish_with_success(&job).await?;
+        storage.enqueue_cron(&job, occurrence).await?;
+        assert_eq!(storage.enqueued_count(&queue).await?, 0);
+        // A unique job can reuse the same ID on the next occurrence.
+        storage.enqueue_cron(&job, occurrence + 1_000_000).await?;
+        assert_eq!(storage.enqueued_count(&queue).await?, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn shutdown_interrupts_long_cron_ticks() -> TestResult {
+        let storage = StorageInternal::new(redis_pool().await?, Some(random_string()));
+        let cancel = CancellationToken::new();
+        let mut settings = crate::config::RuntimeSettings::new();
+        settings.cron_tick_interval = Duration::from_secs(3600);
+        settings.cron_lookahead = Duration::ZERO;
+        let cron = CronJob {
+            schedule: "* * * * * *".parse()?,
+            queue_key: random_string(),
+            resurrect: true,
+        };
+        let scheduler = storage.cron_job_loop(cancel.clone(), settings, cron, |_| {
+            panic!("unexpected enqueue")
+        });
+        tokio::pin!(scheduler);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), &mut scheduler)
+                .await
+                .is_err()
+        );
+        cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(1), scheduler).await??;
         Ok(())
     }
 

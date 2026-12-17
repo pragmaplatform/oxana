@@ -160,7 +160,7 @@ impl JobEnvelope {
                     state: None,
                     resurrect,
                     error: None,
-                    throttle_cost: None,
+                    throttle_cost: job.throttle_cost(),
                 },
             },
             declared_unique,
@@ -394,7 +394,11 @@ mod tests {
         #[derive(Serialize)]
         struct CronJob {}
 
-        impl Job for CronJob {}
+        impl Job for CronJob {
+            fn throttle_cost(&self) -> Option<u64> {
+                Some(3)
+            }
+        }
 
         let past = Utc::now().timestamp_micros() - 3_600_000_000;
         let envelope = JobEnvelope::new_cron(
@@ -406,6 +410,7 @@ mod tests {
         )
         .unwrap()
         .0;
+        assert_eq!(envelope.meta.throttle_cost, Some(3));
 
         let drift_micros = Utc::now().timestamp_micros() - envelope.meta.scheduled_at;
         assert!(drift_micros >= 0);

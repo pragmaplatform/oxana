@@ -335,13 +335,11 @@ where
         )));
     }
 
-    if set.is_empty() {
-        runtime.cancel_token.cancelled().await;
-    } else {
-        while let Some(result) = set.join_next().await {
-            result??;
-        }
+    while let Some(result) = set.join_next().await {
+        result??;
     }
+    // Finite schedules can run out. Only shutdown should stop other workers.
+    runtime.cancel_token.cancelled().await;
     Ok(())
 }
 
@@ -367,4 +365,36 @@ where
     tracing::trace!("Cron job loop finished for {}", job_name);
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_helper::redis_pool;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn exhausted_cron_does_not_stop_the_runtime() -> testresult::TestResult {
+        let mut config = Config::<()>::new();
+        config.registry.schedules.insert(
+            "expired".into(),
+            CronJob {
+                schedule: "0 0 0 1 1 * 2001".parse()?,
+                queue_key: "expired".into(),
+                resurrect: true,
+            },
+        );
+        let storage = Storage::builder().build_from_pool(redis_pool().await?)?;
+        let runtime = Arc::new(Runtime::new(storage, config, RuntimeSettings::new()));
+        let cron = cron_loop(Arc::clone(&runtime));
+        tokio::pin!(cron);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut cron)
+                .await
+                .is_err()
+        );
+        runtime.cancel_token.cancel();
+        tokio::time::timeout(Duration::from_secs(1), cron).await??;
+        Ok(())
+    }
 }

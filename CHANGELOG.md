@@ -33,6 +33,9 @@ All notable changes to this project will be documented in this file.
 - Check key types and stale selections before dashboard deletes.
 - Stop idle discovery on shutdown and keep simultaneous pause and concurrency changes.
 - Protect claimed jobs from replacement and expiration, and preserve saved state across retries and revival.
+- Reserve throttle capacity atomically across dispatchers, account for cron job cost, and wait only until enough capacity is available. Jobs costing more than the limit use a full empty window.
+- Remember each cron occurrence through an hour after its due time, interrupt long ticks on shutdown, and keep workers running after finite schedules end. Saturate very large default retry delays.
+- Existing Redis keys, throttle entries and job payloads are unchanged. Cron adds expiring occurrence markers. Upgrade all schedulers and dispatchers for consistent duplicate suppression and rate limits.
 
 ## [2.8.0] - 2026-12-13
 

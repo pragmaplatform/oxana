@@ -152,7 +152,7 @@ async fn pop_queue_message_w_throttle(
     let pool = storage.pool();
     let throttler = Throttler::new(pool, queue_key, throttle.limit, throttle.window_ms);
 
-    let state = throttler.state().await.map_err(PopError::BeforeClaim)?;
+    let mut state = throttler.state().await.map_err(PopError::BeforeClaim)?;
 
     if state.is_allowed
         && let Some(job_id) = claim_job(storage, queue_key).await?
@@ -162,13 +162,24 @@ async fn pop_queue_message_w_throttle(
             .await
             .map_err(PopError::Claim)?
             .and_then(|envelope| envelope.meta.throttle_cost);
-        throttler.consume(cost).await.map_err(PopError::Claim)?;
-        return Ok(Some(job_id));
+        // A peer may have reserved capacity since preflight.
+        state = throttler
+            .reserve(cost, Some((storage, queue_key, &job_id)))
+            .await
+            .map_err(PopError::Claim)?;
+        if state.is_allowed {
+            return Ok(Some(job_id));
+        }
+        tracing::trace!(
+            queue_key,
+            requests = state.requests,
+            "Skipped throttled job"
+        );
     }
 
     let wait = state
         .throttled_for
-        .and_then(|millis| u64::try_from(millis).ok())
+        .and_then(|ms| u64::try_from(ms).ok())
         .map_or(fallback_wait, Duration::from_millis);
     sleep(wait).await;
     Ok(None)
@@ -197,6 +208,87 @@ mod tests {
     use crate::test_helper::random_string;
     use crate::worker_event::WorkerJob;
     use crate::{QueueConfig, QueueRuntimeConfig, Storage, StorageBuilderTimeouts};
+
+    #[tokio::test]
+    async fn denied_job_survives_cleanup_when_reclaimed_after_preflight() -> TestResult {
+        use crate::test_helper::{redis_pool, redis_proxy::RedisProxy};
+        #[derive(serde::Serialize)]
+        struct Job;
+        impl crate::Job for Job {}
+
+        let queue = random_string();
+        let storage = super::StorageInternal::new(redis_pool().await?, Some(random_string()));
+        let mut job = crate::JobEnvelope::new(queue.clone(), Job)?;
+        job.meta.created_at = 1;
+        job.meta.scheduled_at = 1;
+        storage.enqueue(job.clone()).await?;
+        let proxy = RedisProxy::pause_once(vec!["LMOVE".into()]).await?;
+        let other =
+            super::StorageInternal::new(proxy.pool.clone(), Some(storage.namespace().into()));
+        let throttle = super::QueueThrottle {
+            limit: 1,
+            window_ms: 60000,
+        };
+        let pop =
+            super::pop_queue_message_w_throttle(&other, &queue, &throttle, Duration::from_secs(1));
+        tokio::pin!(pop);
+        tokio::select! {
+            result = &mut pop => panic!("unexpected early result {result:?}"),
+            result = tokio::time::timeout(Duration::from_secs(5), proxy.wait_until_paused()) => result?,
+        }
+        // Freeze cleanup's view of processing lists before the job changes hands.
+        let scan = RedisProxy::pause_once(vec!["SCAN".into()]).await?;
+        let cleaner =
+            super::StorageInternal::new(scan.pool.clone(), Some(storage.namespace().into()));
+        let cleanup = tokio::spawn(async move { cleaner.cleanup().await });
+        tokio::time::timeout(Duration::from_secs(5), scan.wait_until_paused()).await?;
+
+        let peer = super::Throttler::new(storage.pool(), &queue, 1, 60000);
+        assert!(peer.consume(None).await?.is_allowed);
+        proxy.resume();
+        let returned = async {
+            while storage.enqueued_count(&queue).await.unwrap() == 0 {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            result = &mut pop => panic!("unexpected dispatch {result:?}"),
+            result = tokio::time::timeout(Duration::from_secs(5), returned) => result?,
+        }
+        assert_eq!(storage.dequeue(&queue).await?, Some(job.id.clone()));
+        scan.resume();
+        assert_eq!(cleanup.await??, 0);
+        assert!(storage.get_job(&job.id).await?.is_some());
+        assert_eq!(peer.state().await?.requests, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn missing_payload_releases_claim_without_charging_throttle() -> TestResult {
+        use deadpool_redis::redis::AsyncCommands;
+
+        let queue = random_string();
+        let storage = super::StorageInternal::new(
+            crate::test_helper::redis_pool().await?,
+            Some(random_string()),
+        );
+        let (processing, ready, _, _) = storage.throttle_return_keys(&queue);
+        let mut redis = storage.connection().await?;
+        let _: () = redis.lpush(&ready, "missing").await?;
+        let throttle = super::QueueThrottle {
+            limit: 1,
+            window_ms: 60000,
+        };
+        let job = super::pop_queue_message_w_throttle(&storage, &queue, &throttle, Duration::ZERO)
+            .await
+            .unwrap();
+        assert!(job.is_none());
+        assert_eq!(redis.llen::<_, usize>(processing).await?, 0);
+        assert_eq!(redis.llen::<_, usize>(ready).await?, 0);
+        let peer = super::Throttler::new(storage.pool(), &queue, 1, 60000);
+        assert!(peer.consume(None).await?.is_allowed);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn cancelled_dispatcher_does_not_acquire_available_capacity() {
