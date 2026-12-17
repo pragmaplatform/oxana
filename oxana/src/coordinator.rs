@@ -170,7 +170,7 @@ where
         // must not be treated as a missing payload and delete the job.
         _ = config.cancel_token.cancelled() => return Ok(None),
         result = async {
-            // A producer can replace a unique payload while its ID is buffered.
+            // Older producers can replace a unique payload while its ID is buffered.
             // Keep the original read-at-routing behavior for those jobs.
             match job_event.envelope.filter(|envelope| !envelope.meta.unique) {
                 Some(envelope) => Ok(Some(envelope)),
@@ -854,9 +854,10 @@ mod tests {
             envelope: Some(original),
             permit: control.acquire().await,
         };
+        // Simulate a producer from before claimed replacements were skipped.
         storage
             .internal
-            .enqueue(JobEnvelope::new(queue, ReplaceJob(2))?)
+            .update_job(&JobEnvelope::new(queue, ReplaceJob(2))?)
             .await?;
         let runtime = Arc::new(Runtime::new(
             storage,

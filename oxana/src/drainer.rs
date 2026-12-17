@@ -141,12 +141,15 @@ where
     let should_resume = job.should_resume();
     if !should_resume {
         envelope.meta.state = None;
-        storage.internal.update_job(&envelope).await?;
+        storage
+            .internal
+            .update_jobs(std::slice::from_ref(&envelope))
+            .await?;
     }
 
     let job_ctx = JobContext {
         meta: envelope.meta.clone(),
-        state: JobState::new(storage.clone(), job_id, envelope.meta.state.clone()),
+        state: JobState::new(storage.clone(), &envelope),
     };
 
     let job_result = job.process(vec![job_ctx]).await;
@@ -158,7 +161,7 @@ where
         }
         Err(e) => {
             if let Some(JobControl::Snooze(delay)) = job_control(e.as_ref()) {
-                storage.internal.snooze(&envelope.id, delay).await?;
+                storage.internal.snooze(&envelope, delay).await?;
                 tracing::info!(
                     job_id = envelope.id,
                     delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),

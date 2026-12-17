@@ -1,11 +1,12 @@
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{JobId, OxanaError, Storage};
+use crate::{JobEnvelope, JobId, OxanaError, Storage};
 
 #[derive(Clone)]
 pub struct JobState {
     storage: Storage,
     job_id: JobId,
+    created_at: i64,
     value: Option<serde_json::Value>,
 }
 
@@ -155,11 +156,12 @@ impl<'de> serde::Deserialize<'de> for JobProgress {
 }
 
 impl JobState {
-    pub(crate) fn new(storage: Storage, job_id: JobId, value: Option<serde_json::Value>) -> Self {
+    pub(crate) fn new(storage: Storage, job: &JobEnvelope) -> Self {
         Self {
             storage,
-            job_id,
-            value,
+            job_id: job.id.clone(),
+            created_at: job.meta.created_at,
+            value: job.meta.state.clone(),
         }
     }
 
@@ -168,6 +170,7 @@ impl JobState {
             .internal
             .update_state(
                 &self.job_id,
+                self.created_at,
                 serde_json::to_value(state).map_err(OxanaError::JobStateJsonError)?,
             )
             .await
