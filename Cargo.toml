@@ -7,5 +7,5 @@ default-members = ["oxana"]
 rust-version = "1.89"
 
 [workspace.dependencies]
-oxana = { version = "2.8.0", path = "oxana" }
-oxana-macros = { version = "=2.8.0", path = "oxana-macros" }
+oxana = { version = "2.9.0", path = "oxana" }
+oxana-macros = { version = "=2.9.0", path = "oxana-macros" }

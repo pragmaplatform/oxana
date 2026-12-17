@@ -103,11 +103,11 @@
             </div>
             <div>
                 <h3><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h12M9 12h12M9 18h12M3 6h1m-1 6h1m-1 6h1"/></svg>Job deduplication</h3>
-                <p>Build a unique ID from job fields. If a sync is already queued, skip the duplicate or replace it with the latest payload.</p>
+                <p>Skip or replace a queued duplicate by unique ID. Once a worker claims the job, Oxana skips replacements.</p>
             </div>
             <div>
                 <h3><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3v18h17M9 16v-5m5 5V5m5 11V8"/></svg>Batched Redis writes</h3>
-                <p>With deduplication off, <code>enqueue_list</code> adds 100 jobs to one queue in two Redis commands.</p>
+                <p>Use <code>enqueue_list</code> to write jobs and their queue entries together in atomic groups of up to 100.</p>
             </div>
         </section>
 
@@ -118,7 +118,7 @@
                 <div class="panel">
                     <div class="heading row">Cargo.toml</div>
                     <pre><code class="language-toml"><span class="table">[dependencies]</span>
-<span class="key">oxana</span> = <span class="string">"2.8.0"</span>
+<span class="key">oxana</span> = <span class="string">"2.9.0"</span>
 <span class="key">serde</span> = { <span class="key">version</span> = <span class="string">"1"</span>, <span class="key">features</span> = [<span class="string">"derive"</span>] }
 <span class="key">tokio</span> = { <span class="key">version</span> = <span class="string">"1"</span>, <span class="key">features</span> = [
     <span class="string">"macros"</span>, <span class="string">"rt-multi-thread"</span>
@@ -130,6 +130,7 @@
 <span class="command">cargo</span> run</code></pre>
                 <p>Both calls use <code>sync:42</code>. Oxana skips the second enqueue, so you’ll see <code>Syncing account 42</code> once. Press Ctrl+C for a graceful shutdown.</p>
                 <a href="https://github.com/pragmaplatform/oxana/tree/main/oxana/examples">More examples ↗</a>
+                <p>Upgrading from 2.8? Idle unthrottled queues now poll every second instead of every 10 seconds. Check the <a href="https://github.com/pragmaplatform/oxana/blob/main/CHANGELOG.md#290---2026-12-17">2.9 release notes</a> for Redis traffic and dynamic queue naming changes.</p>
             </div>
             <div class="panel example">
                 <div class="heading row">
@@ -190,8 +191,8 @@
         <section class="split" id="benchmarks">
             <div>
                 <h2>Benchmarks</h2>
-                <p>One Oxana process ran no-op jobs on one queue at concurrency 100. Oxana and Redis 8.10.1 shared an Intel Core i9-13900 with 62.5 GiB RAM. Redis used one logical CPU, loopback networking and no persistence.</p>
-                <p>The <a href="https://github.com/pragmaplatform/oxana/blob/main/oxana/README.md#throughput-and-idle-pickup">high-throughput configuration</a> polls more often and prefetches up to 32 jobs, increasing idle Redis traffic and memory use.</p>
+                <p>These results predate the atomic enqueue change in 2.9.0. One process running <a href="https://github.com/pragmaplatform/oxana/tree/516d507">Oxana at <code>516d507</code></a> processed no-op jobs on one queue at concurrency 100. Redis 8.10.1 ran on one logical CPU of the same Intel Core i9-13900 over loopback with persistence off.</p>
+                <p>On unthrottled queues, the <a href="https://github.com/pragmaplatform/oxana/blob/main/oxana/README.md#throughput-and-idle-pickup">high-throughput preset</a> polls every 100 ms and prefetches up to 32 jobs. This increases idle Redis traffic and memory use.</p>
                 <a href="https://github.com/pragmaplatform/oxana#benchmarks">Redis setup and reproduction steps ↗</a>
                 <pre><code>python3 scripts/queue_bench.py run <span>--high-throughput</span></code></pre>
             </div>
