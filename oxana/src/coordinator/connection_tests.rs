@@ -268,15 +268,7 @@ async fn force_cancel_drops_connection_retry_and_retains_claims() -> TestResult 
 async fn lost_start_reply_is_not_replayed_and_keeps_claims() -> TestResult {
     dotenvy::from_filename(".env.test").ok();
     let namespace = random_string();
-    let script = deadpool_redis::redis::Script::new(include_str!("../start_jobs.lua"));
-    let prefix = vec![
-        "EVALSHA".into(),
-        script.get_hash().into(),
-        "1".into(),
-        format!("{namespace}:jobs"),
-    ];
-    let proxy = RedisProxy::start(prefix, true).await?;
-    script.load_async(&mut *proxy.pool.get().await?).await?;
+    let proxy = RedisProxy::start(vec!["HMSET".into(), format!("{namespace}:jobs")], true).await?;
     let storage = Storage::builder()
         .namespace(namespace)
         .build_from_pool(proxy.pool.clone())?;

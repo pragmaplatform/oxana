@@ -49,7 +49,9 @@ async fn cleanup_preserves_claims_and_legacy_delayed_retries() -> TestResult {
     storage.update_job(&job).await?;
     storage.dequeue(&job.queue).await?;
     assert_eq!(storage.cleanup().await?, 0);
-    storage.retry_in(&job, 86400, "retry".into()).await?;
+    storage
+        .retry_in(job.id.clone(), 86400, "retry".into())
+        .await?;
     let saved = storage.get_job(&job.id).await?.unwrap();
     let due: i64 = storage
         .connection()
@@ -96,7 +98,7 @@ async fn stale_worker_cannot_finish_another_process_claim() -> TestResult {
     let (storage, job) = fixture().await?;
     storage.dequeue(&job.queue).await?;
     let stale = storage.for_new_process();
-    stale.retry_in(&job, 1, "failed".into()).await?;
+    stale.retry_in(job.id.clone(), 1, "failed".into()).await?;
     stale.kill(&job, "failed".into()).await?;
     stale.finish_with_success(&job).await?;
     assert_eq!(storage.retries_count().await?, 0);
@@ -108,7 +110,7 @@ async fn stale_worker_cannot_finish_another_process_claim() -> TestResult {
 
 #[tokio::test]
 async fn failure_rechecks_concurrent_checkpoints_and_deletion() -> TestResult {
-    for (terminal, delete) in [(false, true), (false, false), (true, false)] {
+    for (terminal, delete) in [(false, true), (true, true), (false, false), (true, false)] {
         let (storage, job) = fixture().await?;
         storage.dequeue(&job.queue).await?;
         let proxy = RedisProxy::pause_once(vec!["HGET".into(), storage.keys.jobs.clone()]).await?;
@@ -119,7 +121,7 @@ async fn failure_rechecks_concurrent_checkpoints_and_deletion() -> TestResult {
             if terminal {
                 other.kill(&claimed, "failed".into()).await
             } else {
-                other.retry_in(&claimed, 1, "failed".into()).await
+                other.retry_in(claimed.id, 1, "failed".into()).await
             }
         });
         tokio::time::timeout(Duration::from_secs(5), proxy.wait_until_paused()).await?;
@@ -127,15 +129,14 @@ async fn failure_rechecks_concurrent_checkpoints_and_deletion() -> TestResult {
         if delete {
             storage.for_new_process().delete_job(&job.id).await?;
         } else {
-            storage
-                .update_state(&job.id, job.meta.created_at, state.clone())
-                .await?;
+            storage.update_state(&job.id, state.clone()).await?;
         }
         proxy.resume();
-        failure.await??;
+        tokio::time::timeout(Duration::from_secs(5), failure).await???;
         assert!(storage.currently_processing_job_ids().await?.is_empty());
         if delete {
             assert_eq!(storage.retries_count().await?, 0);
+            assert_eq!(storage.dead_count().await?, 0);
             assert!(storage.get_job(&job.id).await?.is_none());
             continue;
         }
@@ -147,43 +148,6 @@ async fn failure_rechecks_concurrent_checkpoints_and_deletion() -> TestResult {
         assert_eq!(
             storage.get_job(&job.id).await?.unwrap().meta.state,
             Some(state)
-        );
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn stale_worker_cannot_finish_a_reused_id() -> TestResult {
-    for success in [true, false] {
-        let (storage, job) = fixture().await?;
-        storage.dequeue(&job.queue).await?;
-        let admin = storage.for_new_process();
-        assert!(
-            admin
-                .delete_job_if_current(&job.id, &job.queue, None)
-                .await?
-        );
-        let mut replacement = job.clone();
-        replacement.meta.created_at += 1;
-        admin.enqueue(replacement.clone()).await?;
-        storage.update_jobs(std::slice::from_ref(&job)).await?;
-        assert!(
-            storage
-                .update_state(&job.id, job.meta.created_at, serde_json::json!(42))
-                .await
-                .is_err()
-        );
-        if success {
-            storage.finish_with_success(&job).await?;
-        } else {
-            storage.retry_in(&job, 1, "failed".into()).await?;
-        }
-        assert!(storage.currently_processing_job_ids().await?.is_empty());
-        assert_eq!(storage.retries_count().await?, 0);
-        assert_eq!(storage.dequeue(&job.queue).await?, Some(job.id.clone()));
-        assert_eq!(
-            storage.get_job(&job.id).await?.unwrap().meta.created_at,
-            replacement.meta.created_at
         );
     }
     Ok(())
@@ -264,9 +228,7 @@ async fn revival_preserves_latest_state_and_only_counts_moved_jobs() -> TestResu
     storage.update_job(&job).await?;
     storage.dequeue(&job.queue).await?;
     let state = serde_json::json!({"checkpoint": 42});
-    storage
-        .update_state(&job.id, job.meta.created_at, state.clone())
-        .await?;
+    storage.update_state(&job.id, state.clone()).await?;
     storage.kill(&job, "failed".into()).await?;
     let _: () = storage
         .connection()
@@ -320,7 +282,7 @@ async fn regression_retry_missing_payload_releases_only_its_claim() -> TestResul
     let mut redis = storage.connection().await?;
     let _: () = redis.hdel(&storage.keys.jobs, &envelope.id).await?;
 
-    storage.retry_in(&envelope, 0, "failed".into()).await?;
+    storage.retry_in(envelope.id, 0, "failed".into()).await?;
 
     assert_eq!(
         redis
@@ -346,7 +308,7 @@ async fn regression_missing_payload_claim_cleanup_errors_are_propagated() -> Tes
 
     assert!(
         through_proxy
-            .retry_in(&envelope, 0, "failed".into())
+            .retry_in(envelope.id.clone(), 0, "failed".into())
             .await
             .is_err()
     );

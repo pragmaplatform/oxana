@@ -230,7 +230,7 @@ where
                     );
                 }
                 for envelope in envelopes {
-                    if let Err(error) = config.storage.internal.snooze(envelope, delay).await {
+                    if let Err(error) = config.storage.internal.snooze(&envelope.id, delay).await {
                         config.fail(error);
                         break;
                     }
@@ -409,7 +409,11 @@ async fn process(
 fn job_context(storage: &crate::Storage, envelope: &JobEnvelope) -> JobContext {
     JobContext {
         meta: envelope.meta.clone(),
-        state: JobState::new(storage.clone(), envelope),
+        state: JobState::new(
+            storage.clone(),
+            envelope.id.clone(),
+            envelope.meta.state.clone(),
+        ),
     }
 }
 
@@ -433,7 +437,7 @@ where
         config
             .storage
             .internal
-            .retry_in(envelope, retry_delay, err_msg.to_string())
+            .retry_in(envelope.id.clone(), retry_delay, err_msg.to_string())
             .await
     } else {
         tracing::error!(

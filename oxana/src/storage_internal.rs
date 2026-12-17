@@ -822,14 +822,14 @@ impl StorageInternal {
     /// Reschedules a claimed job after `delay` with the same id and retry count.
     pub async fn snooze(
         &self,
-        job: &JobEnvelope,
+        job_id: &JobId,
         delay: std::time::Duration,
     ) -> Result<(), OxanaError> {
         let run_at = chrono::TimeDelta::from_std(delay)
             .ok()
             .and_then(|delay| chrono::Utc::now().checked_add_signed(delay))
             .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC);
-        self.finish_claimed(job, &self.keys.schedule, "snooze", |envelope| {
+        self.finish_claimed(job_id, &self.keys.schedule, "snooze", |envelope| {
             let mut envelope = envelope.with_scheduled_at(run_at);
             envelope.meta.started_at = None;
             envelope
@@ -839,13 +839,13 @@ impl StorageInternal {
 
     pub async fn retry_in(
         &self,
-        job: &JobEnvelope,
+        job_id: JobId,
         delay_s: u64,
         error: String,
     ) -> Result<(), OxanaError> {
         let now = chrono::Utc::now().timestamp_micros();
         let delay_us = i64::try_from(delay_s.saturating_mul(1_000_000)).unwrap_or(i64::MAX);
-        self.finish_claimed(job, &self.keys.retry, "retry", |envelope| {
+        self.finish_claimed(&job_id, &self.keys.retry, "retry", |envelope| {
             let mut envelope = envelope.with_retries_incremented(error.clone());
             envelope.meta.scheduled_at = now.saturating_add(delay_us);
             envelope
@@ -854,7 +854,7 @@ impl StorageInternal {
     }
 
     pub async fn kill(&self, job: &JobEnvelope, error: String) -> Result<(), OxanaError> {
-        self.finish_claimed(job, &self.keys.dead, "dead", |envelope| {
+        self.finish_claimed(&job.id, &self.keys.dead, "dead", |envelope| {
             envelope.with_error(error.clone())
         })
         .await
@@ -862,7 +862,7 @@ impl StorageInternal {
 
     async fn finish_claimed(
         &self,
-        job: &JobEnvelope,
+        job_id: &JobId,
         destination: &str,
         action: &'static str,
         update: impl Fn(JobEnvelope) -> JobEnvelope,
@@ -873,11 +873,11 @@ impl StorageInternal {
             std::sync::LazyLock::new(|| redis::Script::new(include_str!("finish_dead.lua")));
         let mut redis = self.claimed_connection(action).await?;
         loop {
-            let (raw, current) = self.transition_snapshot(&mut redis, &job.id).await?;
-            let Some(current) = current.filter(|j| j.meta.created_at == job.meta.created_at) else {
-                // Deleted or reused ID. Only release the old worker's claim.
+            let (Some(raw), Some(current)) = self.transition_snapshot(&mut redis, job_id).await?
+            else {
+                // Deletion can win on the initial read or after a checkpoint conflict.
                 let _: usize = redis
-                    .lrem(self.current_processing_queue(), 1, &job.id)
+                    .lrem(self.current_processing_queue(), 1, job_id)
                     .await?;
                 return Ok(());
             };
@@ -891,10 +891,10 @@ impl StorageInternal {
                 .key(&self.keys.jobs)
                 .key(destination)
                 .key(self.current_processing_queue())
-                .arg(&job.id)
+                .arg(job_id)
                 .arg(serde_json::to_string(&updated)?)
                 .arg(arg)
-                .arg(raw.unwrap_or_default())
+                .arg(raw)
                 .invoke_async(&mut *redis)
                 .await?;
             if !changed {
@@ -1028,7 +1028,6 @@ impl StorageInternal {
             .collect()
     }
 
-    #[cfg(test)]
     pub async fn update_job(&self, envelope: &JobEnvelope) -> Result<(), OxanaError> {
         let mut redis = self.connection().await?;
         let _: () = redis
@@ -1046,25 +1045,19 @@ impl StorageInternal {
             return Ok(());
         }
 
-        static START: std::sync::LazyLock<redis::Script> =
-            std::sync::LazyLock::new(|| redis::Script::new(include_str!("start_jobs.lua")));
-        let mut start = START.prepare_invoke();
-        start.key(&self.keys.jobs);
-        for job in envelopes {
-            start
-                .arg(&job.id)
-                .arg(job.meta.created_at)
-                .arg(serde_json::to_string(job)?);
-        }
+        let items = envelopes
+            .iter()
+            .map(|envelope| Ok((envelope.id.as_str(), serde_json::to_string(envelope)?)))
+            .collect::<Result<Vec<_>, OxanaError>>()?;
+
         let mut redis = self.claimed_connection("start").await?;
-        let _: () = start.invoke_async(&mut *redis).await?;
+        let _: () = redis.hset_multiple(&self.keys.jobs, &items).await?;
         Ok(())
     }
 
     pub async fn update_state(
         &self,
         id: &JobId,
-        created_at: i64,
         state: serde_json::Value,
     ) -> Result<(), OxanaError> {
         static SAVE: std::sync::LazyLock<redis::Script> = std::sync::LazyLock::new(|| {
@@ -1077,15 +1070,14 @@ impl StorageInternal {
             )
         });
         let mut redis = self.connection().await?;
-        let (raw, job) = self.transition_snapshot(&mut redis, id).await?;
-        let mut job = job
-            .filter(|j| j.meta.created_at == created_at)
-            .ok_or(OxanaError::JobNotFound)?;
+        let (Some(raw), Some(mut job)) = self.transition_snapshot(&mut redis, id).await? else {
+            return Err(OxanaError::JobNotFound);
+        };
         job.meta.state = Some(state);
         let saved: bool = SAVE
             .key(&self.keys.jobs)
             .arg(id)
-            .arg(raw.unwrap_or_default())
+            .arg(raw)
             .arg(serde_json::to_string(&job)?)
             .invoke_async(&mut *redis)
             .await?;
@@ -1206,7 +1198,7 @@ impl StorageInternal {
             .key(&self.keys.jobs)
             .key(self.current_processing_queue());
         for envelope in envelopes {
-            invocation.arg(&envelope.id).arg(envelope.meta.created_at);
+            invocation.arg(&envelope.id);
         }
         let mut redis = self.claimed_connection("acknowledge").await?;
         let _: () = invocation.invoke_async(&mut *redis).await?;
@@ -2112,9 +2104,8 @@ impl StorageInternal {
             let lists = self.scan_keys_w_conn(&mut redis, &pattern).await?;
             for mut expire in unqueued {
                 let removed: usize = expire
-                    .key(&self.keys.processes)
                     .key(&lists)
-                    .arg(&self.keys.processing_queue_prefix)
+                    .arg("orphan")
                     .invoke_async(&mut *redis)
                     .await?;
                 count += removed;
@@ -2622,7 +2613,7 @@ mod tests {
             let result = if terminal {
                 storage.kill(&job, "failed".into()).await
             } else {
-                storage.retry_in(&job, 0, "failed".into()).await
+                storage.retry_in(job.id.clone(), 0, "failed".into()).await
             };
             assert!(result.is_err());
             assert_eq!(storage.get_job(&job.id).await?.unwrap().meta.retries, 0);
@@ -4299,10 +4290,10 @@ mod tests {
         assert_eq!(storage.dequeue(&queue).await?, Some(envelope1.id.clone()));
         assert_eq!(storage.dequeue(&queue).await?, Some(envelope2.id.clone()));
         storage
-            .retry_in(&envelope1, 3_600, "first failed".to_string())
+            .retry_in(envelope1.id.clone(), 3_600, "first failed".to_string())
             .await?;
         storage
-            .retry_in(&envelope2, 3_600, "second failed".to_string())
+            .retry_in(envelope2.id.clone(), 3_600, "second failed".to_string())
             .await?;
 
         assert_eq!(storage.retries_count().await?, 2);

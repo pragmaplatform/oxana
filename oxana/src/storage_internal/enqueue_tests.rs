@@ -239,7 +239,6 @@ async fn replacement_does_not_retry_for_saved_state_changes_with_the_same_queue(
     storage
         .update_state(
             &original.id,
-            original.meta.created_at,
             serde_json::json!({"blob": "y".repeat(256 * 1024)}),
         )
         .await?;
