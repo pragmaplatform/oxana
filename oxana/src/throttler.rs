@@ -1,4 +1,4 @@
-use crate::OxanaError;
+use crate::{OxanaError, storage_internal::StorageInternal};
 use deadpool_redis::redis;
 use uuid::Uuid;
 
@@ -27,6 +27,14 @@ impl Throttler {
     }
 
     pub async fn consume(&self, cost: Option<u64>) -> Result<ThrottlerState, OxanaError> {
+        self.reserve(cost, None).await
+    }
+
+    pub async fn reserve(
+        &self,
+        cost: Option<u64>,
+        claim: Option<(&StorageInternal, &str, &str)>,
+    ) -> Result<ThrottlerState, OxanaError> {
         static CONSUME: std::sync::LazyLock<redis::Script> =
             std::sync::LazyLock::new(|| redis::Script::new(include_str!("consume_throttle.lua")));
         let mut redis = self.redis_pool.get().await?;
@@ -38,6 +46,11 @@ impl Throttler {
             .arg(self.window_ms)
             .arg(self.limit)
             .arg(cost);
+        if let Some((storage, queue, id)) = claim {
+            request.key(storage.throttle_return_keys(queue)).arg(id);
+        } else {
+            request.arg("");
+        }
         for _ in 0..cost {
             request.arg(Uuid::new_v4().to_string());
         }

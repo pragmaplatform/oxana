@@ -929,34 +929,13 @@ impl StorageInternal {
         Ok(job_id)
     }
 
-    /// Put unadmitted work back at the front before sleeping. Otherwise
-    /// shutdown during a long wait could discard a non-resurrectable job.
-    pub(crate) async fn return_throttled_job(
-        &self,
-        queue: &str,
-        id: &JobId,
-    ) -> Result<(), OxanaError> {
-        static RETURN: std::sync::LazyLock<redis::Script> = std::sync::LazyLock::new(|| {
-            redis::Script::new(
-                r"
-            if redis.call('lpos', KEYS[1], ARGV[1]) then
-                if redis.call('hexists', KEYS[3], ARGV[1]) == 1 then
-                    redis.call('rpush', KEYS[2], ARGV[1])
-                end
-                redis.call('lrem', KEYS[1], 1, ARGV[1])
-            end
-        ",
-            )
-        });
-        let mut redis = self.connection().await?;
-        let _: () = RETURN
-            .key(self.current_processing_queue())
-            .key(self.namespace_queue(queue))
-            .key(&self.keys.jobs)
-            .arg(id)
-            .invoke_async(&mut *redis)
-            .await?;
-        Ok(())
+    pub(crate) fn throttle_return_keys(&self, queue: &str) -> (String, String, &str, &str) {
+        (
+            self.current_processing_queue(),
+            self.namespace_queue(queue),
+            &self.keys.jobs,
+            &self.keys.recovery_epoch,
+        )
     }
 
     /// Pipeline ordinary claims in FIFO order. Each LMOVE still records its own
@@ -2258,7 +2237,8 @@ impl StorageInternal {
         // Use the original occurrence, even when a late factory clamps scheduled_at
         // to now or a unique job uses the same ID for every occurrence.
         let marker = format!("{}:cron:{}:{occurrence}", self.keys.namespace, job.job.name);
-        let ttl_secs = (occurrence - now).max(0) / 1_000_000 + 3600;
+        let until_due = u64::try_from(occurrence - now).unwrap_or_default();
+        let ttl_secs = until_due.div_ceil(1_000_000) + 3600;
         let _: () = ENQUEUE_CRON
             .key(&self.keys.jobs)
             .key(destination)
@@ -2873,6 +2853,25 @@ mod tests {
             .await;
         assert!(result.is_err());
         assert_eq!(calls.get(), 5);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cron_marker_lasts_an_hour_beyond_a_fractional_wait() -> TestResult {
+        let storage = StorageInternal::new(redis_pool().await?, Some(random_string()));
+        let occurrence = chrono::Utc::now().timestamp_micros() + 30_500_000;
+        let (job, _) = JobEnvelope::new_cron(
+            random_string(),
+            random_string(),
+            &TestJob {},
+            occurrence,
+            true,
+        )?;
+        storage.enqueue_cron(&job, occurrence).await?;
+        let marker = format!("{}:cron:{}:{occurrence}", storage.namespace(), job.job.name);
+        let ttl_ms: i64 = storage.connection().await?.pttl(marker).await?;
+        let expiry = chrono::Utc::now().timestamp_micros() + ttl_ms * 1000;
+        assert!(expiry >= occurrence + 3_600_000_000);
         Ok(())
     }
 
