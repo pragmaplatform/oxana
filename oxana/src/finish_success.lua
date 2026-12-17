@@ -8,7 +8,8 @@ for i, expected in ipairs(types) do
     end
 end
 for _, id in ipairs(ARGV) do
-    redis.call('hdel', KEYS[1], id)
-    redis.call('lrem', KEYS[2], 1, id)
+    if redis.call('lrem', KEYS[2], 1, id) == 1 then
+        redis.call('hdel', KEYS[1], id)
+    end
 end
 return nil

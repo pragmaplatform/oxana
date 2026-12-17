@@ -16,6 +16,8 @@ local expected = ARGV[2] ~= '' and ARGV[2] or false
 if payload ~= expected then return 0 end
 if payload then
     if ARGV[3] == '1' then
+        -- Invalidate orphan scans before another worker can claim this ID.
+        redis.call('incr', KEYS[5])
         redis.call('lpush', KEYS[3], ARGV[1])
     else
         redis.call('hdel', KEYS[1], ARGV[1])

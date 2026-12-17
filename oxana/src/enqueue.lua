@@ -44,7 +44,7 @@ if #changed > 0 then return {changed, {}} end
 
 -- Plan in input order. Skip reads only existence, and preceding writes supply
 -- the old queue for subsequent replacements of the same ID in this chunk.
-local writes, outcomes = {}, {}
+local writes, outcomes, planned = {}, {}, {}
 for i = 3 + snapshot_count * 4, #ARGV, 5 do
     local id, queue, conflict = ARGV[i], KEYS[tonumber(ARGV[i + 2])], ARGV[i + 3]
     local exists = present[id]
@@ -52,7 +52,13 @@ for i = 3 + snapshot_count * 4, #ARGV, 5 do
         exists = redis.call('hexists', KEYS[1], id) == 1
         present[id] = exists
     end
-    if conflict == 'skip' and exists then
+    -- An existing ID outside the pending queues can belong to a worker,
+    -- even before started_at is set. Its eventual acknowledgment owns the ID.
+    local claimed = conflict == 'replace' and exists and not planned[id]
+        and not redis.call('zscore', KEYS[2], id)
+        and not redis.call('zscore', KEYS[3], id)
+        and not redis.call('lpos', queue_keys[id], id)
+    if claimed or (conflict == 'skip' and exists) then
         table.insert(outcomes, 0)
     else
         local old_queue = false
@@ -62,7 +68,7 @@ for i = 3 + snapshot_count * 4, #ARGV, 5 do
         end
         table.insert(writes, {arg = i, old_queue = old_queue, new_queue = queue, replacing = replacing})
         table.insert(outcomes, replacing and 2 or 1)
-        present[id], queue_keys[id] = true, queue
+        present[id], queue_keys[id], planned[id] = true, queue, true
     end
 end
 

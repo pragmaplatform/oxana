@@ -74,6 +74,7 @@ pub struct JobMeta {
 pub enum JobConflictStrategy {
     #[default]
     Skip,
+    /// Replace a pending job. Already claimed jobs are skipped.
     Replace,
 }
 

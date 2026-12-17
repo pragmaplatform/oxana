@@ -20,6 +20,8 @@ pub(crate) struct StorageKeys {
     /// Prefix for Redis list keys tracking jobs currently processed by a worker
     /// process (keys look like `{processing_queue_prefix}:<process_id>`).
     pub(crate) processing_queue_prefix: String,
+    /// Incremented when recovery returns a claim to a ready queue.
+    pub(crate) recovery_epoch: String,
     /// Redis sorted set (ZSET) of active process IDs scored by their last heartbeat.
     pub(crate) processes: String,
     /// Redis hash that stores serialized `Process` metadata keyed by process ID.
@@ -52,6 +54,7 @@ impl StorageKeys {
             retry: format!("{namespace}:retry"),
             queue_prefix: format!("{namespace}:queue"),
             processing_queue_prefix: format!("{namespace}:processing"),
+            recovery_epoch: format!("{namespace}:recovery_epoch"),
             processes: format!("{namespace}:processes"),
             processes_data: format!("{namespace}:processes_data"),
             stats: format!("{namespace}:stats"),

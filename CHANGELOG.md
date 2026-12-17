@@ -32,6 +32,7 @@ All notable changes to this project will be documented in this file.
 - Discover `prefix#instance` and legacy `prefix-instance` queues, respecting static keys and exclusions. Register queues with other separators as static before upgrading from 2.8.
 - Check key types and stale selections before dashboard deletes.
 - Stop idle discovery on shutdown and keep simultaneous pause and concurrency changes.
+- Protect claimed jobs from replacement and expiration, and preserve saved state across retries and revival.
 
 ## [2.8.0] - 2026-12-13
 

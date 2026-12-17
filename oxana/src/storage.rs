@@ -151,7 +151,8 @@ impl Storage {
     /// - `Ok(Some(job_id))` when the job was inserted or replaced an existing job
     ///   using [`JobConflictStrategy::Replace`](crate::JobConflictStrategy::Replace).
     /// - `Ok(None)` when an existing unique job caused the attempt to be skipped
-    ///   using [`JobConflictStrategy::Skip`](crate::JobConflictStrategy::Skip).
+    ///   using [`JobConflictStrategy::Skip`](crate::JobConflictStrategy::Skip),
+    ///   or when the job is already claimed and cannot safely be replaced.
     /// - `Err(error)` when serialization or a storage operation fails.
     ///
     /// The result describes this enqueue attempt, not whether the job is still
@@ -733,6 +734,21 @@ impl Storage {
     /// An [`OxanaError`] if the operation fails.
     pub async fn wipe_dead(&self) -> Result<(), OxanaError> {
         self.internal.wipe_dead().await
+    }
+
+    /// Revives the selected dead entry once, preserving its job policy and saved state.
+    /// Returns false if the entry disappeared or the ID is already active.
+    pub async fn revive_dead_job(
+        &self,
+        id: &str,
+        created_at: i64,
+        scheduled_at: i64,
+    ) -> Result<bool, OxanaError> {
+        Ok(self
+            .internal
+            .revive_dead(Some((id, created_at, scheduled_at)))
+            .await?
+            > 0)
     }
 
     /// Moves all dead jobs back to their queues for immediate processing.

@@ -399,11 +399,7 @@ async fn try_enqueue_preserves_success_after_the_written_job_finishes() -> TestR
         if strategy == Some(JobConflictStrategy::Replace) {
             storage.enqueue(original.clone()).await?;
         }
-        let prefix = if original.meta.unique {
-            enqueue_script_prefix(&storage).await?
-        } else {
-            vec!["LPUSH".into(), storage.namespace_queue(&original.queue)]
-        };
+        let prefix = enqueue_script_prefix(&storage).await?;
         let proxy = RedisProxy::pause_once(prefix).await?;
         let mut through_proxy = storage.clone();
         through_proxy.pool = proxy.pool.clone();
@@ -818,5 +814,37 @@ async fn unique_skip_preserves_malformed_existing_payloads() -> TestResult {
         );
         assert_eq!(storage.enqueued_count(&envelope.queue).await?, 0);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn replace_skips_claim_even_before_started_at_is_set() -> TestResult {
+    let (storage, original) = fixture(JobConflictStrategy::Replace).await?;
+    storage.enqueue(original.clone()).await?;
+    storage.dequeue(&original.queue).await?;
+    let mut replacement = original.clone();
+    replacement.queue = random_string();
+    assert_eq!(storage.try_enqueue(replacement.clone()).await?, None);
+    assert_eq!(
+        storage.get_job(&original.id).await?.unwrap().queue,
+        original.queue
+    );
+    assert_eq!(storage.enqueued_count(&replacement.queue).await?, 0);
+    storage.finish_with_success(&original).await?;
+    assert_eq!(storage.try_enqueue(replacement).await?, Some(original.id));
+    Ok(())
+}
+
+#[tokio::test]
+async fn ordinary_enqueue_failure_leaves_no_orphan() -> TestResult {
+    let (storage, _) = fixture(JobConflictStrategy::Skip).await?;
+    let job = JobEnvelope::new(random_string(), EnqueueJob)?;
+    let mut redis = storage.connection().await?;
+    let _: () = redis
+        .set(storage.namespace_queue(&job.queue), "wrong type")
+        .await?;
+    assert!(storage.enqueue(job.clone()).await.is_err());
+    assert!(storage.get_job(&job.id).await?.is_none());
+    assert!(storage.enqueue_in(job, u64::MAX).await.is_err());
     Ok(())
 }
