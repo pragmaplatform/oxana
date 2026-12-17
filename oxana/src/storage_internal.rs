@@ -346,6 +346,7 @@ impl StorageInternal {
     ) -> Result<HashSet<String>, OxanaError> {
         let opts = redis::ScanOptions::default()
             .with_pattern(pattern)
+            .with_type("list")
             .with_count(SCAN_BATCH_SIZE);
         let iter = redis.scan_options::<String>(opts).await?;
         let keys: Vec<String> = iter.try_collect().await?;
@@ -471,10 +472,9 @@ impl StorageInternal {
     }
 
     pub(crate) async fn dynamic_queues(&self, prefix: &str) -> Result<Vec<String>, OxanaError> {
-        // Queue derives separate the literal prefix and instance with '#'.
+        let key = self.namespace_queue(prefix);
+        let namespace = self.namespace();
         // Escape SCAN metacharacters, including any in the namespace.
-        let base = format!("{prefix}#");
-        let key = self.namespace_queue(&base);
         let mut pattern = String::new();
         for ch in key.chars() {
             if matches!(ch, '*' | '?' | '[' | '\\') {
@@ -491,8 +491,23 @@ impl StorageInternal {
             .await?
             .into_iter()
             .filter_map(|name| {
-                name.strip_prefix(&key)
-                    .map(|suffix| format!("{base}{suffix}"))
+                let suffix = if key != prefix
+                    && let Some(suffix) = name.strip_prefix(&key)
+                {
+                    suffix
+                } else {
+                    // Raw names can include ':' in the instance. Skip only
+                    // reserved lists, including those in sibling namespaces.
+                    let raw = name.strip_prefix(namespace)?;
+                    if raw.contains(":queue:")
+                        || raw.contains(":processing:")
+                        || raw.ends_with(":dead")
+                    {
+                        return None;
+                    }
+                    name.strip_prefix(prefix)?
+                };
+                crate::queue::is_dynamic_suffix(suffix).then(|| format!("{prefix}{suffix}"))
             })
             .collect())
     }
@@ -1110,6 +1125,14 @@ impl StorageInternal {
             redis::Script::new(
                 r"
             if redis.call('hget', KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
+            -- Script errors do not roll back earlier removals.
+            local types = {'hash', 'list', 'zset', 'zset', 'list'}
+            for i, expected in ipairs(types) do
+                local actual = redis.call('type', KEYS[i]).ok
+                if actual ~= 'none' and actual ~= expected then
+                    return redis.error_reply('WRONGTYPE delete key is not a ' .. expected)
+                end
+            end
             redis.call('lrem', KEYS[2], 0, ARGV[1])
             redis.call('zrem', KEYS[3], ARGV[1])
             redis.call('zrem', KEYS[4], ARGV[1])
@@ -3239,6 +3262,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn raw_queue_discovery_skips_sibling_internal_lists() -> TestResult {
+        let prefix = random_string();
+        let storage = StorageInternal::new(redis_pool().await?, Some(prefix.clone()));
+        let mut redis = storage.connection().await?;
+        for suffix in ["-staging:dead", "-staging:queue:x", "-staging:processing:1"] {
+            let _: () = redis.lpush(format!("{prefix}{suffix}"), "foreign").await?;
+        }
+        let local = format!("{prefix}-west");
+        storage
+            .enqueue(JobEnvelope::new(local.clone(), TestJob {})?)
+            .await?;
+        assert_eq!(storage.dynamic_queues(&prefix).await?, [local]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn guarded_delete_preflights_all_keys_before_removing_memberships() -> TestResult {
+        let storage = StorageInternal::new(redis_pool().await?, Some(random_string()));
+        let job = JobEnvelope::new(random_string(), TestJob {})?;
+        storage.enqueue(job.clone()).await?;
+        let mut redis = storage.connection().await?;
+        for key in [
+            &storage.keys.schedule,
+            &storage.keys.retry,
+            &storage.current_processing_queue(),
+        ] {
+            let _: () = redis.set(key, "wrong type").await?;
+            assert!(
+                storage
+                    .delete_job_if_current(&job.id, &job.queue, Some(job.meta.created_at))
+                    .await
+                    .is_err()
+            );
+            assert_eq!(storage.enqueued_count(&job.queue).await?, 1);
+            assert!(storage.get_job(&job.id).await?.is_some());
+            let _: () = redis.del(key).await?;
+        }
+        assert!(
+            storage
+                .delete_job_if_current(&job.id, &job.queue, None)
+                .await?
+        );
+        assert_eq!(storage.enqueued_count(&job.queue).await?, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn dynamic_discovery_matches_only_literal_children_with_legacy_keys() -> TestResult {
         let storage = StorageInternal::new(redis_pool().await?, Some(random_string()));
         for prefix in [
@@ -3247,10 +3317,16 @@ mod tests {
             format!("{}team", storage.namespace()),
         ] {
             let child = format!("{prefix}#a");
+            let _: () = storage
+                .connection()
+                .await?
+                .set(storage.namespace_queue(&format!("{prefix}-counter")), "1")
+                .await?;
             for name in [
                 child.clone(),
                 format!("{prefix}_other"),
                 format!("{prefix}2#b"),
+                format!("{prefix}-west#b"),
             ] {
                 storage.enqueue(JobEnvelope::new(name, TestJob {})?).await?;
             }

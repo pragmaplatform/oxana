@@ -29,7 +29,9 @@ All notable changes to this project will be documented in this file.
 
 - Reap completed worker tasks before accepting more jobs to limit memory growth under a continuous backlog.
 - Give each runtime its own processing list. Recheck heartbeats before recovering claims or removing process records, so a resumed worker keeps its jobs. Report background task panics and shutdown signal errors to the caller. Compatible with 2.8 workers and existing Redis keys and payloads during rolling upgrades.
-- Restrict dynamic discovery to literal `prefix#` children, interrupt idle discovery on shutdown, preserve simultaneous pause and concurrency changes, and guard dashboard deletes against stale selections. Existing Redis names (including unprefixed legacy lists), configuration JSON and older dashboard forms remain supported during rolling upgrades.
+- Discover `prefix#instance` and legacy `prefix-instance` queues, respecting static keys and exclusions. Register queues with other separators as static before upgrading from 2.8.
+- Check key types and stale selections before dashboard deletes.
+- Stop idle discovery on shutdown and keep simultaneous pause and concurrency changes.
 
 ## [2.8.0] - 2026-12-13
 
