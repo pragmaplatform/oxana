@@ -16,10 +16,9 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - Give each runtime its own processing list. Recheck heartbeats before recovering claims or removing process records, so a resumed worker keeps its jobs. Report background task panics and shutdown signal errors to the caller. Compatible with 2.8 workers and existing Redis keys and payloads during rolling upgrades.
-- Discover only `prefix#instance` and legacy `prefix-instance` queues (without a `#` in the legacy suffix). Respect registered static keys and exclusions. Before upgrading from 2.8, drain custom queues using other separators or register their full names as static queues.
-- Check local ownership when claiming or expiring jobs on shared raw lists, preserve claim order during concurrent removals, and validate Redis key types before dashboard deletion. Redis key and payload formats are unchanged. Older dashboard forms still work. Upgrade all consumers and dashboards for these protections.
-- For queue names beginning with the Redis namespace, avoid internal list names containing `:queue:` or `:processing:` or ending in `:dead`. Discovery skips these reserved names. Shared lists store bare IDs, so consumers leave IDs with no local payload untouched, including stale entries from older versions.
-- Interrupt idle discovery on shutdown, preserve simultaneous pause and concurrency changes, and guard dashboard deletes against stale selections.
+- Discover `prefix#instance` and legacy `prefix-instance` queues, respecting static keys and exclusions. Register queues with other separators as static before upgrading from 2.8.
+- Check key types and stale selections before dashboard deletes.
+- Stop idle discovery on shutdown and keep simultaneous pause and concurrency changes.
 
 ## [2.8.0] - 2026-12-13
 

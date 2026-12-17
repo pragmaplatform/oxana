@@ -66,11 +66,6 @@ impl RedisProxy {
         self.fault.paused.notified().await;
     }
 
-    pub fn resume_and_pause_next(&self) {
-        self.fault.injected.store(false, Ordering::SeqCst);
-        self.resume();
-    }
-
     pub fn resume(&self) {
         self.fault.resume.notify_one();
     }
