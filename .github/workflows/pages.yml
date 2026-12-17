@@ -1,0 +1,45 @@
+name: GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - 'oxana-web/assets/logo-dark.svg'
+      - 'oxana-web/assets/*.woff2'
+      - 'oxana-web/assets/OFL.txt'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/configure-pages@v6
+      - name: Get the dark dashboard screenshot from PR 198
+        uses: actions/checkout@v6
+        with:
+          ref: cd029784a36629fed6f429fe961a5a67847ae5c8
+          path: screenshots
+      - name: Assemble static site
+        run: |
+          cp oxana-web/assets/{logo-dark.svg,inter.woff2,jetbrains-mono.woff2,OFL.txt} site/assets/
+          cp screenshots/overview-dark.png site/assets/
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - uses: actions/deploy-pages@v5
+        id: deployment

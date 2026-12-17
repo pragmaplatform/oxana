@@ -3,57 +3,19 @@
 {% let base_path = self.base_path.trim_end_matches('/') %}
 <head>
     <meta charset="utf-8">
-    <meta name="color-scheme" content="light dark">
+    <meta name="color-scheme" content="dark">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{% block title %}{% endblock %} · Oxana</title>
-    <script>
-        try {
-            const theme = localStorage.getItem('oxana.theme');
-            if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
-        } catch { /* Storage may be disabled. */ }
-    </script>
-    <link rel="icon" type="image/svg+xml" href="{{ base_path }}/assets/logo-light.svg">
-    <link rel="icon" type="image/svg+xml" href="{{ base_path }}/assets/logo-dark.svg" media="(prefers-color-scheme: dark)">
+    <link rel="icon" type="image/svg+xml" href="{{ base_path }}/assets/logo-dark.svg">
     <link rel="stylesheet" href="{{ base_path }}/assets/dashboard.css">
 </head>
 <body>
     <header>
         <div class="wrap bar row">
             <a class="brand" href="{{ self.base_path|assigned_or("/") }}">
-                <picture>
-                    <source media="(prefers-color-scheme: dark)" srcset="{{ base_path }}/assets/logo-dark.svg">
-                    <img src="{{ base_path }}/assets/logo-light.svg" width="32" height="32" alt="">
-                </picture>
+                <img src="{{ base_path }}/assets/logo-dark.svg" width="32" height="32" alt="">
                 Oxana <span>Dashboard</span>
             </a>
-            <select id="theme" aria-label="Dashboard theme" title="Dashboard theme (System follows your device)">
-                <option value="system">System</option>
-                <option value="light">Light</option>
-                <option value="dark">Dark</option>
-            </select>
-            <script>
-                (() => {
-                    const root = document.documentElement;
-                    const select = document.getElementById('theme');
-                    const logo = document.querySelector('.brand source');
-                    const icon = document.querySelector('link[rel="icon"][media]');
-                    const media = { system: logo.media, light: 'not all', dark: 'all' };
-                    function updateLogos() {
-                        logo.media = icon.media = media[select.value];
-                    }
-                    select.value = root.dataset.theme || 'system';
-                    updateLogos();
-                    select.addEventListener('change', () => {
-                        if (select.value === 'system') delete root.dataset.theme;
-                        else root.dataset.theme = select.value;
-                        updateLogos();
-                        try {
-                            if (select.value === 'system') localStorage.removeItem('oxana.theme');
-                            else localStorage.setItem('oxana.theme', select.value);
-                        } catch { /* The choice still applies on this page. */ }
-                    });
-                })();
-            </script>
         </div>
         {% include "_tabs.html" %}
     </header>

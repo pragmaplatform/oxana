@@ -71,17 +71,22 @@ impl QueueControl {
     pub async fn acquire(self: &Arc<Self>) -> QueuePermit {
         loop {
             let notified = self.notify.notified();
-            {
-                let mut state = self.lock_state();
-                if state.queue_state.is_active() && state.active < state.concurrency {
-                    state.active += 1;
-                    return QueuePermit {
-                        control: Arc::clone(self),
-                    };
-                }
+            if let Some(permit) = self.try_acquire() {
+                return permit;
             }
             notified.await;
         }
+    }
+
+    pub fn try_acquire(self: &Arc<Self>) -> Option<QueuePermit> {
+        let mut state = self.lock_state();
+        if !state.queue_state.is_active() || state.active >= state.concurrency {
+            return None;
+        }
+        state.active += 1;
+        Some(QueuePermit {
+            control: Arc::clone(self),
+        })
     }
 
     pub fn apply_config(&self, config: QueueRuntimeConfig) {

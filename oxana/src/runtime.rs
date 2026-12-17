@@ -19,6 +19,8 @@ use crate::worker::{FromContext, Job, Worker};
 #[cfg(feature = "registry")]
 use crate::registry::RegisterComponents;
 
+const MAX_PREFETCH: usize = 32;
+
 pub struct RuntimeBuilder<DT>
 where
     DT: Clone + Send + Sync + 'static,
@@ -393,9 +395,45 @@ where
         self
     }
 
-    /// Sets how long a dispatcher sleeps after polling an empty queue, which
-    /// bounds the pickup latency of jobs enqueued while a queue is idle.
-    /// Defaults to 10s.
+    /// Tunes busy, unthrottled queues for short jobs. Sets the empty poll delay
+    /// to 100 ms and the prefetch limit to 32. Override either afterwards with
+    /// [`Self::dequeue_timeout`] or [`Self::prefetch_limit`].
+    ///
+    /// - Each idle unthrottled queue (including each dynamic child) polls about
+    ///   10 times/s per process, up from 1. With the default pool's UNWATCH
+    ///   and PING plus LMOVE, that is about 30 Redis commands/s, up from 3.
+    /// - One process can claim more of a burst. Buffered payloads use memory
+    ///   up to the queue's concurrency, across potentially several fetches.
+    /// - Shutdown drains running handlers, but unstarted claims can wait for
+    ///   recovery. A crash also requires heartbeat expiry. Recovered jobs can
+    ///   repeat side effects if the process died before acknowledgment.
+    /// - With `resurrect = false`, even unstarted claims can be discarded after
+    ///   a crash or graceful shutdown. Prefer single claims for these jobs.
+    pub fn high_throughput(self) -> Self {
+        self.dequeue_timeout(Duration::from_millis(100))
+            .prefetch_limit(MAX_PREFETCH)
+    }
+
+    /// Sets the maximum number of claims per unthrottled fetch (default 1).
+    /// Fetches grow gradually with demand, never wait to fill a batch and
+    /// use only available concurrency. Throttled queues always claim singly.
+    /// See [`Self::high_throughput`] for the risks of buffering claims.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the limit is outside `1..=32`.
+    pub fn prefetch_limit(mut self, limit: usize) -> Self {
+        assert!(
+            (1..=MAX_PREFETCH).contains(&limit),
+            "prefetch_limit must be in 1..={MAX_PREFETCH}"
+        );
+        self.settings.prefetch_limit = limit;
+        self
+    }
+
+    /// Sets how long a dispatcher sleeps after polling an empty unthrottled
+    /// queue. Defaults to 1 second. Shorter delays reduce idle pickup
+    /// latency at the cost of more Redis traffic.
     ///
     /// # Panics
     ///
@@ -541,12 +579,25 @@ impl<DT> Runtime<DT> {
             .take()
     }
 
-    pub(crate) fn spawn(&self, future: impl Future<Output = ()> + Send + 'static) {
-        self.tasks.spawn(
-            self.force_cancel_token
-                .clone()
-                .run_until_cancelled_owned(future),
-        );
+    pub(crate) fn spawn(self: &Arc<Self>, future: impl Future<Output = ()> + Send + 'static)
+    where
+        DT: Send + Sync + 'static,
+    {
+        use futures::FutureExt;
+        // TaskTracker waits for completion but does not propagate panics.
+        let runtime = Arc::clone(self);
+        self.tasks.spawn(async move {
+            let task = runtime.force_cancel_token.run_until_cancelled(future);
+            if std::panic::AssertUnwindSafe(task)
+                .catch_unwind()
+                .await
+                .is_err()
+            {
+                runtime.fail(OxanaError::GenericError(
+                    "Background worker task panicked".into(),
+                ));
+            }
+        });
     }
 }
 
@@ -725,5 +776,33 @@ mod tests {
 
         assert!(matches!(excluded.kind, QueueKind::Dynamic { .. }));
         assert!(!runtime.settings.runs_queue(&DynamicQueue::to_config()));
+    }
+
+    #[tokio::test]
+    async fn detached_panic_cancels_runtime() {
+        let runtime = Arc::new(Runtime::new(
+            test_storage(),
+            Config::<()>::new(),
+            RuntimeSettings::new(),
+        ));
+        runtime.spawn(async { panic!("policy panic") });
+        runtime.tasks.close();
+        runtime.tasks.wait().await;
+        assert!(runtime.cancel_token.is_cancelled());
+        assert!(runtime.take_shutdown_error().is_some());
+    }
+
+    #[tokio::test]
+    async fn shutdown_listener_failure_is_returned() -> testresult::TestResult {
+        let storage = Storage::builder()
+            .namespace(crate::test_helper::random_string())
+            .build_from_pool(crate::test_helper::redis_pool().await?)?;
+        let result = storage
+            .runtime(())
+            .shutdown_on(async { Err(std::io::Error::other("listener failed")) })
+            .run()
+            .await;
+        assert!(matches!(result, Err(OxanaError::StdIoError(_))));
+        Ok(())
     }
 }

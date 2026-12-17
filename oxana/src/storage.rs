@@ -105,7 +105,9 @@ impl Storage {
     where
         DT: Clone + Send + Sync + 'static,
     {
-        RuntimeBuilder::new(self.clone(), ctx)
+        let mut storage = self.clone();
+        storage.internal = self.internal.for_new_process();
+        RuntimeBuilder::new(storage, ctx)
     }
 
     /// Enqueues a job to be processed immediately.
@@ -378,6 +380,19 @@ impl Storage {
         self.internal.delete_job(id).await
     }
 
+    /// Delete only if the job is still in the expected queue and, when supplied,
+    /// has the same creation timestamp. Returns false for a stale selection.
+    pub async fn delete_job_if_current(
+        &self,
+        id: &JobId,
+        queue: &str,
+        created_at: Option<i64>,
+    ) -> Result<bool, OxanaError> {
+        self.internal
+            .delete_job_if_current(id, queue, created_at)
+            .await
+    }
+
     /// Deletes a unique job identified by either its [`JobId`] or its [`Job`] value.
     ///
     /// # Errors
@@ -535,16 +550,11 @@ impl Storage {
         let default_concurrency = self
             .runtime_concurrency_reset_default(&queue_key, &queue_config.kind, queue_concurrency)
             .await?;
-        let existing_config = self.internal.queue_config(&queue_key).await?;
-
-        if concurrency == default_concurrency && existing_config.is_none() {
-            return Ok(());
-        }
-
-        let mut config = existing_config.unwrap_or_default();
-        config.concurrency = (concurrency != default_concurrency).then_some(concurrency);
-
-        self.internal.set_queue_config(&queue_key, &config).await
+        self.internal
+            .change_queue_config(&queue_key, concurrency == default_concurrency, |config| {
+                config.concurrency = (concurrency != default_concurrency).then_some(concurrency);
+            })
+            .await
     }
 
     async fn runtime_concurrency_reset_default(
@@ -582,15 +592,12 @@ impl Storage {
             return self.internal.set_queue_state(&queue_key, state).await;
         }
 
-        let mut config = self
-            .internal
-            .queue_config(&queue_key)
-            .await?
-            .unwrap_or_default();
-        config.concurrency = None;
-        config.state = state;
-
-        self.internal.set_queue_config(&queue_key, &config).await
+        self.internal
+            .change_queue_config(&queue_key, false, |config| {
+                config.concurrency = None;
+                config.state = state;
+            })
+            .await
     }
 
     /// Pauses job processing for a queue. Enqueueing is not affected.
@@ -831,7 +838,8 @@ mod tests {
         assert_eq!(settings.cron_initial_offset, Duration::from_secs(3));
         assert_eq!(settings.cron_lookahead, Duration::from_secs(30));
         assert_eq!(settings.cron_tick_interval, Duration::from_secs(1));
-        assert_eq!(settings.dequeue_timeout, Duration::from_secs(10));
+        assert_eq!(settings.dequeue_timeout, Duration::from_secs(1));
+        assert_eq!(settings.prefetch_limit, 1);
         assert_eq!(settings.dispatcher_idle_sleep, Duration::from_secs(1));
         assert_eq!(
             settings.throttled_queue_fallback_wait,
@@ -839,6 +847,40 @@ mod tests {
         );
         assert_eq!(settings.shutdown_timeout, Some(Duration::from_secs(180)));
         assert_eq!(settings.exit_when_processed, None);
+    }
+
+    #[test]
+    fn high_throughput_settings_can_be_overridden_independently() {
+        let storage = test_storage();
+        let preset = storage.runtime(()).high_throughput().settings();
+        assert_eq!(preset.dequeue_timeout, Duration::from_millis(100));
+        assert_eq!(preset.prefetch_limit, 32);
+
+        let single = storage
+            .runtime(())
+            .high_throughput()
+            .prefetch_limit(1)
+            .settings();
+        assert_eq!(single.prefetch_limit, 1);
+        assert_eq!(single.dequeue_timeout, preset.dequeue_timeout);
+
+        let slower = storage
+            .runtime(())
+            .high_throughput()
+            .dequeue_timeout(Duration::from_secs(1))
+            .settings();
+        assert_eq!(slower.prefetch_limit, preset.prefetch_limit);
+        assert_eq!(slower.dequeue_timeout, Duration::from_secs(1));
+    }
+
+    #[test]
+    fn prefetch_limit_rejects_out_of_range_values() {
+        for limit in [0, 33] {
+            assert!(
+                std::panic::catch_unwind(|| test_storage().runtime(()).prefetch_limit(limit))
+                    .is_err()
+            );
+        }
     }
 
     #[test]
