@@ -62,6 +62,19 @@ fn unique_cron_action(
     }
 }
 
+fn scan_prefix(prefix: &str) -> String {
+    // Escape SCAN metacharacters, including any in the namespace.
+    let mut pattern = String::new();
+    for ch in prefix.chars() {
+        if matches!(ch, '*' | '?' | '[' | ']' | '\\') {
+            pattern.push('\\');
+        }
+        pattern.push(ch);
+    }
+    pattern.push('*');
+    pattern
+}
+
 fn unix_timestamp_secs_f64() -> f64 {
     chrono::Utc::now().timestamp_millis() as f64 / 1000.0
 }
@@ -474,15 +487,7 @@ impl StorageInternal {
     pub(crate) async fn dynamic_queues(&self, prefix: &str) -> Result<Vec<String>, OxanaError> {
         let key = self.namespace_queue(prefix);
         let namespace = self.namespace();
-        // Escape SCAN metacharacters, including any in the namespace.
-        let mut pattern = String::new();
-        for ch in key.chars() {
-            if matches!(ch, '*' | '?' | '[' | '\\') {
-                pattern.push('\\');
-            }
-            pattern.push(ch);
-        }
-        pattern.push('*');
+        let pattern = scan_prefix(&key);
         let mut redis = self.connection().await?;
         // Build names from the matched suffix. Older deployments store queues
         // beginning with the namespace verbatim, without a queue prefix.
@@ -1070,21 +1075,24 @@ impl StorageInternal {
             )
         });
         let mut redis = self.connection().await?;
-        let (Some(raw), Some(mut job)) = self.transition_snapshot(&mut redis, id).await? else {
-            return Err(OxanaError::JobNotFound);
-        };
-        job.meta.state = Some(state);
-        let saved: bool = SAVE
-            .key(&self.keys.jobs)
-            .arg(id)
-            .arg(raw)
-            .arg(serde_json::to_string(&job)?)
-            .invoke_async(&mut *redis)
-            .await?;
-        if !saved {
-            return Err(OxanaError::JobNotFound);
+        let mut state = Some(state);
+        loop {
+            let (Some(raw), Some(mut job)) = self.transition_snapshot(&mut redis, id).await? else {
+                return Err(OxanaError::JobNotFound);
+            };
+            job.meta.state = state;
+            let saved: bool = SAVE
+                .key(&self.keys.jobs)
+                .arg(id)
+                .arg(raw)
+                .arg(serde_json::to_string(&job)?)
+                .invoke_async(&mut *redis)
+                .await?;
+            if saved {
+                return Ok(());
+            }
+            state = job.meta.state;
         }
-        Ok(())
     }
 
     pub async fn set_started_at_batch(
@@ -1338,7 +1346,7 @@ impl StorageInternal {
 
     pub(crate) async fn revive_dead(
         &self,
-        selected: Option<(&str, i64)>,
+        selected: Option<(&str, i64, i64)>,
     ) -> Result<usize, OxanaError> {
         static REVIVE: std::sync::LazyLock<redis::Script> =
             std::sync::LazyLock::new(|| redis::Script::new(include_str!("revive_dead.lua")));
@@ -1351,11 +1359,10 @@ impl StorageInternal {
             let Ok(mut job) = serde_json::from_str::<JobEnvelope>(&raw) else {
                 continue;
             };
-            if selected.is_some_and(|(id, created)| job.id != id || job.meta.created_at != created)
-            {
-                continue;
-            }
-            if selected.is_some() {
+            if let Some(selection) = selected {
+                if selection != (job.id.as_str(), job.meta.created_at, job.meta.scheduled_at) {
+                    continue;
+                }
                 job.meta.retries = 0;
             }
             job.meta.started_at = None;
@@ -2059,8 +2066,7 @@ impl StorageInternal {
         static EXPIRE: std::sync::LazyLock<redis::Script> =
             std::sync::LazyLock::new(|| redis::Script::new(include_str!("expire_job.lua")));
         let cutoff = chrono::Utc::now().timestamp() - JOB_EXPIRE_TIME;
-        let mut unqueued = Vec::new();
-        let mut count = 0;
+        let mut expired: HashMap<String, HashMap<JobId, String>> = HashMap::new();
         let mut cursor = 0;
         loop {
             let (next, items): (u64, Vec<(JobId, String)>) = redis::cmd("HSCAN")
@@ -2078,18 +2084,7 @@ impl StorageInternal {
                     }
                     Err(_) => String::new(),
                 };
-                let mut expire = EXPIRE.key(&self.keys.jobs);
-                expire
-                    .key(&self.keys.retry)
-                    .key(&self.keys.schedule)
-                    .key(queue)
-                    .arg(id)
-                    .arg(raw);
-                match expire.invoke_async::<i32>(&mut *redis).await? {
-                    -1 => unqueued.push(expire),
-                    1 => count += 1,
-                    _ => {}
-                }
+                expired.entry(queue).or_default().insert(id, raw);
             }
             cursor = next;
             if cursor == 0 {
@@ -2097,17 +2092,46 @@ impl StorageInternal {
             }
         }
 
+        let mut count = 0;
+        let mut unqueued = Vec::new();
+        for (queue, jobs) in expired {
+            let (removed, missing): (usize, Vec<JobId>) = EXPIRE
+                .key(&self.keys.jobs)
+                .key(&self.keys.retry)
+                .key(&self.keys.schedule)
+                .key(&queue)
+                .arg(&jobs)
+                .invoke_async(&mut *redis)
+                .await?;
+            count += removed;
+            for id in missing {
+                let mut expire = EXPIRE.key(&self.keys.jobs);
+                expire
+                    .key(&self.keys.retry)
+                    .key(&self.keys.schedule)
+                    .key(&queue)
+                    .arg(&id)
+                    .arg(jobs.get(&id).expect("expiry only returns submitted IDs"));
+                unqueued.push(expire);
+            }
+        }
+
         // Scan only after observing absence from ready. A worker can claim
         // and unregister during cleanup, leaving its list for recovery.
         if !unqueued.is_empty() {
-            let pattern = format!("{}:*", self.keys.processing_queue_prefix);
+            let epoch: Option<u64> = redis.get(&self.keys.recovery_epoch).await?;
+            let pattern = scan_prefix(&format!("{}:", self.keys.processing_queue_prefix));
             let lists = self.scan_keys_w_conn(&mut redis, &pattern).await?;
             for mut expire in unqueued {
-                let removed: usize = expire
+                let Some(removed) = expire
+                    .key(&self.keys.recovery_epoch)
                     .key(&lists)
-                    .arg("orphan")
-                    .invoke_async(&mut *redis)
-                    .await?;
+                    .arg(epoch.unwrap_or_default())
+                    .invoke_async::<Option<usize>>(&mut *redis)
+                    .await?
+                else {
+                    break;
+                };
                 count += removed;
             }
         }
@@ -2346,6 +2370,7 @@ impl StorageInternal {
                     .key(&processing_queue)
                     .key(self.namespace_queue(queue))
                     .key(&self.keys.processes)
+                    .key(&self.keys.recovery_epoch)
                     .arg(&id)
                     .arg(payload.unwrap_or_default())
                     .arg(usize::from(should_resurrect))
@@ -2504,7 +2529,10 @@ impl StorageInternal {
         dead_process_threshold: Duration,
     ) -> Result<Vec<String>, OxanaError> {
         let all_processing_queues = self
-            .scan_keys_w_conn(redis, &format!("{}:*", self.keys.processing_queue_prefix))
+            .scan_keys_w_conn(
+                redis,
+                &scan_prefix(&format!("{}:", self.keys.processing_queue_prefix)),
+            )
             .await?;
 
         self.dead_process_ids_in(redis, &all_processing_queues, dead_process_threshold)
@@ -2966,9 +2994,11 @@ mod tests {
 
         let active_envelope = JobEnvelope::new(queue.clone(), TestJob {})?;
 
+        let older_active = JobEnvelope::new(queue.clone(), TestJob {})?;
+        storage.enqueue(older_active.clone()).await?;
         storage.enqueue(expired_envelope1.clone()).await?;
-        storage.enqueue(expired_envelope2.clone()).await?;
         storage.enqueue(active_envelope.clone()).await?;
+        storage.enqueue(expired_envelope2.clone()).await?;
 
         assert!(storage.get_job(&expired_envelope1.id).await?.is_some());
         assert!(storage.get_job(&expired_envelope2.id).await?.is_some());
@@ -2979,6 +3009,9 @@ mod tests {
         assert!(storage.get_job(&expired_envelope1.id).await?.is_none());
         assert!(storage.get_job(&expired_envelope2.id).await?.is_none());
         assert!(storage.get_job(&active_envelope.id).await?.is_some());
+        assert_eq!(storage.dequeue(&queue).await?, Some(older_active.id));
+        assert_eq!(storage.dequeue(&queue).await?, Some(active_envelope.id));
+        assert_eq!(storage.dequeue(&queue).await?, None);
 
         Ok(())
     }

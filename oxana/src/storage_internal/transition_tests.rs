@@ -109,6 +109,25 @@ async fn stale_worker_cannot_finish_another_process_claim() -> TestResult {
 }
 
 #[tokio::test]
+async fn concurrent_checkpoints_retry_the_stale_write() -> TestResult {
+    let (storage, job) = fixture().await?;
+    let proxy = RedisProxy::pause_once(vec!["HGET".into(), storage.keys.jobs.clone()]).await?;
+    let mut other = storage.clone();
+    other.pool = proxy.pool.clone();
+    let id = job.id.clone();
+    let save = tokio::spawn(async move { other.update_state(&id, 2.into()).await });
+    tokio::time::timeout(Duration::from_secs(5), proxy.wait_until_paused()).await?;
+    storage.update_state(&job.id, 1.into()).await?;
+    proxy.resume();
+    save.await??;
+    assert_eq!(
+        storage.get_job(&job.id).await?.unwrap().meta.state,
+        Some(2.into())
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn failure_rechecks_concurrent_checkpoints_and_deletion() -> TestResult {
     for (terminal, delete) in [(false, true), (true, true), (false, false), (true, false)] {
         let (storage, job) = fixture().await?;
@@ -172,13 +191,50 @@ async fn cleanup_removes_orphans_but_keeps_another_workers_claim() -> TestResult
 }
 
 #[tokio::test]
+async fn cleanup_keeps_a_job_recovered_and_reclaimed_during_the_scan() -> TestResult {
+    let (storage, mut job) = fixture().await?;
+    job.meta.created_at = 1;
+    job.meta.scheduled_at = 1;
+    storage.update_job(&job).await?;
+    storage.dequeue(&job.queue).await?;
+    let proxy = RedisProxy::pause_once(vec!["SCAN".into()]).await?;
+    let mut other = storage.for_new_process();
+    other.pool = proxy.pool.clone();
+    let cleanup = tokio::spawn(async move { other.cleanup().await });
+    tokio::time::timeout(Duration::from_secs(5), proxy.wait_until_paused()).await?;
+    let worker = storage.for_new_process();
+    worker.resurrect(Duration::from_secs(5)).await?;
+    assert_eq!(worker.dequeue(&job.queue).await?, Some(job.id.clone()));
+    proxy.resume();
+    assert_eq!(cleanup.await??, 0);
+    assert!(worker.get_job(&job.id).await?.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleanup_treats_namespace_globs_literally() -> TestResult {
+    let namespace = format!(r"{}[1]*?\", random_string());
+    let storage = StorageInternal::new(redis_pool().await?, Some(namespace));
+    let mut job = JobEnvelope::new(random_string(), TransitionJob)?;
+    job.meta.created_at = 1;
+    job.meta.scheduled_at = 1;
+    storage.enqueue(job.clone()).await?;
+    storage.dequeue(&job.queue).await?;
+    assert_eq!(storage.cleanup().await?, 0);
+    assert!(storage.get_job(&job.id).await?.is_some());
+    Ok(())
+}
+
+#[tokio::test]
 async fn cleanup_keeps_a_claim_left_for_recovery_during_the_sweep() -> TestResult {
     let (storage, mut job) = fixture().await?;
     job.meta.created_at = 1;
     job.meta.scheduled_at = 1;
     storage.update_job(&job).await?;
+    let first_queue = job.queue.clone();
     job.id = random_string();
     job.meta.id.clone_from(&job.id);
+    job.queue = random_string();
     storage.enqueue(job.clone()).await?;
     let script = include_str!("../expire_job.lua");
     redis::Script::new(script)
@@ -191,7 +247,11 @@ async fn cleanup_keeps_a_claim_left_for_recovery_during_the_sweep() -> TestResul
     tokio::time::timeout(Duration::from_secs(5), proxy.wait_until_paused()).await?;
     // The first job expired. Claim the remaining one and stop before starting it.
     storage.ping().await?;
-    let claimed = storage.dequeue(&job.queue).await?.unwrap();
+    let claimed = storage
+        .dequeue(&job.queue)
+        .await?
+        .or(storage.dequeue(&first_queue).await?)
+        .unwrap();
     storage.self_cleanup().await?;
     proxy.resume();
     assert_eq!(cleanup.await??, 1);
@@ -239,7 +299,7 @@ async fn revival_preserves_latest_state_and_only_counts_moved_jobs() -> TestResu
     assert_eq!(storage.revive_all_dead().await?, 0);
     assert_eq!(storage.dead_count().await?, 2);
     storage.delete_job(&job.id).await?;
-    let selected = Some((job.id.as_str(), job.meta.created_at));
+    let selected = Some((job.id.as_str(), job.meta.created_at, job.meta.scheduled_at));
     assert_eq!(storage.revive_dead(selected).await?, 1);
     assert_eq!(storage.revive_dead(selected).await?, 0);
     let revived = storage.get_job(&job.id).await?.unwrap();
@@ -247,6 +307,10 @@ async fn revival_preserves_latest_state_and_only_counts_moved_jobs() -> TestResu
     assert_eq!(revived.meta.retries, 0);
     assert_eq!(storage.dead_count().await?, 1);
     assert_eq!(storage.enqueued_count(&job.queue).await?, 1);
+    storage.dequeue(&job.queue).await?;
+    storage.kill(&revived, "failed again".into()).await?;
+    assert_eq!(storage.revive_dead(selected).await?, 0);
+    assert_eq!(storage.dead_count().await?, 2);
     Ok(())
 }
 
@@ -527,7 +591,7 @@ async fn recovery_survives_rejected_commands_and_lost_replies() -> TestResult {
     for committed in [false, true] {
         let (storage, envelope) = fixture().await?;
         storage.dequeue(&envelope.queue).await?;
-        let prefix = script_prefix(include_str!("../resurrect_claim.lua"), &storage, 4);
+        let prefix = script_prefix(include_str!("../resurrect_claim.lua"), &storage, 5);
         let proxy = if committed {
             RedisProxy::start(prefix, true).await?
         } else {
@@ -764,6 +828,7 @@ async fn transfers_ignore_payloads_replaced_after_the_snapshot() -> TestResult {
         if recovery {
             invocation
                 .key(&storage.keys.processes)
+                .key(&storage.keys.recovery_epoch)
                 .arg(storage.current_process().id())
                 .arg(unix_timestamp_secs_f64());
         }

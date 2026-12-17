@@ -496,8 +496,13 @@ pub(crate) async fn enqueue_job(
     Form(form): Form<EnqueueJobForm>,
 ) -> Result<Redirect, OxanaWebError> {
     let redirect = form.redirect.as_deref().unwrap_or("/dead");
-    if let (Some(id), Some(created_at)) = (&form.id, form.created_at) {
-        state.storage.revive_dead_job(id, created_at).await?;
+    if let Some(id) = &form.id {
+        if let (Some(created_at), Some(scheduled_at)) = (form.created_at, form.scheduled_at) {
+            state
+                .storage
+                .revive_dead_job(id, created_at, scheduled_at)
+                .await?;
+        }
         return Ok(child_redirect(&state.base_path, redirect));
     }
     // Forms rendered before the upgrade only carry the original arguments.
@@ -640,6 +645,7 @@ pub(crate) struct MetricDetailParams {
 pub(crate) struct EnqueueJobForm {
     id: Option<String>,
     created_at: Option<i64>,
+    scheduled_at: Option<i64>,
     queue: String,
     name: String,
     args: String,

@@ -738,8 +738,17 @@ impl Storage {
 
     /// Revives the selected dead entry once, preserving its job policy and saved state.
     /// Returns false if the entry disappeared or the ID is already active.
-    pub async fn revive_dead_job(&self, id: &str, created_at: i64) -> Result<bool, OxanaError> {
-        Ok(self.internal.revive_dead(Some((id, created_at))).await? > 0)
+    pub async fn revive_dead_job(
+        &self,
+        id: &str,
+        created_at: i64,
+        scheduled_at: i64,
+    ) -> Result<bool, OxanaError> {
+        Ok(self
+            .internal
+            .revive_dead(Some((id, created_at, scheduled_at)))
+            .await?
+            > 0)
     }
 
     /// Moves all dead jobs back to their queues for immediate processing.
