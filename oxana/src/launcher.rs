@@ -66,8 +66,12 @@ where
             record_task_result(&runtime, task_result);
         }
         _ = runtime.cancel_token.cancelled() => {}
-        _ = shutdown_signal => {
-            tracing::info!("Received shutdown signal");
+        signal = shutdown_signal => {
+            if let Err(error) = signal {
+                runtime.fail(error.into());
+            } else {
+                tracing::info!("Received shutdown signal");
+            }
         }
     }
 

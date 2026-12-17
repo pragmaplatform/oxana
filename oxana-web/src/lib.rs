@@ -88,10 +88,6 @@ fn assets() -> Router {
 
     Router::new()
         .route(
-            "/assets/logo-light.svg",
-            asset("image/svg+xml", include_bytes!("../assets/logo-light.svg")),
-        )
-        .route(
             "/assets/logo-dark.svg",
             asset("image/svg+xml", include_bytes!("../assets/logo-dark.svg")),
         )
@@ -141,7 +137,6 @@ mod tests {
 
     async fn check_assets(app: Router, prefix: &str) {
         for (file, mime) in [
-            ("logo-light.svg", "image/svg+xml"),
             ("logo-dark.svg", "image/svg+xml"),
             ("dashboard.css", "text/css"),
             ("charts.js", "text/javascript"),

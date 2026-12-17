@@ -21,7 +21,7 @@
         </dl>
         {% let processing = true %}
         {% include "_job_payload.html" %}
-        <form class="actions end" method="POST" action="{{ base_path }}/queues/{{ job.queue|urlencode_strict }}/jobs/{{ job.id|urlencode_strict }}/delete?{{ delete_query }}" data-job-id="{{ job.id }}" onsubmit="return confirm('Are you sure you want to delete job ' + this.dataset.jobId + '?')">
+        <form class="actions end" method="POST" action="{{ base_path }}/queues/{{ job.queue|urlencode_strict }}/jobs/{{ job.id|urlencode_strict }}/delete?created_at={{ job.meta.created_at }}&amp;{{ delete_query }}" data-job-id="{{ job.id }}" onsubmit="return confirm('Are you sure you want to delete job ' + this.dataset.jobId + '?')">
             <button type="submit" class="danger">Delete Job</button>
         </form>
     </article>

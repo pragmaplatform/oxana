@@ -470,7 +470,10 @@ pub(crate) async fn delete_job(
     Path((queue_key, job_id)): Path<(String, String)>,
     Query(params): Query<DeleteJobParams>,
 ) -> Result<Redirect, OxanaWebError> {
-    state.storage.delete_job(&job_id).await?;
+    state
+        .storage
+        .delete_job_if_current(&job_id, &queue_key, params.created_at)
+        .await?;
 
     Ok(delete_job_redirect(&state.base_path, &queue_key, &params))
 }
@@ -492,6 +495,17 @@ pub(crate) async fn enqueue_job(
     Extension(state): Extension<OxanaWebState>,
     Form(form): Form<EnqueueJobForm>,
 ) -> Result<Redirect, OxanaWebError> {
+    let redirect = form.redirect.as_deref().unwrap_or("/dead");
+    if let Some(id) = &form.id {
+        if let (Some(created_at), Some(scheduled_at)) = (form.created_at, form.scheduled_at) {
+            state
+                .storage
+                .revive_dead_job(id, created_at, scheduled_at)
+                .await?;
+        }
+        return Ok(child_redirect(&state.base_path, redirect));
+    }
+    // Forms rendered before the upgrade only carry the original arguments.
     let envelope = immediate_envelope(
         form.queue,
         form.name,
@@ -502,7 +516,6 @@ pub(crate) async fn enqueue_job(
 
     state.storage.enqueue_envelope(envelope).await?;
 
-    let redirect = form.redirect.as_deref().unwrap_or("/dead");
     Ok(child_redirect(&state.base_path, redirect))
 }
 
@@ -590,6 +603,7 @@ pub(crate) struct PaginationParams {
 
 #[derive(Deserialize)]
 pub(crate) struct DeleteJobParams {
+    created_at: Option<i64>,
     #[serde(default = "default_page")]
     page: usize,
     #[serde(default)]
@@ -629,6 +643,9 @@ pub(crate) struct MetricDetailParams {
 
 #[derive(Deserialize)]
 pub(crate) struct EnqueueJobForm {
+    id: Option<String>,
+    created_at: Option<i64>,
+    scheduled_at: Option<i64>,
     queue: String,
     name: String,
     args: String,
@@ -1999,6 +2016,48 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn stale_delete_preserves_a_replacement() {
+        let storage = oxana::Storage::builder()
+            .namespace(uuid::Uuid::new_v4().to_string())
+            .build_from_env()
+            .unwrap();
+        let id = storage
+            .enqueue(
+                StaticQueue,
+                OnDemandJob {
+                    id: 1,
+                    payload: "new".into(),
+                },
+            )
+            .await
+            .unwrap();
+        let created_at = storage.get_job(&id).await.unwrap().unwrap().meta.created_at;
+        let state = OxanaWebState::new(storage.clone(), on_demand_catalog(), String::new());
+        for (queue, timestamp, remains) in [
+            ("old", None, true),
+            ("default", Some(created_at - 1), true),
+            ("default", Some(created_at), false),
+        ] {
+            let _ = super::delete_job(
+                Extension(state.clone()),
+                super::Path((queue.into(), id.clone())),
+                super::Query(super::DeleteJobParams {
+                    page: 1,
+                    busy: false,
+                    created_at: timestamp,
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(storage.get_job(&id).await.unwrap().is_some(), remains);
+            assert_eq!(
+                storage.enqueued_count(StaticQueue).await.unwrap(),
+                usize::from(remains)
+            );
+        }
+    }
+
     #[test]
     fn delete_job_returns_to_source_page() {
         for (page, busy, expected) in [
@@ -2009,7 +2068,11 @@ mod tests {
             let response = super::delete_job_redirect(
                 "/admin",
                 "tenant#acme",
-                &super::DeleteJobParams { page, busy },
+                &super::DeleteJobParams {
+                    page,
+                    busy,
+                    created_at: None,
+                },
             )
             .into_response();
             assert_eq!(response.headers()[header::LOCATION], expected);

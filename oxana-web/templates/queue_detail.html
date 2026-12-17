@@ -80,7 +80,7 @@
         </dl>
         {% let processing = false %}
         {% include "_job_payload.html" %}
-        <form method="POST" class="actions end" action="{{ base_path }}/queues/{{ queue_key|urlencode_strict }}/jobs/{{ job.id|urlencode_strict }}/delete?page={{ page.number }}" data-job-id="{{ job.id }}" onsubmit="return confirmDeleteJob(this.dataset.jobId)">
+        <form method="POST" class="actions end" action="{{ base_path }}/queues/{{ queue_key|urlencode_strict }}/jobs/{{ job.id|urlencode_strict }}/delete?created_at={{ job.meta.created_at }}&amp;page={{ page.number }}" data-job-id="{{ job.id }}" onsubmit="return confirmDeleteJob(this.dataset.jobId)">
             <button type="submit" class="danger">Delete Job</button>
         </form>
     </article>

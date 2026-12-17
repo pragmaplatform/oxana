@@ -15,52 +15,49 @@
 :root {
     font: 14px Inter, system-ui, sans-serif;
     font-feature-settings: "cv11", "tnum";
-    color-scheme: light dark;
+    color-scheme: dark;
     color: var(--ink);
     background: var(--canvas);
     --mono: "JetBrains Mono", monospace;
     --pad: 24px;
-    --canvas: light-dark(#f8f9f6, #0c0d0b);
-    --surface: light-dark(#ffffff, #141512);
-    --subtle: light-dark(#fafbf8, #191a17);
-    --muted: light-dark(#f1f3ee, #23241f);
-    --hover: light-dark(#f6f7f4, #282924);
-    --line: light-dark(#e1e4dc, #292b25);
-    --control-line: light-dark(#81877e, #787d71);
-    --ink: light-dark(#20231f, #f4f3ed);
-    --dim: light-dark(#646b63, #bdbdb3);
-    --hot: light-dark(#b9390d, #ff915e);
-    --accent: light-dark(#ef5522, #ff8045);
-    --primary: light-dark(#222620, #f1f0e9);
-    --primary-hover: light-dark(#41463b, #dcdcd3);
-    --on-primary: light-dark(#ffffff, #20201b);
-    --shadow: light-dark(#20231f08, #00000030);
-    --ok: light-dark(#14744e, #85e3b2);
-    --ok-bg: light-dark(#e6f7ef, #1c3c2e);
-    --warning: light-dark(#8f5705, #ffcf80);
-    --warning-bg: light-dark(#fff3d9, #48351c);
-    --scheduled: light-dark(#4958a2, #bbc6ff);
-    --scheduled-bg: light-dark(#edf0fd, #2e3453);
-    --danger: light-dark(#af3029, #ff9d90);
-    --danger-bg: light-dark(#fff0eb, #492724);
-    --success: light-dark(#128458, #4ac98a);
-    --failure: light-dark(#d74237, #ff7569);
-    --panic: light-dark(#686879, #e5dcff);
-    --tooltip: light-dark(#11130f, #10100e);
-    --tooltip-ink: light-dark(#ffffff, #f4f3ed);
-    --chart-orange: light-dark(#e54b15, #ff8751);
-    --chart-blue: light-dark(#277cbe, #6dbbff);
-    --chart-green: light-dark(#168363, #4ed2ac);
-    --chart-purple: light-dark(#9156bf, #cf99ff);
-    --chart-gold: light-dark(#ae7400, #f4c259);
-    --chart-pink: light-dark(#d5437f, #ff8ebc);
-    --chart-teal: light-dark(#31858c, #68cdd8);
-    --chart-slate: light-dark(#626a7b, #b0bfd8);
-    --chart-fill: light-dark(#ff7036, #ff8246);
+    --canvas: #0c0d0b;
+    --surface: #141512;
+    --subtle: #191a17;
+    --muted: #23241f;
+    --hover: #282924;
+    --line: #292b25;
+    --control-line: #787d71;
+    --ink: #f4f3ed;
+    --dim: #bdbdb3;
+    --hot: #ff915e;
+    --accent: #ff8045;
+    --primary: #f1f0e9;
+    --primary-hover: #dcdcd3;
+    --on-primary: #20201b;
+    --shadow: #00000030;
+    --ok: #85e3b2;
+    --ok-bg: #1c3c2e;
+    --warning: #ffcf80;
+    --warning-bg: #48351c;
+    --scheduled: #bbc6ff;
+    --scheduled-bg: #2e3453;
+    --danger: #ff9d90;
+    --danger-bg: #492724;
+    --success: #4ac98a;
+    --failure: #ff7569;
+    --panic: #e5dcff;
+    --tooltip: #10100e;
+    --tooltip-ink: #f4f3ed;
+    --chart-orange: #ff8751;
+    --chart-blue: #6dbbff;
+    --chart-green: #4ed2ac;
+    --chart-purple: #cf99ff;
+    --chart-gold: #f4c259;
+    --chart-pink: #ff8ebc;
+    --chart-teal: #68cdd8;
+    --chart-slate: #b0bfd8;
+    --chart-fill: #ff8246;
 }
-
-:root[data-theme="light"] { color-scheme: light; }
-:root[data-theme="dark"] { color-scheme: dark; }
 
 * { box-sizing: border-box; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

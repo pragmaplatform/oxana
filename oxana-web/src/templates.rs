@@ -417,12 +417,8 @@ mod tests {
             }],
         });
         let html = template.render().unwrap();
-        assert!(html.contains("href=\"/admin/assets/logo-light.svg\""));
-        assert!(html.contains(
-            "href=\"/admin/assets/logo-dark.svg\" media=\"(prefers-color-scheme: dark)\""
-        ));
-        assert!(html.contains("src=\"/admin/assets/logo-light.svg\""));
-        assert!(html.contains("srcset=\"/admin/assets/logo-dark.svg\""));
+        assert!(html.contains(r#"href="/admin/assets/logo-dark.svg""#));
+        assert!(html.contains(r#"src="/admin/assets/logo-dark.svg""#));
         assert!(html.contains("href=\"/admin/assets/dashboard.css\""));
         assert!(html.contains("src=\"/admin/assets/charts.js\""));
         assert!(!html.contains("https://"));
@@ -435,7 +431,7 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_restores_the_theme_before_loading_styles() {
+    fn dashboard_always_uses_the_dark_color_scheme() {
         let html = queues_template(oxana::QueueLengthMetricsSnapshot {
             starts_at: 0,
             ends_at: 0,
@@ -444,13 +440,9 @@ mod tests {
         })
         .render()
         .unwrap();
-        let (head, _) = html.split_once(r#"<link rel="stylesheet""#).unwrap();
-        assert!(head.contains("localStorage.getItem('oxana.theme')"));
-        assert!(head.contains("document.documentElement.dataset.theme = theme"));
-        assert!(html.contains(r#"aria-label="Dashboard theme""#));
-        for theme in ["system", "light", "dark"] {
-            assert!(html.contains(&format!(r#"<option value="{theme}">"#)));
-        }
+        assert!(html.contains(r#"<meta name="color-scheme" content="dark">"#));
+        assert!(!html.contains(r#"id="theme""#));
+        assert!(!html.contains("oxana.theme"));
         assert!(!html.contains("location.reload()"));
     }
 
@@ -512,7 +504,7 @@ mod tests {
             assert!(html.contains(&format!(r#"href="{prefix}/queues?sort=key"#)));
             assert!(html.contains(&format!(r#"href="{prefix}/assets/dashboard.css""#)));
             assert!(html.contains(&format!(r#"src="{prefix}/assets/charts.js""#)));
-            assert!(html.contains(&format!(r#"src="{prefix}/assets/logo-light.svg""#)));
+            assert!(html.contains(&format!(r#"src="{prefix}/assets/logo-dark.svg""#)));
         }
     }
 
@@ -1361,6 +1353,9 @@ mod job_card_tests {
 
         assert!(rendered.contains("action=\"/admin/dead/revive_all\""));
         assert!(rendered.contains(">Revive All</button>"));
+        assert!(rendered.contains(r#"name="id""#));
+        assert!(rendered.contains(r#"name="created_at""#));
+        assert!(rendered.contains(r#"name="scheduled_at""#));
         assert!(rendered.contains("confirmReviveAllDead()"));
     }
 

@@ -6,6 +6,10 @@ for i, expected in ipairs(types) do
         return redis.error_reply('WRONGTYPE dead transition key is not a ' .. expected)
     end
 end
+-- Recovery may have transferred this job to a different process.
+if not redis.call('lpos', KEYS[3], ARGV[1]) then return nil end
+-- A checkpoint raced the snapshot. Keep the claim and retry with fresh state.
+if redis.call('hget', KEYS[1], ARGV[1]) ~= ARGV[4] then return 1 end
 redis.call('lpush', KEYS[2], ARGV[2])
 redis.call('hdel', KEYS[1], ARGV[1])
 redis.call('lrem', KEYS[3], 1, ARGV[1])

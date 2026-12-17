@@ -12,6 +12,9 @@ if not score or tonumber(score) ~= tonumber(ARGV[3]) then return 0 end
 local payload = redis.call('hget', KEYS[1], ARGV[1])
 local expected = ARGV[2] ~= '' and ARGV[2] or false
 if payload ~= expected then return 0 end
-if payload then redis.call('lpush', KEYS[3], ARGV[1]) end
+if payload then
+    if ARGV[4] ~= '' then redis.call('hset', KEYS[1], ARGV[1], ARGV[4]) end
+    redis.call('lpush', KEYS[3], ARGV[1])
+end
 redis.call('zrem', KEYS[2], ARGV[1])
 return payload and 1 or 0

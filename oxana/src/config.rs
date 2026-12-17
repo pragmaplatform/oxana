@@ -45,6 +45,7 @@ pub(crate) struct RuntimeSettings {
     pub(crate) cron_lookahead: Duration,
     pub(crate) cron_tick_interval: Duration,
     pub(crate) dequeue_timeout: Duration,
+    pub(crate) prefetch_limit: usize,
     pub(crate) dispatcher_idle_sleep: Duration,
     pub(crate) throttled_queue_fallback_wait: Duration,
     pub(crate) queue_allowlist: HashSet<QueueConfig>,
@@ -71,7 +72,8 @@ impl RuntimeSettings {
             cron_initial_offset: Duration::from_secs(3),
             cron_lookahead: Duration::from_secs(30),
             cron_tick_interval: Duration::from_secs(1),
-            dequeue_timeout: Duration::from_secs(10),
+            dequeue_timeout: Duration::from_secs(1),
+            prefetch_limit: 1,
             dispatcher_idle_sleep: Duration::from_secs(1),
             throttled_queue_fallback_wait: Duration::from_millis(100),
             queue_allowlist: HashSet::new(),
@@ -309,7 +311,7 @@ async fn default_shutdown_signal() -> Result<(), std::io::Error> {
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
 
     tokio::select! {
-        _ = ctrl_c => Ok(()),
+        result = ctrl_c => result,
         _ = terminate.recv() => Ok(()),
     }
 }

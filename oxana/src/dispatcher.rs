@@ -30,51 +30,69 @@ pub async fn run<DT>(
 where
     DT: Send + Sync + Clone + 'static,
 {
+    let mut limit = 1;
     loop {
         let Some(permit) = acquire_while_running(&config.cancel_token, &queue_control).await else {
             tracing::debug!("Stopping dispatcher for queue {}", queue_key);
             break;
         };
-
-        tokio::select! {
-            result = pop_queue_message(&config.storage.internal, &queue_config, &queue_key, config.settings.dequeue_timeout, config.settings.throttled_queue_fallback_wait) => {
-                let result = match result {
-                    Ok(job_id) => Ok(job_id),
-                    Err(PopError::BeforeClaim(error)) => Err(error),
-                    // Continuing would abandon a claim while this process's
-                    // heartbeat prevents its resurrection. Drain and shut down.
-                    Err(PopError::Claim(error)) => return Err(error),
+        // Probe idle queues with one LMOVE. Never wait to fill a batch or
+        // bypass a paused queue, a reduced concurrency limit or a throttle.
+        let mut permits = vec![permit];
+        if queue_config.throttle.is_none() {
+            while permits.len() < limit {
+                let Some(extra) = queue_control.try_acquire() else {
+                    break;
                 };
-                match config.storage.internal.track_redis_result(result, config.settings.redis_failure_tolerance)? {
-                    Some(Some(job_id)) => {
-                        let job = WorkerJob { job_id, permit };
-                        tokio::select! {
-                            _ = config.cancel_token.cancelled() => break,
-                            result = job_tx.send(job) => {
-                                if result.is_err() {
-                                    if config.cancel_token.is_cancelled() {
-                                        break;
-                                    }
-                                    return Err(crate::OxanaError::GenericError(
-                                        "Job receiver closed unexpectedly".to_string(),
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    Some(None) => {
-                        drop(permit);
-                    }
-                    None => {
-                        drop(permit);
-                        sleep(config.settings.dispatcher_idle_sleep).await;
+                permits.push(extra);
+            }
+        }
+        let result = tokio::select! {
+            _ = config.cancel_token.cancelled() => break,
+            result = pop_queue_messages(
+                &config.storage.internal,
+                &queue_config,
+                &queue_key,
+                config.settings.dequeue_timeout,
+                config.settings.throttled_queue_fallback_wait,
+                permits.len(),
+            ) => result,
+        };
+        let result = match result {
+            Ok(jobs) => Ok(jobs),
+            Err(PopError::BeforeClaim(error)) => Err(error),
+            // Stop heartbeating so all ambiguous claims can be recovered.
+            Err(PopError::Claim(error)) => return Err(error),
+        };
+        let Some(jobs) = config
+            .storage
+            .internal
+            .track_redis_result(result, config.settings.redis_failure_tolerance)?
+        else {
+            drop(permits);
+            sleep(config.settings.dispatcher_idle_sleep).await;
+            continue;
+        };
+        // Grow only on a full fetch. Sparse queues should not issue a large
+        // pipeline of empty LMOVEs after every isolated job.
+        limit = if jobs.len() == permits.len() {
+            (limit * 2).min(config.settings.prefetch_limit)
+        } else {
+            1
+        };
+        for ((job_id, envelope), permit) in jobs.into_iter().zip(permits) {
+            let job = WorkerJob {
+                job_id,
+                envelope,
+                permit,
+            };
+            tokio::select! {
+                _ = config.cancel_token.cancelled() => return Ok(()),
+                result = job_tx.send(job) => {
+                    if result.is_err() && !config.cancel_token.is_cancelled() {
+                        return Err(OxanaError::GenericError("Job receiver closed unexpectedly".to_string()));
                     }
                 }
-            }
-            _ = config.cancel_token.cancelled() => {
-                tracing::debug!("Stopping dispatcher for queue {}", queue_key);
-                drop(permit);
-                break;
             }
         }
     }
@@ -93,37 +111,36 @@ async fn acquire_while_running(
     }
 }
 
-async fn pop_queue_message(
+async fn pop_queue_messages(
     storage: &StorageInternal,
     queue_config: &QueueConfig,
     queue_key: &str,
-    dequeue_timeout: std::time::Duration,
-    throttled_queue_fallback_wait: std::time::Duration,
-) -> Result<Option<JobId>, PopError> {
-    match &queue_config.throttle {
-        Some(throttle) => {
-            pop_queue_message_w_throttle(
-                storage,
-                queue_key,
-                throttle,
-                throttled_queue_fallback_wait,
-            )
-            .await
-        }
-        None => pop_queue_message_wo_throttle(storage, queue_key, dequeue_timeout).await,
-    }
-}
-
-async fn pop_queue_message_wo_throttle(
-    storage: &StorageInternal,
-    queue_key: &str,
     timeout: Duration,
-) -> Result<Option<JobId>, PopError> {
+    throttled_queue_fallback_wait: Duration,
+    limit: usize,
+) -> Result<Vec<(JobId, Option<crate::JobEnvelope>)>, PopError> {
+    if let Some(throttle) = &queue_config.throttle {
+        let id = pop_queue_message_w_throttle(
+            storage,
+            queue_key,
+            throttle,
+            throttled_queue_fallback_wait,
+        )
+        .await?;
+        return Ok(id.into_iter().map(|id| (id, None)).collect());
+    }
+    if limit > 1 {
+        let mut redis = storage.connection().await.map_err(PopError::BeforeClaim)?;
+        return storage
+            .dequeue_many_w_conn(&mut redis, queue_key, limit)
+            .await
+            .map_err(PopError::Claim);
+    }
     let job_id = claim_job(storage, queue_key).await?;
     if job_id.is_none() {
         sleep(timeout).await;
     }
-    Ok(job_id)
+    Ok(job_id.into_iter().map(|id| (id, None)).collect())
 }
 
 async fn pop_queue_message_w_throttle(
@@ -304,6 +321,129 @@ mod tests {
             .await?
             .unwrap()??;
         assert_eq!(controls.busy_count().await, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn busy_dispatcher_respects_capacity_and_preserves_fifo() -> TestResult {
+        use crate::test_helper::{redis_pool, redis_proxy::RedisProxy};
+        #[derive(serde::Serialize)]
+        struct TestJob;
+        impl crate::Job for TestJob {}
+
+        for (limit, read_failure) in [(1, false), (32, false), (32, true)] {
+            dotenvy::from_filename(".env.test").ok();
+            let namespace = random_string();
+            let proxy = if read_failure {
+                Some(
+                    RedisProxy::reject_once(vec!["HMGET".into(), format!("{namespace}:jobs")])
+                        .await?,
+                )
+            } else {
+                None
+            };
+            let pool = match &proxy {
+                Some(proxy) => proxy.pool.clone(),
+                None => redis_pool().await?,
+            };
+            let storage = Storage::builder()
+                .namespace(namespace)
+                .build_from_pool(pool)?;
+            let queue = random_string();
+            let mut ids = Vec::new();
+            for _ in 0..5 {
+                let envelope = crate::JobEnvelope::new(queue.clone(), TestJob)?;
+                ids.push(envelope.id.clone());
+                storage.internal.enqueue(envelope).await?;
+            }
+            let mut settings = RuntimeSettings::new();
+            settings.prefetch_limit = limit;
+            let runtime = Arc::new(Runtime::new(storage.clone(), Config::<()>::new(), settings));
+            let controls = QueueControlsMap::new();
+            let control = controls
+                .get_or_create(queue.clone(), QueueRuntimeConfig::new(4))
+                .await;
+            let (tx, mut rx) = mpsc::channel(8);
+            let task = tokio::spawn(run(
+                Arc::clone(&runtime),
+                QueueConfig::as_static(&queue),
+                queue.clone(),
+                tx,
+                control,
+            ));
+            let mut held = Vec::new();
+            for (i, id) in ids.iter().take(4).enumerate() {
+                let job = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                    .await?
+                    .unwrap();
+                assert_eq!(&job.job_id, id);
+                // With prefetch enabled a full first claim triggers a two-job pipeline.
+                if limit == 1 {
+                    assert!(job.envelope.is_none());
+                } else if (1..=2).contains(&i) {
+                    if let Some(proxy) = &proxy {
+                        assert!(job.envelope.is_none());
+                        assert!(proxy.injected());
+                    } else {
+                        assert_eq!(&job.envelope.as_ref().unwrap().id, id);
+                    }
+                }
+                held.push(job);
+            }
+            assert_eq!(storage.internal.enqueued_count(&queue).await?, 1);
+            assert_eq!(controls.busy_count().await, 4);
+            runtime.cancel_token.cancel();
+            task.await??;
+            drop(held);
+            assert_eq!(controls.busy_count().await, 0);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn lost_pipeline_reply_is_a_claim_error_and_is_not_replayed() -> TestResult {
+        use crate::test_helper::redis_proxy::RedisProxy;
+        #[derive(serde::Serialize)]
+        struct TestJob;
+        impl crate::Job for TestJob {}
+
+        dotenvy::from_filename(".env.test").ok();
+        let proxy = RedisProxy::start(vec!["LMOVE".into()], true).await?;
+        let storage = Storage::builder()
+            .namespace(random_string())
+            .build_from_pool(proxy.pool.clone())?;
+        let queue = random_string();
+        let mut expected = Vec::new();
+        for _ in 0..4 {
+            let envelope = crate::JobEnvelope::new(queue.clone(), TestJob)?;
+            expected.push(envelope.id.clone());
+            storage.internal.enqueue(envelope).await?;
+        }
+
+        // The proxy disconnects after Redis commits the first move.
+        let result = super::pop_queue_messages(
+            &storage.internal,
+            &QueueConfig::as_static(&queue),
+            &queue,
+            Duration::from_millis(10),
+            Duration::from_millis(10),
+            3,
+        )
+        .await;
+        assert!(matches!(result, Err(super::PopError::Claim(_))));
+        assert_eq!(proxy.claim_count(), 1);
+        assert_eq!(proxy.matching_request_count(), 1);
+        assert_eq!(storage.internal.enqueued_count(&queue).await?, 3);
+
+        let replacement = storage.internal.for_new_process();
+        replacement.resurrect(Duration::from_secs(5)).await?;
+        let mut recovered = Vec::new();
+        while let Some(id) = replacement.dequeue(&queue).await? {
+            recovered.push(id);
+        }
+        recovered.sort();
+        expected.sort();
+        assert_eq!(recovered, expected);
         Ok(())
     }
 
