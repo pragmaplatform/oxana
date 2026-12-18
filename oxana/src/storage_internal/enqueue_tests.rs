@@ -399,7 +399,11 @@ async fn try_enqueue_preserves_success_after_the_written_job_finishes() -> TestR
         if strategy == Some(JobConflictStrategy::Replace) {
             storage.enqueue(original.clone()).await?;
         }
-        let prefix = enqueue_script_prefix(&storage).await?;
+        let prefix = if original.meta.unique {
+            enqueue_script_prefix(&storage).await?
+        } else {
+            vec!["LPUSH".into(), storage.namespace_queue(&original.queue)]
+        };
         let proxy = RedisProxy::pause_once(prefix).await?;
         let mut through_proxy = storage.clone();
         through_proxy.pool = proxy.pool.clone();
@@ -836,6 +840,43 @@ async fn replace_skips_claim_even_before_started_at_is_set() -> TestResult {
 }
 
 #[tokio::test]
+async fn replacement_keeps_the_last_position_and_schedule_in_a_mixed_chunk() -> TestResult {
+    let (storage, first) = fixture(JobConflictStrategy::Replace).await?;
+    let other = JobEnvelope::new(random_string(), EnqueueJob)?;
+    let middle = JobEnvelope::new(first.queue.clone(), EnqueueJob)?;
+    let mut last = first.clone();
+    last.meta.scheduled_at += 60_000_000;
+    let batch = [first.clone(), other.clone(), middle.clone(), last.clone()];
+    storage.enqueue_list(batch.to_vec()).await?;
+    assert_eq!(storage.dequeue(&other.queue).await?, Some(other.id.clone()));
+    assert_eq!(
+        storage.dequeue(&first.queue).await?,
+        Some(middle.id.clone())
+    );
+    assert_eq!(storage.dequeue(&first.queue).await?, Some(last.id.clone()));
+    assert_eq!(storage.enqueued_count(&first.queue).await?, 0);
+
+    let storage = StorageInternal::new(redis_pool().await?, Some(random_string()));
+    let mut redis = storage.connection().await?;
+    storage
+        .enqueue_chunk_w_conn(
+            &mut redis,
+            &batch,
+            JobDestination::Schedule,
+            &mut HashSet::new(),
+        )
+        .await?;
+    assert_eq!(storage.scheduled_count().await?, 3);
+    assert_eq!(
+        redis
+            .zscore::<_, _, i64>(&storage.keys.schedule, &last.id)
+            .await?,
+        last.meta.scheduled_at
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn ordinary_enqueue_failure_leaves_no_orphan() -> TestResult {
     let (storage, _) = fixture(JobConflictStrategy::Skip).await?;
     let job = JobEnvelope::new(random_string(), EnqueueJob)?;
@@ -846,5 +887,73 @@ async fn ordinary_enqueue_failure_leaves_no_orphan() -> TestResult {
     assert!(storage.enqueue(job.clone()).await.is_err());
     assert!(storage.get_job(&job.id).await?.is_none());
     assert!(storage.enqueue_in(job, u64::MAX).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn ordinary_enqueue_preserves_server_errors_when_all_writes_fail() -> TestResult {
+    let storage = StorageInternal::new(redis_pool().await?, Some(random_string()));
+    let job = JobEnvelope::new(random_string(), EnqueueJob)?;
+    let mut redis = storage.connection().await?;
+    let _: () = redis.set(&storage.keys.jobs, "wrong type").await?;
+    let _: () = redis
+        .set(storage.namespace_queue(&job.queue), "wrong type")
+        .await?;
+
+    let Err(OxanaError::DeadpoolRedisError(error)) = storage.enqueue(job).await else {
+        panic!("expected a Redis error");
+    };
+    let errors = error
+        .into_server_errors()
+        .expect("expected the original pipeline errors");
+    assert_eq!(errors.len(), 2);
+    assert!(errors.iter().all(|(_, error)| error.code() == "WRONGTYPE"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn ordinary_pipeline_cleans_up_only_rejected_writes() -> TestResult {
+    let (storage, _) = fixture(JobConflictStrategy::Skip).await?;
+    let good = JobEnvelope::new(random_string(), EnqueueJob)?;
+    let bad = JobEnvelope::new(random_string(), EnqueueJob)?;
+    let mut redis = storage.connection().await?;
+    let _: () = redis
+        .set(storage.namespace_queue(&bad.queue), "wrong type")
+        .await?;
+    assert!(
+        storage
+            .enqueue_list(vec![good.clone(), bad.clone()])
+            .await
+            .is_err()
+    );
+    assert!(storage.get_job(&bad.id).await?.is_none());
+    assert!(storage.get_job(&good.id).await?.is_some());
+    assert_eq!(storage.dequeue(&good.queue).await?, Some(good.id));
+
+    let proxy = RedisProxy::reject_once(vec!["HSET".into(), storage.keys.jobs.clone()]).await?;
+    let mut through_proxy = storage.clone();
+    through_proxy.pool = proxy.pool.clone();
+    let job = JobEnvelope::new(random_string(), EnqueueJob)?;
+    assert!(through_proxy.enqueue_in(job, 60).await.is_err());
+    assert!(proxy.injected());
+    assert_eq!(storage.scheduled_count().await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn lost_ordinary_push_reply_preserves_the_job_and_payload() -> TestResult {
+    let (storage, _) = fixture(JobConflictStrategy::Skip).await?;
+    let job = JobEnvelope::new(random_string(), EnqueueJob)?;
+    let proxy = RedisProxy::start(
+        vec!["LPUSH".into(), storage.namespace_queue(&job.queue)],
+        true,
+    )
+    .await?;
+    let mut through_proxy = storage.clone();
+    through_proxy.pool = proxy.pool.clone();
+    assert!(through_proxy.enqueue(job.clone()).await.is_err());
+    assert!(proxy.injected());
+    assert!(storage.get_job(&job.id).await?.is_some());
+    assert_eq!(storage.dequeue(&job.queue).await?, Some(job.id));
     Ok(())
 }
