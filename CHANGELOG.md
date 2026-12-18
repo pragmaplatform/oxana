@@ -4,38 +4,28 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-### Added
+## [2.9.0] - 2026-12-18
 
-- Add `RuntimeBuilder::high_throughput()` for unthrottled queues. It sets a 100 ms empty poll delay and pipelines up to 32 claims within available concurrency. Override either with `dequeue_timeout` or `prefetch_limit`. Redis keys, payloads and acknowledgments are compatible with existing workers during rolling upgrades.
-- Opting into prefetch can increase memory use and skew bursts toward one process. Ordinary payloads are read earlier, so deletion after claim cannot guarantee cancellation. Unique jobs are reread at routing time. A crash or shutdown can leave more unstarted jobs awaiting recovery, and jobs with `resurrect = false` can be discarded.
+Oxana 2.9.0 picks up jobs faster on idle queues, adds opt-in prefetching and improves job recovery, cron scheduling and throttling.
 
 ### Changed
 
-- **Behavior change.** The default `dequeue_timeout` drops from 10 seconds to 1 second for faster pickup after an empty poll. With the default pool, each idle unthrottled queue now uses about 3 Redis commands/s per process, a tenfold increase. Prefetch stays at 1. Restore the previous delay with `.dequeue_timeout(Duration::from_secs(10))`.
-- `oxana-web` now always uses the dark theme. The dashboard no longer shows a theme selector and ignores saved theme preferences. This UI-only change leaves the Rust API and host configuration unchanged.
-
-### Documentation
-
-- Document individual and batch job throughput on Redis 8.10.1 in the README and on oxana.run, with reproduction steps.
-- Refresh the README feature list, quick start, and dashboard screenshot, and link to the project website. No compatibility changes.
-- Add a GitHub Pages site with a quick start and an overview of the `oxana-web` dashboard. No compatibility changes.
-- Highlight Rust, TOML, and shell examples on the project website, even with JavaScript disabled.
-- Move the documentation site to [oxana.run](https://oxana.run/).
-- Add production users’ logos and daily job volume to [oxana.run](https://oxana.run/).
-- Balance the production logos on [oxana.run](https://oxana.run/) across screen sizes and use a subtle fade on hover with a separate keyboard focus ring.
-- Replace FetLife’s circular badge on [oxana.run](https://oxana.run/) with its [official devil-heart SVG](https://fetlife.com/assets/favicons/icon-3befcd86.svg) for sharper rendering on high-density displays.
+- Empty unthrottled queues now poll every second instead of every 10 seconds. With the default pool, idle Redis traffic rises from about 0.3 to 3 commands per second per queue per process. Use `.dequeue_timeout(Duration::from_secs(10))` to restore the previous delay.
+- `RuntimeBuilder::high_throughput()` polls every 100 ms and fetches up to 32 jobs at once on unthrottled queues. Use `.prefetch_limit(n)` to tune fetch size separately. The default remains one job per fetch.
+- `oxana-web` now always uses the dark theme and ignores saved theme preferences.
 
 ### Fixed
 
-- Reap completed worker tasks before accepting more jobs to limit memory growth under a continuous backlog.
-- Give each runtime its own processing list. Recheck heartbeats before recovering claims or removing process records, so a resumed worker keeps its jobs. Report background task panics and shutdown signal errors to the caller. Compatible with 2.8 workers and existing Redis keys and payloads during rolling upgrades.
-- Discover `prefix#instance` and legacy `prefix-instance` queues, respecting static keys and exclusions. Register queues with other separators as static before upgrading from 2.8.
-- Check key types and stale selections before dashboard deletes.
-- Stop idle discovery on shutdown and keep simultaneous pause and concurrency changes.
-- Protect claimed jobs from replacement and expiration, and preserve saved state across retries and revival.
-- Reserve throttle capacity atomically across dispatchers, account for cron job cost, and wait only until enough capacity is available. Jobs costing more than the limit use a full empty window.
-- Remember each cron occurrence through an hour after its due time, interrupt long ticks on shutdown, and keep workers running after finite schedules end. Saturate very large default retry delays.
-- Existing Redis keys, throttle entries and job payloads are unchanged. Cron adds expiring occurrence markers. Upgrade all schedulers and dispatchers for consistent duplicate suppression and rate limits.
+- Protect claimed jobs from expiration and replacement. `try_enqueue` returns `None` for an already claimed unique job, even with `Replace`. Retries and revivals preserve saved progress.
+- Isolate claims per runtime and recheck worker heartbeats before recovery. Release completed tasks under sustained load and report background panics and shutdown listener errors to the caller.
+- Suppress duplicate cron occurrences across schedulers and keep workers running when a finite schedule ends. Dispatchers now reserve throttle capacity atomically, including the cost of cron jobs.
+- Reject stale dashboard deletes and preserve both settings when users pause a queue and change its concurrency at the same time.
+
+### Compatibility
+
+- Before upgrading, drain or statically register dynamic queues outside `prefix#instance` and legacy `prefix-instance`. Exact static registrations take precedence.
+- Workers running 2.8 and 2.9 can coexist during a rolling upgrade. Existing Redis keys and job payloads need no migration. Oxana adds a recovery counter and temporary cron markers. Upgrade all producers, schedulers and dispatchers for consistent claim protection, cron deduplication and rate limits.
+- Prefetching can increase memory use and concentrate bursts on one process. Deleting a fetched job may not stop it from running. After shutdown or a crash, unstarted jobs may await recovery or be discarded with `resurrect = false`.
 
 ## [2.8.0] - 2026-12-13
 

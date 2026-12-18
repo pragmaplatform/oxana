@@ -37,7 +37,7 @@ Retries and crash recovery can run a job more than once, so handlers should be i
 Start with Rust 1.89 or newer and a running Redis instance. Add these dependencies to a new binary project.
 
 ```bash
-cargo add oxana@2.8.0 --features registry
+cargo add oxana@2.9.0 --features registry
 cargo add serde --features derive
 cargo add tokio --features macros,rt-multi-thread
 cargo add async-trait
@@ -111,7 +111,7 @@ Examples: [scheduling](https://github.com/pragmaplatform/oxana/blob/main/oxana/e
 
 Individual jobs are timed from enqueue through shutdown. Batch jobs start with a full queue and run in groups of up to 50.
 
-These are medians of three runs with [`.high_throughput()`](#throughput-and-idle-pickup), one process and one queue at concurrency 100. Faster polling and prefetching increase idle Redis traffic and memory use.
+These medians come from three runs at [`516d507`](https://github.com/pragmaplatform/oxana/tree/516d507) with [`.high_throughput()`](#throughput-and-idle-pickup), one process and one queue at concurrency 100. Faster polling and prefetching increase idle Redis traffic and memory use.
 
 <details>
 <summary>Reproduce the Redis benchmarks on Linux</summary>
@@ -258,6 +258,8 @@ Queues can be:
 - **Static**: Defined at compile time with a fixed key
 - **Dynamic**: Created at runtime with each instance being a separate queue (requires struct fields)
 
+For custom dynamic queues, return `prefix#instance` from `Queue::key()`. Oxana also discovers legacy `prefix-instance` keys without a `#`. Exact static registrations take precedence, followed by the longest matching dynamic prefix.
+
 Queue attributes:
 
 - `#[oxana(key = "my_queue")]` - Set static queue key
@@ -279,9 +281,9 @@ Build it with `Storage::from_env()` or `Storage::builder().build_from_env()`, wh
 Set `REDIS_STATS_URL` to store counters and metrics in a separate Redis instance; when it is not set, stats use `REDIS_URL`.
 Call `storage.runtime(ctx)` to create a typed worker runtime, register queues and workers on that runtime, then call `runtime.run().await`.
 
-Use `enqueue` for immediate work, `enqueue_in` or `enqueue_at` for delayed work, and `enqueue_list` for bulk enqueueing. For unique jobs, `try_enqueue` returns `Some(job_id)` when inserted or replaced and `None` when skipped. Storage failures return an error.
+Use `enqueue` for immediate work, `enqueue_in` or `enqueue_at` for delayed work, and `enqueue_list` for bulk enqueueing. For unique jobs, `try_enqueue` returns `Some(job_id)` when inserted or replaced and `None` when skipped. Once a worker claims a job, even `Replace` skips the duplicate. Storage failures return an error.
 
-The runtime periodically removes job payloads older than seven days, measured from the later of creation and scheduled time.
+The runtime periodically removes ready jobs older than seven days, measured from the later of creation and scheduled time. It skips claimed jobs and jobs awaiting a scheduled run or retry.
 Dead jobs have a separate retention limit of 1,000 per namespace by default.
 Set `StorageBuilder::dead_job_limit` consistently across consumers. Pass `None` to keep all dead jobs until you remove or revive them.
 
