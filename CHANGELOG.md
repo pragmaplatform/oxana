@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-## [2.9.0] - 2026-12-17
+## [2.9.0] - 2026-12-18
 
 Oxana 2.9.0 picks up jobs faster on idle queues, adds opt-in prefetching and improves job recovery, cron scheduling and throttling.
 

@@ -659,7 +659,10 @@ impl StorageInternal {
                         }
                     }
                 }
-                cleanup.query_async::<()>(redis).await?;
+                if !cleanup.is_empty() {
+                    // Best-effort cleanup must preserve the original enqueue error.
+                    let _ = cleanup.query_async::<()>(redis).await;
+                }
             }
             return Err(error.into());
         }

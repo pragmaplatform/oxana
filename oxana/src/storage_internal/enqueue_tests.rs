@@ -891,6 +891,27 @@ async fn ordinary_enqueue_failure_leaves_no_orphan() -> TestResult {
 }
 
 #[tokio::test]
+async fn ordinary_enqueue_preserves_server_errors_when_all_writes_fail() -> TestResult {
+    let storage = StorageInternal::new(redis_pool().await?, Some(random_string()));
+    let job = JobEnvelope::new(random_string(), EnqueueJob)?;
+    let mut redis = storage.connection().await?;
+    let _: () = redis.set(&storage.keys.jobs, "wrong type").await?;
+    let _: () = redis
+        .set(storage.namespace_queue(&job.queue), "wrong type")
+        .await?;
+
+    let Err(OxanaError::DeadpoolRedisError(error)) = storage.enqueue(job).await else {
+        panic!("expected a Redis error");
+    };
+    let errors = error
+        .into_server_errors()
+        .expect("expected the original pipeline errors");
+    assert_eq!(errors.len(), 2);
+    assert!(errors.iter().all(|(_, error)| error.code() == "WRONGTYPE"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn ordinary_pipeline_cleans_up_only_rejected_writes() -> TestResult {
     let (storage, _) = fixture(JobConflictStrategy::Skip).await?;
     let good = JobEnvelope::new(random_string(), EnqueueJob)?;
