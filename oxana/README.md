@@ -111,7 +111,7 @@ Examples: [scheduling](https://github.com/pragmaplatform/oxana/blob/main/oxana/e
 
 Individual jobs are timed from enqueue through shutdown. Batch jobs start with a full queue and run in groups of up to 50.
 
-These medians come from three runs at [`516d507`](https://github.com/pragmaplatform/oxana/tree/516d507), before the 2.9.0 atomic enqueue change. The benchmark used [`.high_throughput()`](#throughput-and-idle-pickup), one process and one queue at concurrency 100. Faster polling and prefetching increase idle Redis traffic and memory use.
+These medians come from three runs at [`516d507`](https://github.com/pragmaplatform/oxana/tree/516d507) with [`.high_throughput()`](#throughput-and-idle-pickup), one process and one queue at concurrency 100. Faster polling and prefetching increase idle Redis traffic and memory use.
 
 <details>
 <summary>Reproduce the Redis benchmarks on Linux</summary>

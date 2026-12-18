@@ -88,9 +88,26 @@ for _, write in ipairs(writes) do
     end
 end
 
+local payloads, queues, scores, buffered = {}, {}, {}, {}
+local function flush()
+    if #payloads == 0 then return end
+    redis.call('hset', KEYS[1], unpack(payloads))
+    if scheduled then
+        redis.call('zadd', KEYS[2], unpack(scores))
+    else
+        for queue, ids in pairs(queues) do
+            redis.call('lpush', queue, unpack(ids))
+        end
+    end
+    payloads, queues, scores, buffered = {}, {}, {}, {}
+end
+
 for _, write in ipairs(writes) do
     local i = write.arg
     local id = ARGV[i]
+    -- Bound unpack to 500 arguments. A replacement must see earlier writes
+    -- of its ID so that cleanup removes them before the new position is added.
+    if #payloads >= 500 or buffered[id] then flush() end
     if write.replacing then
         redis.call('zrem', KEYS[2], id)
         redis.call('zrem', KEYS[3], id)
@@ -100,11 +117,17 @@ for _, write in ipairs(writes) do
         end
     end
     -- Preserve the original JSON bytes, including integers outside Lua's range.
-    redis.call('hset', KEYS[1], id, ARGV[i + 1])
+    buffered[id] = true
+    table.insert(payloads, id)
+    table.insert(payloads, ARGV[i + 1])
     if scheduled then
-        redis.call('zadd', KEYS[2], ARGV[i + 4], id)
+        table.insert(scores, ARGV[i + 4])
+        table.insert(scores, id)
     else
-        redis.call('lpush', write.new_queue, id)
+        local queue = write.new_queue
+        queues[queue] = queues[queue] or {}
+        table.insert(queues[queue], id)
     end
 end
+flush()
 return {{}, outcomes}

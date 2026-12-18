@@ -12,7 +12,6 @@ Oxana 2.9.0 picks up jobs faster on idle queues, adds opt-in prefetching and imp
 
 - Empty unthrottled queues now poll every second instead of every 10 seconds. With the default pool, idle Redis traffic rises from about 0.3 to 3 commands per second per queue per process. Use `.dequeue_timeout(Duration::from_secs(10))` to restore the previous delay.
 - `RuntimeBuilder::high_throughput()` polls every 100 ms and fetches up to 32 jobs at once on unthrottled queues. Use `.prefetch_limit(n)` to tune fetch size separately. The default remains one job per fetch.
-- Oxana now writes ordinary jobs and their queue entries atomically. This reduces enqueue throughput, especially for batches.
 - `oxana-web` now always uses the dark theme and ignores saved theme preferences.
 
 ### Fixed

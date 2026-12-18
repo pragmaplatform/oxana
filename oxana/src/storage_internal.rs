@@ -601,6 +601,71 @@ impl StorageInternal {
         Ok(envelope.id)
     }
 
+    async fn enqueue_ordinary(
+        &self,
+        redis: &mut deadpool_redis::Connection,
+        envelopes: &[JobEnvelope],
+        destination: JobDestination,
+    ) -> Result<(), OxanaError> {
+        let mut pipe = redis::pipe();
+        pipe.cmd("HSET").arg(&self.keys.jobs);
+        for job in envelopes {
+            pipe.arg(&job.id).arg(serde_json::to_string(job)?);
+        }
+
+        // Multi-value LPUSH preserves the order of successive pushes. Scheduled
+        // jobs share a single sorted set regardless of their eventual queue.
+        let groups = || {
+            envelopes.chunk_by(|a, b| {
+                matches!(destination, JobDestination::Schedule) || a.queue == b.queue
+            })
+        };
+        for group in groups() {
+            match destination {
+                JobDestination::Queue => {
+                    let queue = &group.first().expect("nonempty queue group").queue;
+                    pipe.cmd("LPUSH").arg(self.namespace_queue(queue));
+                    for job in group {
+                        pipe.arg(&job.id);
+                    }
+                }
+                JobDestination::Schedule => {
+                    pipe.cmd("ZADD").arg(&self.keys.schedule);
+                    for job in group {
+                        pipe.arg(job.meta.scheduled_at).arg(&job.id);
+                    }
+                }
+            }
+        }
+
+        if let Err(error) = pipe.query_async::<()>(redis).await {
+            // These IDs are fresh UUIDs. Undo one-sided writes only on explicit
+            // command errors. A lost reply may mean the whole enqueue succeeded.
+            if let Some(errors) = error.clone().into_server_errors() {
+                let failed = |index| errors.iter().any(|(i, _)| *i == index);
+                let payload_failed = failed(0);
+                let mut cleanup = redis::pipe();
+                for (index, group) in groups().enumerate() {
+                    if payload_failed == failed(index + 1) {
+                        continue;
+                    }
+                    for job in group {
+                        if !payload_failed {
+                            cleanup.hdel(&self.keys.jobs, &job.id);
+                        } else if matches!(destination, JobDestination::Schedule) {
+                            cleanup.zrem(&self.keys.schedule, &job.id);
+                        } else {
+                            cleanup.lrem(self.namespace_queue(&job.queue), 1, &job.id);
+                        }
+                    }
+                }
+                cleanup.query_async::<()>(redis).await?;
+            }
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
     async fn enqueue_chunk_w_conn(
         &self,
         redis: &mut deadpool_redis::Connection,
@@ -610,6 +675,10 @@ impl StorageInternal {
     ) -> Result<(), OxanaError> {
         static ENQUEUE: std::sync::LazyLock<redis::Script> =
             std::sync::LazyLock::new(|| redis::Script::new(include_str!("enqueue.lua")));
+
+        if envelopes.iter().all(|job| !job.meta.unique) {
+            return self.enqueue_ordinary(redis, envelopes, destination).await;
+        }
 
         // Retain request-wide Skip semantics even if a worker finishes a job
         // between chunks. Within an atomic chunk, an earlier occurrence always
