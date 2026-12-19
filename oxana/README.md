@@ -37,7 +37,7 @@ Retries and crash recovery can run a job more than once, so handlers should be i
 Start with Rust 1.89 or newer and a running Redis instance. Add these dependencies to a new binary project.
 
 ```bash
-cargo add oxana@2.9.0 --features registry
+cargo add oxana@2.9.1 --features registry
 cargo add serde --features derive
 cargo add tokio --features macros,rt-multi-thread
 cargo add async-trait
