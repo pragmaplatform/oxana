@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.9.1] - 2026-12-19
+
 ### Added
 
 - Support `#[oxana(name = "...")]` on derived jobs.
