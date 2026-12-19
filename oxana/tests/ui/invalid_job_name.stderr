@@ -1,0 +1,23 @@
+error: job name must not be empty or whitespace
+ --> tests/ui/invalid_job_name.rs:2:16
+  |
+2 | #[oxana(name = "")]
+  |                ^^
+
+error: job name must not be empty or whitespace
+ --> tests/ui/invalid_job_name.rs:6:16
+  |
+6 | #[oxana(name = " \t")]
+  |                ^^^^^
+
+error: Unexpected type `int` at name
+  --> tests/ui/invalid_job_name.rs:11:8
+   |
+11 | struct NonString;
+   |        ^^^^^^^^^
+
+error: Unexpected meta-item format `word` at name
+  --> tests/ui/invalid_job_name.rs:15:8
+   |
+15 | struct MissingValue;
+   |        ^^^^^^^^^^^^

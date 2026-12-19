@@ -385,6 +385,50 @@ mod tests {
     #[allow(dead_code)]
     struct ComponentRegistryFmt(oxana::ComponentRegistry<WorkerContext>);
 
+    #[test]
+    fn derived_job_name_preserves_the_literal() {
+        #[derive(Serialize, oxana::Job)]
+        #[oxana(name = " send.email ")]
+        struct SendEmail;
+
+        assert_eq!(SendEmail::name(), " send.email ");
+    }
+
+    #[test]
+    fn derived_job_name_works_with_other_attributes() {
+        #[derive(Serialize, oxana::Job)]
+        #[oxana(
+            name = "send.email",
+            unique_id = "user_{id}",
+            on_conflict = Replace,
+            resurrect = false,
+            resume = false,
+            throttle_cost = 2,
+            on_demand
+        )]
+        struct SendEmail {
+            id: u64,
+        }
+
+        let job = SendEmail { id: 7 };
+        assert_eq!(job.unique_id().as_deref(), Some("user_7"));
+        assert!(!SendEmail::should_resume());
+        assert_eq!(
+            SendEmail::on_demand_args_template(),
+            Some(serde_json::json!({"id": 0}))
+        );
+
+        let envelope = JobEnvelope::new("default".to_owned(), job).unwrap();
+        assert_eq!(envelope.job.name, "send.email");
+        assert_eq!(envelope.id, "send.email/user_7");
+        assert_eq!(
+            envelope.meta.on_conflict,
+            Some(JobConflictStrategy::Replace)
+        );
+        assert!(!envelope.meta.resurrect);
+        assert_eq!(envelope.meta.throttle_cost, Some(2));
+    }
+
     #[tokio::test]
     async fn test_define_worker_with_macro() {
         #[derive(Debug, Serialize, Deserialize, oxana::Job)]

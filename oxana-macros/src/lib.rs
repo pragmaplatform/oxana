@@ -32,6 +32,9 @@ pub fn derive_queue(input: TokenStream) -> TokenStream {
 
 /// Generates impl for `oxana::Job`.
 ///
+/// Use `#[oxana(name = "send_email")]` to override the Rust type name used
+/// for worker lookup and as the prefix for unique job IDs.
+///
 /// Example usage:
 /// ```ignore
 /// #[derive(Serialize, oxana::Job)]

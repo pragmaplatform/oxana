@@ -11,7 +11,7 @@ struct ComponentRegistry(oxana::ComponentRegistry<WorkerContext>);
 struct QueueTwo;
 
 #[derive(Debug, Serialize, Deserialize, oxana::Job)]
-#[oxana(on_demand)]
+#[oxana(name = "worker.counter", on_demand)]
 pub struct WorkerCounterJob {
     pub key: String,
 }
@@ -92,7 +92,7 @@ pub async fn test_registry() -> TestResult {
         catalog
             .workers
             .iter()
-            .any(|worker| worker.name == std::any::type_name::<WorkerCounterJob>())
+            .any(|worker| worker.name == "worker.counter")
     );
     assert!(
         catalog
@@ -101,8 +101,7 @@ pub async fn test_registry() -> TestResult {
             .any(|worker| worker.name == std::any::type_name::<CronWorkerCounterJob>())
     );
     assert!(catalog.on_demand_jobs.iter().any(|job| {
-        job.name == std::any::type_name::<WorkerCounterJob>()
-            && job.args_template == serde_json::json!({ "key": "" })
+        job.name == "worker.counter" && job.args_template == serde_json::json!({ "key": "" })
     }));
 
     storage

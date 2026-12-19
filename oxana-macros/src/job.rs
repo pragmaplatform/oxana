@@ -14,6 +14,7 @@ use syn::{
 #[derive(Debug, FromDeriveInput)]
 #[darling(attributes(oxana), supports(struct_any))]
 struct OxanaJobArgs {
+    name: Option<LitStr>,
     unique_id: Option<UniqueIdSpec>,
     on_conflict: Option<Ident>,
     resurrect: Option<bool>,
@@ -132,6 +133,17 @@ pub fn expand_derive_job(input: DeriveInput) -> TokenStream {
     };
 
     let struct_ident = &input.ident;
+    let name = args.name.map(|name| {
+        if name.value().trim().is_empty() {
+            abort!(name, "job name must not be empty or whitespace");
+        }
+        quote! {
+            fn name() -> &'static str {
+                #name
+            }
+        }
+    });
+
     let unique_id = match &args.unique_id {
         Some(unique_id) => expand_unique_id(unique_id),
         None => quote!(),
@@ -186,6 +198,8 @@ pub fn expand_derive_job(input: DeriveInput) -> TokenStream {
     quote! {
         #[automatically_derived]
         impl oxana::Job for #struct_ident {
+            #name
+
             #unique_id
 
             #on_conflict
