@@ -4,10 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.9.2] - 2026-12-20
+
 ### Added
 
-- Set per-attempt execution timeouts for jobs and batches with `#[oxana(timeout_ms = 5000)]` or `Worker::timeout`.
-- Request cooperative cancellation of claimed jobs with `Storage::cancel_job` and observe it with `JobContext::is_cancelled` or `JobContext::cancelled`.
+- Set per-attempt execution timeouts for jobs and batches.
+- Request cooperative cancellation of claimed jobs with `Storage::cancel_job`.
 
 ## [2.9.1] - 2026-12-19
 
