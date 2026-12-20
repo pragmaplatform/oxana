@@ -1,4 +1,5 @@
 mod batch;
+mod cancellation;
 mod claim_recovery;
 mod cron;
 mod dead;

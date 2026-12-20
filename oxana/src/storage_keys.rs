@@ -6,6 +6,8 @@ pub(crate) struct StorageKeys {
     pub(crate) namespace: String,
     /// Redis hash that stores serialized `JobEnvelope` values keyed by `JobId`.
     pub(crate) jobs: String,
+    /// Cancellation requests keyed by job ID, scoped to its creation timestamp.
+    pub(crate) cancellations: String,
     /// Redis list acting as the dead-letter queue containing JSON `JobEnvelope`s.
     pub(crate) dead: String,
     /// Redis sorted set (ZSET) of job IDs scheduled for future execution,
@@ -49,6 +51,7 @@ impl StorageKeys {
 
         Self {
             jobs: format!("{namespace}:jobs"),
+            cancellations: format!("{namespace}:cancellations"),
             dead: format!("{namespace}:dead"),
             schedule: format!("{namespace}:schedule"),
             retry: format!("{namespace}:retry"),

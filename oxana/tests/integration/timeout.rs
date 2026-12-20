@@ -107,6 +107,76 @@ async fn drain_stops_a_timed_out_worker() -> TestResult {
 }
 
 #[derive(oxana::Worker)]
+#[oxana(context = oxana::Storage, job = WorkerNoopJob, registry = None)]
+#[oxana(batch_size = 2, batch_timeout_ms = 1000)]
+#[oxana(timeout_ms = 500, max_retries = 0)]
+struct CancelDuringBatchWorker {
+    storage: oxana::Storage,
+}
+
+impl CancelDuringBatchWorker {
+    async fn process_batch(
+        &self,
+        jobs: Vec<oxana::BatchItem<WorkerNoopJob>>,
+    ) -> Result<(), oxana::BoxError> {
+        let [cancelled, other] = jobs.as_slice() else {
+            panic!("expected two jobs");
+        };
+        assert!(self.storage.cancel_job(&cancelled.ctx.meta.id).await?);
+        cancelled.ctx.cancelled().await;
+        assert!(!other.ctx.is_cancelled());
+        // Only the other job should keep this checkpoint after the timeout.
+        other.ctx.state.update("peer cancelled").await?;
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn batch_timeout_discards_only_the_cancelled_job() -> TestResult {
+    let pool = setup();
+    let storage = oxana::Storage::builder()
+        .namespace(random_string())
+        .build_from_pool(pool.clone())?;
+    let runtime = storage
+        .runtime(storage.clone())
+        .queue_with_concurrency::<QueueOne>(2)
+        .worker::<CancelDuringBatchWorker, WorkerNoopJob>()
+        .heartbeat_interval(Duration::from_millis(20))
+        .dequeue_timeout(Duration::from_millis(50))
+        .exit_when_processed(2);
+    storage.enqueue(QueueOne, WorkerNoopJob {}).await?;
+    storage.enqueue(QueueOne, WorkerNoopJob {}).await?;
+    let stats = tokio::time::timeout(Duration::from_secs(5), runtime.run()).await??;
+
+    assert_eq!(stats.failed, 2);
+    let dead = storage
+        .list_dead(&oxana::QueueListOpts {
+            offset: 0,
+            count: 2,
+        })
+        .await?;
+    assert_eq!(dead.len(), 1);
+    assert_eq!(
+        dead[0].meta.state,
+        Some(serde_json::json!("peer cancelled"))
+    );
+    assert_eq!(dead[0].meta.error.as_deref(), Some("JobTimeout(500ms)"));
+    assert_eq!(storage.jobs_count().await?, 0);
+    assert_eq!(storage.retries_count().await?, 0);
+    assert!(storage.processes().await?.is_empty());
+    let mut redis = pool.get().await?;
+    let namespace = storage.namespace();
+    assert!(
+        !redis
+            .exists::<_, bool>(format!("{namespace}:cancellations"))
+            .await?
+    );
+    let claims: Vec<String> = redis.keys(format!("{namespace}:processing:*")).await?;
+    assert!(claims.is_empty());
+    Ok(())
+}
+
+#[derive(oxana::Worker)]
 #[oxana(context = CancellationToken)]
 #[oxana(job = WorkerNoopJob, registry = None, timeout_ms = 0, max_retries = 0)]
 #[oxana(batch_size = 2, batch_timeout_ms = 1000)]

@@ -252,6 +252,16 @@ The runnable [Terminal and Snooze example](https://github.com/pragmaplatform/oxa
 REDIS_URL=redis://127.0.0.1:6379 cargo run -p oxana --example terminal_and_snooze
 ```
 
+#### Cancelling a claimed job
+
+`storage.cancel_job(&id).await?` returns `true` when it records a request for a claimed job. It returns `false` for missing or finished jobs and for pending jobs. Use `delete_job` to remove queued, scheduled or retrying jobs.
+
+Workers can check `ctx.is_cancelled()` between steps or await `ctx.cancelled()` in `tokio::select!`. The next heartbeat delivers the request (every 500 ms by default). Stop at a safe point and return `Ok(())`.
+
+A cancellation request does not interrupt the handler. Any configured execution timeout still applies. Once a request is recorded, Oxana removes the job when the attempt ends or the claim is recovered, even if the attempt fails or times out. It skips retries and rescheduling for that job. Metrics and failure reports still reflect the attempt result. Other jobs in a batch keep that result.
+
+Upgrade all workers before relying on cancellation. Version 2.9 workers ignore requests.
+
 ### Queues
 
 Queues are the channels through which jobs flow. Use the `#[derive(oxana::Queue)]` macro or implement the `Queue` trait manually. Static queues do not need `Serialize`; dynamic queues need serializable fields so Oxana can derive each runtime queue key.

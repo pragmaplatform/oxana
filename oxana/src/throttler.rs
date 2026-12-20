@@ -33,7 +33,7 @@ impl Throttler {
     pub async fn reserve(
         &self,
         cost: Option<u64>,
-        claim: Option<(&StorageInternal, &str, &str)>,
+        claim: Option<(&StorageInternal, &str, &str, i64)>,
     ) -> Result<ThrottlerState, OxanaError> {
         static CONSUME: std::sync::LazyLock<redis::Script> =
             std::sync::LazyLock::new(|| redis::Script::new(include_str!("consume_throttle.lua")));
@@ -46,10 +46,13 @@ impl Throttler {
             .arg(self.window_ms)
             .arg(self.limit)
             .arg(cost);
-        if let Some((storage, queue, id)) = claim {
-            request.key(storage.throttle_return_keys(queue)).arg(id);
+        if let Some((storage, queue, id, created_at)) = claim {
+            request
+                .key(storage.throttle_return_keys(queue))
+                .arg(id)
+                .arg(created_at);
         } else {
-            request.arg("");
+            request.arg("").arg(0);
         }
         for _ in 0..cost {
             request.arg(Uuid::new_v4().to_string());

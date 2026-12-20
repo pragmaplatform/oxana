@@ -365,6 +365,20 @@ impl Storage {
         self.internal.jobs_count().await
     }
 
+    /// Requests cooperative cancellation of a claimed job.
+    ///
+    /// Returns `true` if the request was recorded, including repeat requests.
+    /// Returns `false` for missing, finished or pending jobs. Use
+    /// [`Self::delete_job`] to remove queued, scheduled or retrying jobs.
+    ///
+    /// The worker can observe the request on its next heartbeat through
+    /// [`JobContext::cancelled`](crate::JobContext::cancelled). It keeps the
+    /// claim until the attempt ends, including when it times out. A recorded
+    /// request prevents retries and rescheduling even after a timeout.
+    pub async fn cancel_job(&self, id: &JobId) -> Result<bool, OxanaError> {
+        self.internal.cancel_job(id).await
+    }
+
     /// Deletes a job by its ID.
     ///
     /// Removes the job from both the job store and the processing queue.

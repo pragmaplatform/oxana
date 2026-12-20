@@ -421,11 +421,7 @@ pub(crate) async fn process_with_timeout(
 fn job_context(storage: &crate::Storage, envelope: &JobEnvelope) -> JobContext {
     JobContext {
         meta: envelope.meta.clone(),
-        state: JobState::new(
-            storage.clone(),
-            envelope.id.clone(),
-            envelope.meta.state.clone(),
-        ),
+        state: JobState::new(storage.clone(), envelope.id.clone(), &envelope.meta),
     }
 }
 

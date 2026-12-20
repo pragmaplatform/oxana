@@ -146,7 +146,7 @@ where
 
     let job_ctx = JobContext {
         meta: envelope.meta.clone(),
-        state: JobState::new(storage.clone(), job_id, envelope.meta.state.clone()),
+        state: JobState::new(storage.clone(), job_id, &envelope.meta),
     };
 
     let job_result = crate::executor::process_with_timeout(job, vec![job_ctx]).await;
