@@ -591,7 +591,7 @@ async fn recovery_survives_rejected_commands_and_lost_replies() -> TestResult {
     for committed in [false, true] {
         let (storage, envelope) = fixture().await?;
         storage.dequeue(&envelope.queue).await?;
-        let prefix = script_prefix(include_str!("../resurrect_claim.lua"), &storage, 5);
+        let prefix = script_prefix(include_str!("../resurrect_claim.lua"), &storage, 6);
         let proxy = if committed {
             RedisProxy::start(prefix, true).await?
         } else {
@@ -759,7 +759,7 @@ async fn acknowledgments_survive_rejected_commands_and_lost_replies() -> TestRes
     for committed in [false, true] {
         let (storage, envelope) = fixture().await?;
         storage.dequeue(&envelope.queue).await?;
-        let prefix = script_prefix(include_str!("../finish_success.lua"), &storage, 2);
+        let prefix = script_prefix(include_str!("../finish_success.lua"), &storage, 3);
         let proxy = if committed {
             RedisProxy::start(prefix, true).await?
         } else {
@@ -829,8 +829,10 @@ async fn transfers_ignore_payloads_replaced_after_the_snapshot() -> TestResult {
             invocation
                 .key(&storage.keys.processes)
                 .key(&storage.keys.recovery_epoch)
+                .key(&storage.keys.cancellations)
                 .arg(storage.current_process().id())
-                .arg(unix_timestamp_secs_f64());
+                .arg(unix_timestamp_secs_f64())
+                .arg(envelope.meta.created_at);
         }
         let moved: usize = invocation.invoke_async(&mut *redis).await?;
         assert_eq!(moved, 0);
@@ -905,5 +907,87 @@ async fn heartbeat_after_sweep_snapshot_preserves_claims_and_registration() -> T
         );
         assert_eq!(worker.enqueued_count(&envelope.queue).await?, 0);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancellation_wins_before_heartbeat_or_recovery() -> TestResult {
+    for action in ["success", "retry", "snooze", "dead", "throttle", "recover"] {
+        let (storage, job) = fixture().await?;
+        let other = storage.for_new_process();
+        storage.dequeue(&job.queue).await?;
+        assert!(other.cancel_job(&job.id).await?);
+        assert!(other.cancel_job(&job.id).await?);
+        match action {
+            "success" => storage.finish_with_success(&job).await?,
+            "retry" => {
+                storage
+                    .retry_in(job.id.clone(), 60, "failed".into())
+                    .await?;
+            }
+            "snooze" => storage.snooze(&job.id, Duration::from_secs(60)).await?,
+            "dead" => storage.kill(&job, "failed".into()).await?,
+            "throttle" => {
+                let throttle =
+                    crate::throttler::Throttler::new(storage.pool(), &job.queue, 1, 60000);
+                let claim = (
+                    &storage,
+                    job.queue.as_str(),
+                    job.id.as_str(),
+                    job.meta.created_at,
+                );
+                let state = throttle.reserve(None, Some(claim)).await?;
+                assert!(!state.is_allowed);
+                assert_eq!(state.requests, 0);
+            }
+            _ => other.resurrect(Duration::from_secs(5)).await?,
+        }
+        assert!(storage.currently_processing_job_ids().await?.is_empty());
+        assert_eq!(storage.jobs_count().await?, 0);
+        assert_eq!(storage.enqueued_count(&job.queue).await?, 0);
+        assert_eq!(storage.retries_count().await?, 0);
+        assert_eq!(storage.scheduled_count().await?, 0);
+        assert_eq!(storage.dead_count().await?, 0);
+        let mut redis = storage.connection().await?;
+        assert!(!redis.exists::<_, bool>(&storage.keys.cancellations).await?);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancellation_leaves_pending_jobs_untouched() -> TestResult {
+    for retry in [false, true] {
+        let (storage, job) = fixture().await?;
+        let key = schedule(&storage, &job, retry).await?;
+        assert!(!storage.cancel_job(&job.id).await?);
+        assert_eq!(storage.connection().await?.zcard::<_, usize>(key).await?, 1);
+        assert!(storage.get_job(&job.id).await?.is_some());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn stale_cancellation_does_not_follow_a_reused_id() -> TestResult {
+    let (storage, job) = fixture().await?;
+    storage.dequeue(&job.queue).await?;
+    // A 2.9 worker can leave the request behind when it finishes.
+    let mut redis = storage.connection().await?;
+    let _: () = redis
+        .hset(
+            &storage.keys.cancellations,
+            &job.id,
+            job.meta.created_at - 1,
+        )
+        .await?;
+    let token = storage.cancellation_token(&job.id, job.meta.created_at);
+    storage.ping().await?;
+    assert!(!token.is_cancelled());
+    storage
+        .retry_in(job.id.clone(), 60, "failed".into())
+        .await?;
+    assert_eq!(storage.retries_count().await?, 1);
+    storage.delete_job(&job.id).await?;
+    storage.cleanup().await?;
+    assert!(!redis.exists::<_, bool>(&storage.keys.cancellations).await?);
     Ok(())
 }

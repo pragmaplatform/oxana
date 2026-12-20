@@ -762,7 +762,7 @@ mod tests {
                     .build_from_redis_url("redis://127.0.0.1/0")
                     .expect("test storage should build"),
                 envelope.id,
-                envelope.meta.state,
+                &envelope.meta,
             ),
         };
 
