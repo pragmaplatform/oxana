@@ -1,9 +1,12 @@
 use serde::{Serialize, de::DeserializeOwned};
+use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 
 use crate::{JobId, OxanaError, Storage};
 
 #[derive(Clone)]
 pub struct JobState {
+    pub(crate) cancellation: Arc<CancellationToken>,
     storage: Storage,
     job_id: JobId,
     value: Option<serde_json::Value>,
@@ -155,11 +158,14 @@ impl<'de> serde::Deserialize<'de> for JobProgress {
 }
 
 impl JobState {
-    pub(crate) fn new(storage: Storage, job_id: JobId, value: Option<serde_json::Value>) -> Self {
+    pub(crate) fn new(storage: Storage, job_id: JobId, meta: &crate::JobMeta) -> Self {
         Self {
+            cancellation: storage
+                .internal
+                .cancellation_token(&job_id, meta.created_at),
             storage,
             job_id,
-            value,
+            value: meta.state.clone(),
         }
     }
 

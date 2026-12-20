@@ -157,14 +157,15 @@ async fn pop_queue_message_w_throttle(
     if state.is_allowed
         && let Some(job_id) = claim_job(storage, queue_key).await?
     {
-        let cost = storage
+        let job = storage
             .get_claimed_job(&job_id)
             .await
-            .map_err(PopError::Claim)?
-            .and_then(|envelope| envelope.meta.throttle_cost);
+            .map_err(PopError::Claim)?;
+        let cost = job.as_ref().and_then(|job| job.meta.throttle_cost);
+        let created_at = job.map_or(0, |job| job.meta.created_at);
         // A peer may have reserved capacity since preflight.
         state = throttler
-            .reserve(cost, Some((storage, queue_key, &job_id)))
+            .reserve(cost, Some((storage, queue_key, &job_id, created_at)))
             .await
             .map_err(PopError::Claim)?;
         if state.is_allowed {
@@ -272,7 +273,7 @@ mod tests {
             crate::test_helper::redis_pool().await?,
             Some(random_string()),
         );
-        let (processing, ready, _, _) = storage.throttle_return_keys(&queue);
+        let (processing, ready, ..) = storage.throttle_return_keys(&queue);
         let mut redis = storage.connection().await?;
         let _: () = redis.lpush(&ready, "missing").await?;
         let throttle = super::QueueThrottle {

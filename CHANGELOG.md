@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Request cooperative cancellation of claimed jobs with `Storage::cancel_job` and observe it with `JobContext::is_cancelled` or `JobContext::cancelled`.
+
 ## [2.9.1] - 2026-12-19
 
 ### Added

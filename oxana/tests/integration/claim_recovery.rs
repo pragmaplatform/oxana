@@ -325,7 +325,7 @@ async fn recovers_after_claim_error(fault: Fault, active_handler: bool) -> TestR
         Fault::Payload | Fault::ThrottledPayload => {
             vec!["HGET".into(), format!("{namespace}:jobs"), job_id.clone()]
         }
-        Fault::ThrottleConsume => throttle_prefix(&queue, 5),
+        Fault::ThrottleConsume => throttle_prefix(&queue, 6),
     };
     let proxy = RedisProxy::start(prefix, matches!(fault, Fault::ClaimReply)).await?;
     let runtime_storage = Storage::builder()
@@ -699,7 +699,7 @@ async fn failed_handoff_retains_recoverable_work_before_or_after_commit() -> Tes
             let prefix = vec![
                 "EVALSHA".into(),
                 script.get_hash().into(),
-                "3".into(),
+                "4".into(),
                 format!("{namespace}:jobs"),
             ];
             let proxy = if committed {
@@ -776,7 +776,7 @@ async fn acknowledgment_failure_stops_runtime_and_recovers_only_uncommitted_work
         let prefix = vec![
             "EVALSHA".into(),
             script.get_hash().into(),
-            "2".into(),
+            "3".into(),
             format!("{namespace}:jobs"),
         ];
         let proxy = if committed {
