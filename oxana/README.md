@@ -206,6 +206,7 @@ Jobs carry the data that gets enqueued and define enqueue-time metadata. Workers
 | `#[oxana(resume = false)]` - reset prior-attempt job state on retry | `#[oxana(registry = MyRegistry)]` - choose component registry |
 | `#[oxana(throttle_cost = 2)]` - set per-job throttle cost | `#[oxana(max_retries = 3)]` - set maximum retry attempts |
 | `#[oxana(on_demand)]` - expose the job in the web dashboard for manual enqueueing | `#[oxana(retry_delay = 5)]` - set retry delay in seconds |
+|  | `#[oxana(timeout_ms = 5000)]` - limit each job or batch execution to five seconds |
 |  | `#[oxana(cron(schedule = "*/5 * * * * *", queue = MyQueue))]` - schedule periodic jobs |
 |  | `#[oxana(batch_size = 100, batch_timeout_ms = 500)]` - process jobs in batches |
 
@@ -219,6 +220,8 @@ For job hooks, `Self::...` resolves to the job type. For worker hooks, `Self::..
 On-demand argument templates infer editable placeholders from field types. Numeric primitives and common numeric ID newtypes named `*Id` or `*ID` are prefilled with `0`.
 
 Batch workers use all-or-nothing result semantics: if `process_batch` returns `Ok(())`, every job in the batch is marked successful; if it returns an error or panics, every job in that batch follows the normal retry or failure path. Batch handlers should therefore be idempotent, or should only commit external side effects after the whole batch is ready to succeed.
+
+Execution is unlimited by default. Set `timeout_ms` or implement `Worker::timeout` to limit each attempt, excluding batch collection. To disable the timeout, set `timeout_ms = 0` or return `None` or `Some(Duration::ZERO)`. On timeout, Oxana drops the worker future and applies the usual retry policy. Blocking code and separately spawned tasks can continue past the limit.
 
 #### Ending or postponing a job from the worker
 
@@ -253,7 +256,9 @@ REDIS_URL=redis://127.0.0.1:6379 cargo run -p oxana --example terminal_and_snooz
 
 `storage.cancel_job(&id).await?` returns `true` when it records a request for a claimed job. It returns `false` for missing or finished jobs and for pending jobs. Use `delete_job` to remove queued, scheduled or retrying jobs.
 
-Workers can check `ctx.is_cancelled()` between steps or await `ctx.cancelled()` in `tokio::select!`. The next heartbeat delivers the request (every 500 ms by default). Stop at a safe point and return `Ok(())`. Oxana never interrupts the handler. It removes the job when the handler returns or the claim is recovered, even on failure, without retrying or rescheduling it. Metrics and failure reports still reflect the handler result. Other jobs in a batch keep that result.
+Workers can check `ctx.is_cancelled()` between steps or await `ctx.cancelled()` in `tokio::select!`. The next heartbeat delivers the request (every 500 ms by default). Stop at a safe point and return `Ok(())`.
+
+A cancellation request does not interrupt the handler. Any configured execution timeout still applies. Once a request is recorded, Oxana removes the job when the attempt ends or the claim is recovered, even if the attempt fails or times out. It skips retries and rescheduling for that job. Metrics and failure reports still reflect the attempt result. Other jobs in a batch keep that result.
 
 Upgrade all workers before relying on cancellation. Version 2.9 workers ignore requests.
 

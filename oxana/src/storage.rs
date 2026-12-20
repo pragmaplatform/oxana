@@ -373,7 +373,8 @@ impl Storage {
     ///
     /// The worker can observe the request on its next heartbeat through
     /// [`JobContext::cancelled`](crate::JobContext::cancelled). It keeps the
-    /// claim until it returns, even if it ignores the request.
+    /// claim until the attempt ends, including when it times out. A recorded
+    /// request prevents retries and rescheduling even after a timeout.
     pub async fn cancel_job(&self, id: &JobId) -> Result<bool, OxanaError> {
         self.internal.cancel_job(id).await
     }

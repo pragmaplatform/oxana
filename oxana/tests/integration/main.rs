@@ -15,5 +15,6 @@ mod snooze;
 mod standard;
 mod stats;
 mod terminal;
+mod timeout;
 mod try_enqueue;
 mod unique;
