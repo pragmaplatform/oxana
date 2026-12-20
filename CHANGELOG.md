@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Set per-attempt execution timeouts for jobs and batches with `#[oxana(timeout_ms = 5000)]` or `Worker::timeout`.
+
 ## [2.9.1] - 2026-12-19
 
 ### Added

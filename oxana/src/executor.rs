@@ -398,12 +398,25 @@ async fn process(
     #[cfg(feature = "tracing-instrument")]
     let span = tracing::Span::current();
 
-    let result = worker.process(job_contexts).await;
+    let result = process_with_timeout(worker, job_contexts).await;
 
     #[cfg(feature = "tracing-instrument")]
     span.record("success", result.is_ok());
 
     result
+}
+
+pub(crate) async fn process_with_timeout(
+    worker: BoxedProcessable,
+    job_contexts: Vec<JobContext>,
+) -> Result<(), WorkerError> {
+    match worker.timeout() {
+        None => worker.process(job_contexts).await,
+        Some(limit) if limit.is_zero() => Err(OxanaError::JobTimeout(limit).into()),
+        Some(limit) => tokio::time::timeout(limit, worker.process(job_contexts))
+            .await
+            .map_err(|_elapsed| OxanaError::JobTimeout(limit))?,
+    }
 }
 
 fn job_context(storage: &crate::Storage, envelope: &JobEnvelope) -> JobContext {

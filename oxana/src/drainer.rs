@@ -149,7 +149,7 @@ where
         state: JobState::new(storage.clone(), job_id, envelope.meta.state.clone()),
     };
 
-    let job_result = job.process(vec![job_ctx]).await;
+    let job_result = crate::executor::process_with_timeout(job, vec![job_ctx]).await;
 
     match job_result {
         Ok(()) => {

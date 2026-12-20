@@ -206,6 +206,7 @@ Jobs carry the data that gets enqueued and define enqueue-time metadata. Workers
 | `#[oxana(resume = false)]` - reset prior-attempt job state on retry | `#[oxana(registry = MyRegistry)]` - choose component registry |
 | `#[oxana(throttle_cost = 2)]` - set per-job throttle cost | `#[oxana(max_retries = 3)]` - set maximum retry attempts |
 | `#[oxana(on_demand)]` - expose the job in the web dashboard for manual enqueueing | `#[oxana(retry_delay = 5)]` - set retry delay in seconds |
+|  | `#[oxana(timeout_ms = 5000)]` - limit each job or batch execution to five seconds |
 |  | `#[oxana(cron(schedule = "*/5 * * * * *", queue = MyQueue))]` - schedule periodic jobs |
 |  | `#[oxana(batch_size = 100, batch_timeout_ms = 500)]` - process jobs in batches |
 
@@ -219,6 +220,8 @@ For job hooks, `Self::...` resolves to the job type. For worker hooks, `Self::..
 On-demand argument templates infer editable placeholders from field types. Numeric primitives and common numeric ID newtypes named `*Id` or `*ID` are prefilled with `0`.
 
 Batch workers use all-or-nothing result semantics: if `process_batch` returns `Ok(())`, every job in the batch is marked successful; if it returns an error or panics, every job in that batch follows the normal retry or failure path. Batch handlers should therefore be idempotent, or should only commit external side effects after the whole batch is ready to succeed.
+
+Execution is unlimited by default. Set `timeout_ms` or implement `Worker::timeout` to limit each attempt, excluding batch collection. On timeout, Oxana drops the worker future and applies the usual retry policy. Zero fails before the worker runs. Blocking code and separately spawned tasks can continue past the limit.
 
 #### Ending or postponing a job from the worker
 

@@ -95,6 +95,13 @@ pub trait Worker<Args: Send + 'static>: Send + Sync {
         );
     }
 
+    /// Time limit for one attempt, shared by all jobs in a batch.
+    /// Defaults to no limit. Batch collection time is excluded.
+    /// A zero limit fails the attempt without polling the worker.
+    fn timeout(&self) -> Option<std::time::Duration> {
+        None
+    }
+
     fn max_retries(&self, _job: &Args) -> u32 {
         2
     }
@@ -164,6 +171,7 @@ pub trait Processable: Send {
     fn len(&self) -> usize;
     fn job_name(&self) -> &'static str;
     fn worker_name(&self) -> &'static str;
+    fn timeout(&self) -> Option<std::time::Duration>;
     fn max_retries(&self, index: usize) -> u32;
     fn retry_delay(&self, index: usize, retries: u32) -> u64;
     fn should_resume(&self) -> bool {
@@ -257,6 +265,10 @@ where
         std::any::type_name::<W>()
     }
 
+    fn timeout(&self) -> Option<std::time::Duration> {
+        self.worker.timeout()
+    }
+
     fn max_retries(&self, index: usize) -> u32 {
         assert_eq!(index, 0, "single job index must be zero");
         self.worker.max_retries(&self.job)
@@ -308,6 +320,10 @@ where
         std::any::type_name::<W>()
     }
 
+    fn timeout(&self) -> Option<std::time::Duration> {
+        self.worker.timeout()
+    }
+
     fn max_retries(&self, index: usize) -> u32 {
         let job = self.jobs.get(index).expect("batch job index out of bounds");
         self.worker.max_retries(job)
@@ -342,6 +358,11 @@ mod processable_tests {
         async fn process(&self, _job: LogJob, _ctx: &JobContext) -> Result<(), Self::Error> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn default_execution_has_no_timeout() {
+        assert_eq!(LogWorker.timeout(), None);
     }
 
     #[test]
@@ -714,7 +735,7 @@ mod tests {
         }
 
         #[derive(oxana::Worker)]
-        #[oxana(batch_size = 25, batch_timeout_ms = 150)]
+        #[oxana(batch_size = 25, batch_timeout_ms = 150, timeout_ms = 5000)]
         struct TestWorkerBatch;
 
         impl TestWorkerBatch {
@@ -732,6 +753,10 @@ mod tests {
         assert_eq!(
             batch_config.timeout(),
             std::time::Duration::from_millis(150)
+        );
+        assert_eq!(
+            oxana::Worker::timeout(&TestWorkerBatch),
+            Some(std::time::Duration::from_secs(5))
         );
     }
 

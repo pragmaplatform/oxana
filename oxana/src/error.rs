@@ -3,6 +3,8 @@
 pub enum OxanaError {
     #[error("Shutdown timeout reached; remaining tasks were cancelled")]
     ShutdownTimeout,
+    #[error("Job timed out after {0:?}")]
+    JobTimeout(std::time::Duration),
     #[error("Generic error: {0}")]
     GenericError(String),
     #[error("Job not found")]

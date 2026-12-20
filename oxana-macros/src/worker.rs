@@ -13,6 +13,7 @@ struct OxanaArgs {
     registry: Option<Path>,
     max_retries: Option<MaxRetries>,
     retry_delay: Option<RetryDelay>,
+    timeout_ms: Option<u64>,
     batch_size: Option<usize>,
     batch_timeout_ms: Option<u64>,
     cron: Option<Cron>,
@@ -138,6 +139,14 @@ fn expand_worker_impl(
         None => quote!(),
     };
 
+    let timeout = args.timeout_ms.map(|ms| {
+        quote! {
+            fn timeout(&self) -> Option<std::time::Duration> {
+                Some(std::time::Duration::from_millis(#ms))
+            }
+        }
+    });
+
     let cron = match &args.cron {
         Some(cron) => expand_cron(cron),
         None => quote!(),
@@ -179,6 +188,8 @@ fn expand_worker_impl(
             #max_retries
 
             #retry_delay
+
+            #timeout
 
             #cron
 
