@@ -410,9 +410,8 @@ pub(crate) async fn process_with_timeout(
     worker: BoxedProcessable,
     job_contexts: Vec<JobContext>,
 ) -> Result<(), WorkerError> {
-    match worker.timeout() {
+    match worker.timeout().filter(|limit| !limit.is_zero()) {
         None => worker.process(job_contexts).await,
-        Some(limit) if limit.is_zero() => Err(OxanaError::JobTimeout(limit).into()),
         Some(limit) => tokio::time::timeout(limit, worker.process(job_contexts))
             .await
             .map_err(|_elapsed| OxanaError::JobTimeout(limit))?,

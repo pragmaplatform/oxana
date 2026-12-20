@@ -96,8 +96,8 @@ pub trait Worker<Args: Send + 'static>: Send + Sync {
     }
 
     /// Time limit for one attempt, shared by all jobs in a batch.
-    /// Defaults to no limit. Batch collection time is excluded.
-    /// A zero limit fails the attempt without polling the worker.
+    /// Batch collection time is excluded. Both `None` (the default) and
+    /// `Some(Duration::ZERO)` disable the timeout.
     fn timeout(&self) -> Option<std::time::Duration> {
         None
     }

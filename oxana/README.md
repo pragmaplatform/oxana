@@ -221,7 +221,7 @@ On-demand argument templates infer editable placeholders from field types. Numer
 
 Batch workers use all-or-nothing result semantics: if `process_batch` returns `Ok(())`, every job in the batch is marked successful; if it returns an error or panics, every job in that batch follows the normal retry or failure path. Batch handlers should therefore be idempotent, or should only commit external side effects after the whole batch is ready to succeed.
 
-Execution is unlimited by default. Set `timeout_ms` or implement `Worker::timeout` to limit each attempt, excluding batch collection. On timeout, Oxana drops the worker future and applies the usual retry policy. Zero fails before the worker runs. Blocking code and separately spawned tasks can continue past the limit.
+Execution is unlimited by default. Set `timeout_ms` or implement `Worker::timeout` to limit each attempt, excluding batch collection. To disable the timeout, set `timeout_ms = 0` or return `None` or `Some(Duration::ZERO)`. On timeout, Oxana drops the worker future and applies the usual retry policy. Blocking code and separately spawned tasks can continue past the limit.
 
 #### Ending or postponing a job from the worker
 

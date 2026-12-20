@@ -106,39 +106,44 @@ async fn drain_stops_a_timed_out_worker() -> TestResult {
     Ok(())
 }
 
-type WorkerContext = ();
-
 #[derive(oxana::Worker)]
+#[oxana(context = CancellationToken)]
 #[oxana(job = WorkerNoopJob, registry = None, timeout_ms = 0, max_retries = 0)]
 #[oxana(batch_size = 2, batch_timeout_ms = 1000)]
-struct ZeroTimeoutWorker;
+struct ZeroTimeoutWorker {
+    completed: CancellationToken,
+}
 
 impl ZeroTimeoutWorker {
     async fn process_batch(
         &self,
-        _jobs: Vec<oxana::BatchItem<WorkerNoopJob>>,
+        jobs: Vec<oxana::BatchItem<WorkerNoopJob>>,
     ) -> Result<(), oxana::BoxError> {
-        panic!("zero timeout must not poll the handler");
+        assert_eq!(jobs.len(), 2);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        self.completed.cancel();
+        Ok(())
     }
 }
 
 #[tokio::test]
-async fn zero_timeout_fails_the_whole_batch_without_polling() -> TestResult {
+async fn zero_timeout_disables_the_batch_execution_limit() -> TestResult {
     let storage = oxana::Storage::builder()
         .namespace(random_string())
         .build_from_pool(setup())?;
+    let completed = CancellationToken::new();
     let runtime = storage
-        .runtime(())
+        .runtime(completed.clone())
         .queue_with_concurrency::<QueueOne>(2)
         .worker::<ZeroTimeoutWorker, WorkerNoopJob>()
-        .failure_reporter(|report| assert_eq!(report.metadata.batch_size, 2))
         .exit_when_processed(2);
     storage.enqueue(QueueOne, WorkerNoopJob {}).await?;
     storage.enqueue(QueueOne, WorkerNoopJob {}).await?;
 
     let stats = tokio::time::timeout(Duration::from_secs(5), runtime.run()).await??;
-    assert_eq!(stats.panicked, 0);
-    assert_eq!(stats.failed, 2);
-    assert_eq!(storage.dead_count().await?, 2);
+    assert!(completed.is_cancelled());
+    assert_eq!(stats.succeeded, 2);
+    assert_eq!(stats.failed, 0);
+    assert_eq!(storage.dead_count().await?, 0);
     Ok(())
 }
