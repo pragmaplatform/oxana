@@ -52,9 +52,6 @@ pub fn derive_queue(input: TokenStream) -> TokenStream {
 ///         Some(self.cost)
 ///     }
 /// }
-///
-/// #[derive(oxana::Worker)]
-/// struct TestWorker;
 /// ```
 #[proc_macro_error]
 #[proc_macro_derive(Job, attributes(oxana))]
@@ -64,21 +61,27 @@ pub fn derive_job(input: TokenStream) -> TokenStream {
     expand_derive_job(input).into()
 }
 
-/// Generates impl for `oxana::Worker`.
+/// Implements `Worker` and `FromContext` and boxes the handler's future.
 ///
-/// Example usage:
+/// Use a unit struct for a stateless worker or a `ctx: oxana::Context<App>`
+/// field with `context = App`. Batch workers implement `process_batch` and
+/// specify both `batch_size` and `batch_timeout_ms`.
+///
 /// ```ignore
-/// #[derive(oxana::Worker)]
-/// #[oxana(max_retries = 3)]
-/// #[oxana(batch_size = 10, batch_timeout_ms = 500)]
-/// struct TestWorkerUniqueId;
+/// struct MailWorker { ctx: oxana::Context<App> }
+///
+/// #[oxana::worker(context = App, max_retries = 3)]
+/// impl MailWorker {
+///     async fn process(&self, job: MailJob, ctx: &oxana::JobContext) -> Result<(), oxana::BoxError> {
+///         self.ctx.send(job).await
+///     }
+/// }
 /// ```
 #[proc_macro_error]
-#[proc_macro_derive(Worker, attributes(oxana))]
-pub fn derive_worker(input: TokenStream) -> TokenStream {
-    let input = parse_macro_input!(input as DeriveInput);
-
-    expand_derive_worker(input).into()
+#[proc_macro_attribute]
+pub fn worker(args: TokenStream, input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as syn::ItemImpl);
+    expand_worker(args.into(), input).into()
 }
 
 /// Helper to define a component registry.

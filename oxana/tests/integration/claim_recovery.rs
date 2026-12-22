@@ -44,12 +44,11 @@ struct State {
 struct RecoveryWorker(Arc<State>);
 
 impl oxana::FromContext<Arc<State>> for RecoveryWorker {
-    fn from_context(state: &Arc<State>) -> Self {
+    fn from_context(state: &oxana::Context<Arc<State>>) -> Self {
         Self(Arc::clone(state))
     }
 }
 
-#[async_trait::async_trait]
 impl oxana::Worker<RecoveryJob> for RecoveryWorker {
     type Error = std::io::Error;
 
@@ -590,11 +589,10 @@ struct FailureJob {
 impl oxana::Job for FailureJob {}
 struct FailureWorker(bool);
 impl oxana::FromContext<bool> for FailureWorker {
-    fn from_context(fail: &bool) -> Self {
-        Self(*fail)
+    fn from_context(fail: &oxana::Context<bool>) -> Self {
+        Self(**fail)
     }
 }
-#[async_trait::async_trait]
 impl oxana::Worker<FailureJob> for FailureWorker {
     type Error = std::io::Error;
     async fn process(&self, _: FailureJob, _: &oxana::JobContext) -> Result<(), Self::Error> {
@@ -614,11 +612,10 @@ impl oxana::Worker<FailureJob> for FailureWorker {
 
 struct DeletedJobWorker(Arc<State>);
 impl oxana::FromContext<Arc<State>> for DeletedJobWorker {
-    fn from_context(state: &Arc<State>) -> Self {
+    fn from_context(state: &oxana::Context<Arc<State>>) -> Self {
         Self(Arc::clone(state))
     }
 }
-#[async_trait::async_trait]
 impl oxana::Worker<RecoveryJob> for DeletedJobWorker {
     type Error = std::io::Error;
     async fn process(&self, job: RecoveryJob, ctx: &oxana::JobContext) -> Result<(), Self::Error> {

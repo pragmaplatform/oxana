@@ -103,7 +103,7 @@ impl Storage {
     /// Starts configuring a typed worker runtime for this storage.
     pub fn runtime<DT>(&self, ctx: DT) -> RuntimeBuilder<DT>
     where
-        DT: Clone + Send + Sync + 'static,
+        DT: Send + Sync + 'static,
     {
         let mut storage = self.clone();
         storage.internal = self.internal.for_new_process();

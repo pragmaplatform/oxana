@@ -11,11 +11,9 @@ struct MissingTimeoutJob {
     value: String,
 }
 
-#[derive(oxana::Worker)]
-#[oxana(registry = None)]
-#[oxana(batch_size = 2)]
 struct MissingTimeoutWorker;
 
+#[oxana::worker(registry = None, batch_size = 2)]
 impl MissingTimeoutWorker {
     async fn process_batch(
         &self,

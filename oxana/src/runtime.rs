@@ -6,7 +6,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::config::{Config, ErrorFormatterFn, RetryDelayOverrideFn, RuntimeSettings};
-use crate::context::ContextValue;
+use crate::context::Context;
 use crate::drainer::{self, DrainStats};
 use crate::error::OxanaError;
 use crate::failure::{FailureReporterFn, WorkerFailureReport};
@@ -23,24 +23,27 @@ const MAX_PREFETCH: usize = 32;
 
 pub struct RuntimeBuilder<DT>
 where
-    DT: Clone + Send + Sync + 'static,
+    DT: 'static,
 {
     storage: Storage,
     config: Config<DT>,
     settings: RuntimeSettings,
-    ctx: ContextValue<DT>,
+    ctx: Context<DT>,
 }
 
 impl<DT> RuntimeBuilder<DT>
 where
-    DT: Clone + Send + Sync + 'static,
+    DT: 'static,
 {
-    pub(crate) fn new(storage: Storage, ctx: DT) -> Self {
+    pub(crate) fn new(storage: Storage, ctx: DT) -> Self
+    where
+        DT: Send + Sync,
+    {
         Self {
             storage,
             config: Config::new(),
             settings: RuntimeSettings::new(),
-            ctx: ContextValue::new(ctx),
+            ctx: Context::new(ctx),
         }
     }
 
@@ -581,7 +584,7 @@ impl<DT> Runtime<DT> {
 
     pub(crate) fn spawn(self: &Arc<Self>, future: impl Future<Output = ()> + Send + 'static)
     where
-        DT: Send + Sync + 'static,
+        DT: 'static,
     {
         use futures::FutureExt;
         // TaskTracker waits for completion but does not propagate panics.

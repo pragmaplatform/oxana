@@ -19,12 +19,11 @@ impl oxana::Job for Cancellable {
 struct WaitForCancellation(Arc<Notify>);
 
 impl oxana::FromContext<Arc<Notify>> for WaitForCancellation {
-    fn from_context(started: &Arc<Notify>) -> Self {
+    fn from_context(started: &oxana::Context<Arc<Notify>>) -> Self {
         Self(Arc::clone(started))
     }
 }
 
-#[async_trait::async_trait]
 impl oxana::Worker<Cancellable> for WaitForCancellation {
     type Error = oxana::BoxError;
 

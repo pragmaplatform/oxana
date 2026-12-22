@@ -32,12 +32,11 @@ impl oxana::Job for MetricSuccessJob {}
 struct MetricSuccessWorker;
 
 impl oxana::FromContext<()> for MetricSuccessWorker {
-    fn from_context(_ctx: &()) -> Self {
+    fn from_context(_ctx: &oxana::Context<()>) -> Self {
         Self
     }
 }
 
-#[async_trait::async_trait]
 impl oxana::Worker<MetricSuccessJob> for MetricSuccessWorker {
     type Error = WorkerError;
 
@@ -60,12 +59,11 @@ impl oxana::Job for MetricFailJob {}
 struct MetricFailWorker;
 
 impl oxana::FromContext<()> for MetricFailWorker {
-    fn from_context(_ctx: &()) -> Self {
+    fn from_context(_ctx: &oxana::Context<()>) -> Self {
         Self
     }
 }
 
-#[async_trait::async_trait]
 impl oxana::Worker<MetricFailJob> for MetricFailWorker {
     type Error = WorkerError;
 
@@ -89,7 +87,7 @@ impl oxana::Job for MetricPanicJob {}
 struct MetricPanicWorker;
 
 impl oxana::FromContext<()> for MetricPanicWorker {
-    fn from_context(_ctx: &()) -> Self {
+    fn from_context(_ctx: &oxana::Context<()>) -> Self {
         Self
     }
 }
@@ -104,12 +102,11 @@ impl oxana::Job for MetricBatchJob {}
 struct MetricBatchWorker;
 
 impl oxana::FromContext<()> for MetricBatchWorker {
-    fn from_context(_ctx: &()) -> Self {
+    fn from_context(_ctx: &oxana::Context<()>) -> Self {
         Self
     }
 }
 
-#[async_trait::async_trait]
 impl oxana::Worker<MetricBatchJob> for MetricBatchWorker {
     type Error = WorkerError;
 
@@ -127,7 +124,6 @@ impl oxana::Worker<MetricBatchJob> for MetricBatchWorker {
     }
 }
 
-#[async_trait::async_trait]
 impl oxana::Worker<MetricPanicJob> for MetricPanicWorker {
     type Error = WorkerError;
 

@@ -17,7 +17,7 @@ struct WorkerContext {}
 mod demo {
     pub(crate) mod crm {
         pub(crate) mod customers {
-            use crate::{ComponentRegistry, WorkerContext, WorkerError};
+            use crate::{ComponentRegistry, WorkerError};
             use serde::{Deserialize, Serialize};
 
             #[derive(Debug, Serialize, Deserialize, oxana::Job)]
@@ -26,10 +26,9 @@ mod demo {
                 pub(crate) duration_ms: u64,
             }
 
-            #[derive(oxana::Worker)]
-            #[oxana(max_retries = 0)]
             struct SyncCustomerProfileWorker;
 
+            #[oxana::worker(max_retries = 0)]
             impl SyncCustomerProfileWorker {
                 async fn process(
                     &self,
@@ -45,7 +44,7 @@ mod demo {
 
     pub(crate) mod billing {
         pub(crate) mod invoices {
-            use crate::{ComponentRegistry, WorkerContext, WorkerError};
+            use crate::{ComponentRegistry, WorkerError};
             use serde::{Deserialize, Serialize};
 
             #[derive(Debug, Serialize, Deserialize, oxana::Job)]
@@ -54,10 +53,9 @@ mod demo {
                 pub(crate) duration_ms: u64,
             }
 
-            #[derive(oxana::Worker)]
-            #[oxana(max_retries = 0)]
             struct GenerateInvoiceWorker;
 
+            #[oxana::worker(max_retries = 0)]
             impl GenerateInvoiceWorker {
                 async fn process(
                     &self,
@@ -73,7 +71,7 @@ mod demo {
 
     pub(crate) mod messaging {
         pub(crate) mod receipts {
-            use crate::{ComponentRegistry, WorkerContext, WorkerError};
+            use crate::{ComponentRegistry, WorkerError};
             use serde::{Deserialize, Serialize};
 
             #[derive(Debug, Serialize, Deserialize, oxana::Job)]
@@ -81,10 +79,9 @@ mod demo {
                 pub(crate) duration_ms: u64,
             }
 
-            #[derive(oxana::Worker)]
-            #[oxana(max_retries = 0)]
             struct SendReceiptEmailWorker;
 
+            #[oxana::worker(max_retries = 0)]
             impl SendReceiptEmailWorker {
                 async fn process(
                     &self,
@@ -100,17 +97,15 @@ mod demo {
 
     pub(crate) mod maintenance {
         pub(crate) mod cleanup {
-            use crate::{ComponentRegistry, DefaultQueue, WorkerContext, WorkerError};
+            use crate::{ComponentRegistry, DefaultQueue, WorkerError};
             use serde::{Deserialize, Serialize};
 
             #[derive(Debug, Serialize, Deserialize, oxana::Job)]
             pub(crate) struct CleanupExpiredSessionsJob {}
 
-            #[derive(oxana::Worker)]
-            #[oxana(max_retries = 0)]
-            #[oxana(cron(schedule = "*/30 * * * * *", queue = DefaultQueue))]
             struct CleanupExpiredSessionsWorker;
 
+            #[oxana::worker(max_retries = 0, cron(schedule = "*/30 * * * * *", queue = DefaultQueue))]
             impl CleanupExpiredSessionsWorker {
                 async fn process(
                     &self,
@@ -124,7 +119,7 @@ mod demo {
         }
 
         pub(crate) mod progress {
-            use crate::{ComponentRegistry, WorkerContext, WorkerError};
+            use crate::{ComponentRegistry, WorkerError};
             use serde::{Deserialize, Serialize};
 
             #[derive(Debug, Serialize, Deserialize, oxana::Job)]
@@ -133,10 +128,9 @@ mod demo {
                 pub(crate) duration_s: i64,
             }
 
-            #[derive(oxana::Worker)]
-            #[oxana(max_retries = 0)]
             struct LongRunningProgressWorker;
 
+            #[oxana::worker(max_retries = 0)]
             impl LongRunningProgressWorker {
                 async fn process(
                     &self,

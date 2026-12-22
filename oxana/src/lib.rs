@@ -112,7 +112,7 @@ pub mod prometheus;
 #[cfg(test)]
 mod test_helper;
 
-pub use crate::context::JobContext;
+pub use crate::context::{Context, JobContext};
 pub use crate::drainer::DrainStats;
 pub use crate::error::OxanaError;
 pub use crate::failure::{
@@ -147,4 +147,4 @@ pub use crate::worker_registry::{
 pub use registry::*;
 
 #[cfg(feature = "macros")]
-pub use oxana_macros::{Job, Queue, Registry, Worker};
+pub use oxana_macros::{Job, Queue, Registry, worker};

@@ -1,7 +1,7 @@
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{Config, RuntimeSettings};
-use crate::context::ContextValue;
+use crate::context::Context;
 use crate::error::OxanaError;
 use crate::job_control::{JobControl, job_control};
 use crate::job_state::JobState;
@@ -43,11 +43,11 @@ pub async fn drain<DT>(
     storage: &Storage,
     config: &Config<DT>,
     settings: &RuntimeSettings,
-    ctx: ContextValue<DT>,
+    ctx: Context<DT>,
     queue: impl Queue,
 ) -> Result<DrainStats, OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     let queue_key = queue.key();
     // Each drain owns its process record and processing list, even when other
@@ -97,11 +97,11 @@ async fn drain_queue<DT>(
     storage: &Storage,
     config: &Config<DT>,
     settings: &RuntimeSettings,
-    ctx: ContextValue<DT>,
+    ctx: Context<DT>,
     queue_key: &str,
 ) -> Result<DrainStats, OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     let mut stats = DrainStats::default();
 
@@ -123,11 +123,11 @@ async fn process_job<DT>(
     storage: &Storage,
     config: &Config<DT>,
     settings: &RuntimeSettings,
-    ctx: ContextValue<DT>,
+    ctx: Context<DT>,
     job_id: JobId,
 ) -> Result<ProcessJobResult, OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     let mut envelope = match storage.internal.get_job(&job_id).await? {
         Some(envelope) => envelope,
@@ -136,7 +136,7 @@ where
 
     let job = config
         .registry
-        .build(&envelope.job.name, envelope.job.args.clone(), &ctx.0)?;
+        .build(&envelope.job.name, envelope.job.args.clone(), &ctx)?;
 
     let should_resume = job.should_resume();
     if !should_resume {

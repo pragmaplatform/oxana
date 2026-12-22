@@ -16,9 +16,9 @@ struct OneSecJob {
     id: usize,
 }
 
-#[derive(oxana::Worker)]
 struct OneSecWorker;
 
+#[oxana::worker]
 impl OneSecWorker {
     async fn process(&self, job: OneSecJob, _ctx: &oxana::JobContext) -> Result<(), WorkerError> {
         println!("job {} started", job.id);

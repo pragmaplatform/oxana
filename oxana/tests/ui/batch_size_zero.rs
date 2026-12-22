@@ -11,11 +11,9 @@ struct ZeroBatchSizeJob {
     value: String,
 }
 
-#[derive(oxana::Worker)]
-#[oxana(registry = None)]
-#[oxana(batch_size = 0, batch_timeout_ms = 100)]
 struct ZeroBatchSizeWorker;
 
+#[oxana::worker(registry = None, batch_size = 0, batch_timeout_ms = 100)]
 impl ZeroBatchSizeWorker {
     async fn process_batch(
         &self,

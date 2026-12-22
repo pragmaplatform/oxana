@@ -22,10 +22,9 @@ impl oxana::Job for NoopJob {}
 #[derive(Clone)]
 struct State;
 
-#[derive(oxana::Worker)]
-#[oxana(context = State, error = std::io::Error, registry = None)]
 struct Noop;
 
+#[oxana::worker(registry = None)]
 impl Noop {
     async fn process(&self, job: NoopJob, _: &JobContext) -> Result<(), std::io::Error> {
         if job.sent_ns != 0 {
@@ -36,11 +35,14 @@ impl Noop {
     }
 }
 
-#[derive(oxana::Worker)]
-#[oxana(context = State, error = std::io::Error, registry = None, job = NoopJob,
-        batch_size = 50, batch_timeout_ms = 10)]
 struct BatchNoop;
 
+#[oxana::worker(
+    registry = None,
+    job = NoopJob,
+    batch_size = 50,
+    batch_timeout_ms = 10,
+)]
 impl BatchNoop {
     async fn process_batch(
         &self,

@@ -1,6 +1,6 @@
 [package]
 name = "oxana-web"
-version = "2.9.2"
+version = "3.0.0"
 edition = "2024"
 rust-version.workspace = true
 license = "MIT"
@@ -27,7 +27,6 @@ urlencoding = "2"
 uuid = { version = "^1.29", features = ["v4"] }
 
 [dev-dependencies]
-async-trait = "0.1"
 oxana = { path = "../oxana", default-features = false, features = [
     "registry",
 ] }

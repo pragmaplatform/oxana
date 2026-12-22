@@ -15,7 +15,7 @@ Retries and crash recovery can run a job more than once, so handlers should be i
 
 | Feature | Behavior |
 | --- | --- |
-| Jobs and workers | Derive or implement the job and worker traits. Workers receive per-job metadata and can share application state. |
+| Jobs and workers | Use `#[derive(oxana::Job)]` and `#[oxana::worker]` or implement the traits manually. Workers receive per-job metadata and can share application state. |
 | Runtime | Recover interrupted jobs using heartbeats. Configure polling and graceful shutdown. Drain one queue or exit after processing a set number of jobs. |
 | Retries | Configure retry limits and backoff. Return `Snooze` to postpone a job without using a retry or `Terminal` to move it directly to the dead queue. |
 | Scheduling | Enqueue now, after a delay, or at a specific time. Run cron jobs on static queues and expose jobs for on-demand runs. |
@@ -34,13 +34,12 @@ Retries and crash recovery can run a job more than once, so handlers should be i
 
 ## Quick Start
 
-Start with Rust 1.89 or newer and a running Redis instance. Add these dependencies to a new binary project.
+Start with Rust 1.89 or newer and a running Redis instance. For this 3.0 preview, point a new binary project at the `oxana` crate in your checkout.
 
 ```bash
-cargo add oxana@2.9.2 --features registry
+cargo add oxana --path /path/to/checkout/oxana --features registry
 cargo add serde --features derive
 cargo add tokio --features macros,rt-multi-thread
-cargo add async-trait
 ```
 
 Set `REDIS_URL` to point to your Redis instance.
@@ -58,25 +57,27 @@ use serde::{Deserialize, Serialize};
 #[derive(oxana::Registry)]
 struct ComponentRegistry(oxana::ComponentRegistry<MyContext>);
 
-#[derive(Debug, Clone)]
-struct MyContext {}
+struct MyContext {
+    label: String,
+}
 
 #[derive(Debug, Serialize, Deserialize, oxana::Job)]
 struct MyJob {
     data: String,
 }
 
-#[derive(oxana::Worker)]
-#[oxana(context = MyContext)]
-struct MyWorker;
+struct MyWorker {
+    ctx: oxana::Context<MyContext>,
+}
 
+#[oxana::worker(context = MyContext)]
 impl MyWorker {
     async fn process(
         &self,
         job: MyJob,
         _ctx: &oxana::JobContext,
     ) -> Result<(), oxana::BoxError> {
-        println!("Processing: {}", job.data);
+        println!("{}: {}", self.ctx.label, job.data);
         Ok(())
     }
 }
@@ -89,7 +90,7 @@ struct MyQueue;
 async fn main() -> Result<(), oxana::OxanaError> {
     let storage = Storage::from_env()?;
     let runtime = storage
-        .runtime(MyContext {})
+        .runtime(MyContext { label: "Processing".into() })
         .register::<ComponentRegistry>();
 
     storage.enqueue(MyQueue, MyJob { data: "hello".into() }).await?;
@@ -157,7 +158,7 @@ The `oxana-web` crate includes the dashboard and its assets. Add it to your Axum
 use oxana_web::OxanaWebState;
 
 let runtime = storage
-    .runtime(MyContext {})
+    .runtime(MyContext { label: "Processing".into() })
     .register::<ComponentRegistry>();
 let catalog = runtime.catalog();
 
@@ -196,19 +197,21 @@ For monitoring through MCP clients, use the separate [oxana-mcp crate](https://g
 
 ### Jobs and Workers
 
-Jobs carry the data that gets enqueued and define enqueue-time metadata. Workers define the processing logic for jobs. Use the `#[derive(oxana::Job)]` and `#[derive(oxana::Worker)]` macros or implement the traits manually.
+Jobs carry the data that gets enqueued and define enqueue-time metadata. Workers define the processing logic for jobs. Derive `oxana::Job` on the payload. Put `#[oxana::worker]` on the inherent impl containing `async fn process` or `async fn process_batch`. The macro infers the job and error types from the signature and boxes the handler future. Method attributes such as `#[tracing::instrument(skip_all)]` stay on the handler.
+
+Combine execution options in one attribute, for example `#[oxana::worker(max_retries = 3, timeout_ms = 5000)]`. Keep persisted names such as `#[oxana(name = "send.email")]` on the job.
 
 | `Job` attributes (enqueue-time) | `Worker` attributes (execution-time) |
 | --- | --- |
-| `#[oxana(unique_id = "worker_{id}")]` - define unique job identifiers | `#[oxana(job = MyJob)]` - override inferred `FooWorker` -> `FooJob` binding |
-| `#[oxana(on_conflict = Skip)]` - handle unique job conflicts (Skip or Replace) | `#[oxana(context = MyContext)]` - set worker context type |
-| `#[oxana(resurrect = false)]` - disable crash resurrection for this job type | `#[oxana(error = MyError)]` - set worker error type |
-| `#[oxana(resume = false)]` - reset prior-attempt job state on retry | `#[oxana(registry = MyRegistry)]` - choose component registry |
-| `#[oxana(throttle_cost = 2)]` - set per-job throttle cost | `#[oxana(max_retries = 3)]` - set maximum retry attempts |
-| `#[oxana(on_demand)]` - expose the job in the web dashboard for manual enqueueing | `#[oxana(retry_delay = 5)]` - set retry delay in seconds |
-|  | `#[oxana(timeout_ms = 5000)]` - limit each job or batch execution to five seconds |
-|  | `#[oxana(cron(schedule = "*/5 * * * * *", queue = MyQueue))]` - schedule periodic jobs |
-|  | `#[oxana(batch_size = 100, batch_timeout_ms = 500)]` - process jobs in batches |
+| `#[oxana(unique_id = "worker_{id}")]` - define unique job identifiers | `#[oxana::worker(job = MyJob)]` - specify the job when using a batch type alias |
+| `#[oxana(on_conflict = Skip)]` - handle unique job conflicts (Skip or Replace) | `#[oxana::worker(context = MyContext)]` - set worker context type |
+| `#[oxana(resurrect = false)]` - disable crash resurrection for this job type | `#[oxana::worker(error = MyError)]` - specify the error for a result type alias |
+| `#[oxana(resume = false)]` - reset prior-attempt job state on retry | `#[oxana::worker(registry = MyRegistry)]` - choose component registry |
+| `#[oxana(throttle_cost = 2)]` - set per-job throttle cost | `#[oxana::worker(max_retries = 3)]` - set maximum retry attempts |
+| `#[oxana(on_demand)]` - expose the job in the web dashboard for manual enqueueing | `#[oxana::worker(retry_delay = 5)]` - set retry delay in seconds |
+|  | `#[oxana::worker(timeout_ms = 5000)]` - limit each job or batch execution to five seconds |
+|  | `#[oxana::worker(cron(schedule = "*/5 * * * * *", queue = MyQueue))]` - schedule periodic jobs |
+|  | `#[oxana::worker(batch_size = 100, batch_timeout_ms = 500)]` - process jobs in batches |
 
 Cron jobs require a static queue and a job type that deserializes from `{}`.
 They may define a `unique_id` to prevent overlapping occurrences. Their conflict strategy
@@ -221,11 +224,11 @@ On-demand argument templates infer editable placeholders from field types. Numer
 
 Batch workers use all-or-nothing result semantics: if `process_batch` returns `Ok(())`, every job in the batch is marked successful; if it returns an error or panics, every job in that batch follows the normal retry or failure path. Batch handlers should therefore be idempotent, or should only commit external side effects after the whole batch is ready to succeed.
 
-Execution is unlimited by default. Set `timeout_ms` or implement `Worker::timeout` to limit each attempt, excluding batch collection. To disable the timeout, set `timeout_ms = 0` or return `None` or `Some(Duration::ZERO)`. On timeout, Oxana drops the worker future and applies the usual retry policy. Blocking code and separately spawned tasks can continue past the limit.
+Execution is unlimited by default. Set `timeout_ms`, use `timeout = Self::timeout` with a method returning `Option<Duration>`, or implement `Worker::timeout` manually to limit each attempt, excluding batch collection. To disable the timeout, set `timeout_ms = 0` or return `None` or `Some(Duration::ZERO)`. On timeout, Oxana drops the worker future and applies the usual retry policy. Blocking code and separately spawned tasks can continue past the limit.
 
 #### Ending or postponing a job from the worker
 
-Two marker errors let a worker override the retry policy for one run. Return them directly (with the default `BoxError`) or as the `source` of your own error type; Oxana checks the whole source chain.
+Two marker errors let a worker override the retry policy for one run. Return them directly (with `BoxError`) or as the `source` of your own error type; Oxana checks the whole source chain.
 
 - `oxana::Terminal(reason)` sends the job straight to the dead queue on this run, whatever `max_retries` says, with the formatted error (including `reason`) stored on the job.
 - `oxana::Snooze(duration)` schedules the same job (same id, same retry count, saved state kept) to run again after `duration`, without spending a retry and without reporting a failure.
@@ -284,7 +287,7 @@ Queue attributes:
 
 ### Component Registry
 
-With the `registry` feature enabled, derives register components with their selected registry. Use `#[derive(oxana::Registry)]` to define the registry and `storage.runtime(ctx).register::<ComponentRegistry>()` to add its components to a typed runtime. Without this feature, register queues and workers explicitly with `.queue::<MyQueue>()` and `.worker::<MyWorker, MyJob>()`.
+With the `registry` feature enabled, macros register components with their selected registry. Use `#[derive(oxana::Registry)]` to define the registry and `storage.runtime(ctx).register::<ComponentRegistry>()` to add its components to a typed runtime. Without this feature, register queues and workers explicitly with `.queue::<MyQueue>()` and `.worker::<MyWorker, MyJob>()`.
 
 ### Storage
 
@@ -338,7 +341,9 @@ shutdown after a persistent acquisition failure. Execution remains at least once
 
 Application context and job context have separate roles. Pass shared application resources, such as database pools and configuration, to `storage.runtime(app_context)`.
 
-The `Worker` derive supports unit or empty workers, and workers with exactly one named field of the context type, which receives a clone of the context. For other layouts, implement `Worker<Args>` and `FromContext<C>` manually instead of using the derive.
+For a stateless worker, declare a unit struct and use `#[oxana::worker]`. For shared state, declare a `ctx: oxana::Context<App>` field and use `#[oxana::worker(context = App)]`. The runtime stores one `App: Send + Sync + 'static`. Each worker gets a cloned handle that dereferences to `App`, so `self.ctx.pool` works without a cast. The application state does not need to implement `Clone`.
+
+For custom layouts, implement `Worker<Args>` and `FromContext<App>` manually. The constructor receives `&oxana::Context<App>`. Manual worker methods can use native `async fn` and must produce `Send` futures.
 
 Each execution also receives a `JobContext` with job metadata and persistent state.
 
@@ -433,7 +438,7 @@ At the deadline, unfinished asynchronous tasks are cancelled and interrupted job
 
 ### Error and Panic Reporting
 
-Library operations return `OxanaError`. Set a worker's associated error type with `#[oxana(error = MyError)]`; otherwise the derive uses `oxana::BoxError`. Custom error types must satisfy `IntoWorkerError + Send + Sync + 'static`; types implementing `std::error::Error + Send + Sync + 'static` meet that requirement automatically.
+Library operations return `OxanaError`. The worker macro uses `E` from `Result<(), E>`. For a result alias, it defaults to `oxana::BoxError` unless you set `#[oxana::worker(error = MyError)]`. Custom error types must satisfy `IntoWorkerError + Send + Sync + 'static`; types implementing `std::error::Error + Send + Sync + 'static` meet that requirement automatically.
 
 Worker errors use their `Debug` representation by default so error types that capture backtraces
 can include them in the dashboard. Applications can override the stored representation when needed:

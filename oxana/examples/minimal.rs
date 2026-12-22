@@ -7,19 +7,23 @@ struct ComponentRegistry(oxana::ComponentRegistry<WorkerContext>);
 #[derive(Debug, thiserror::Error)]
 enum WorkerError {}
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
-struct WorkerContext {}
+struct WorkerContext {
+    label: String,
+}
 
 #[derive(Debug, Serialize, Deserialize, oxana::Job)]
 struct TestJob {
     sleep_s: u64,
 }
 
-#[derive(oxana::Worker)]
-struct TestWorker;
+struct TestWorker {
+    ctx: oxana::Context<WorkerContext>,
+}
 
+#[oxana::worker(context = WorkerContext)]
 impl TestWorker {
     async fn process(&self, job: TestJob, _ctx: &oxana::JobContext) -> Result<(), WorkerError> {
+        println!("{} sleeping for {}s", self.ctx.label, job.sleep_s);
         tokio::time::sleep(std::time::Duration::from_secs(job.sleep_s)).await;
         Ok(())
     }
@@ -36,7 +40,9 @@ pub async fn main() -> Result<(), oxana::OxanaError> {
         .with(EnvFilter::from_default_env())
         .init();
 
-    let ctx = WorkerContext {};
+    let ctx = WorkerContext {
+        label: "Example".into(),
+    };
     let storage = oxana::Storage::builder().build_from_env()?;
     let runtime = storage
         .runtime(ctx)

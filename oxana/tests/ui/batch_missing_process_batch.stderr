@@ -1,0 +1,5 @@
+error: missing async fn process_batch
+  --> tests/ui/batch_missing_process_batch.rs:17:6
+   |
+17 | impl MissingProcessBatchWorker {}
+   |      ^^^^^^^^^^^^^^^^^^^^^^^^^

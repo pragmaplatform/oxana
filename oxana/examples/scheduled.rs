@@ -17,9 +17,9 @@ struct TestJob {
     label: String,
 }
 
-#[derive(oxana::Worker)]
 struct TestWorker;
 
+#[oxana::worker]
 impl TestWorker {
     async fn process(&self, job: TestJob, _ctx: &oxana::JobContext) -> Result<(), WorkerError> {
         tracing::info!("Processing job: {}", job.label);

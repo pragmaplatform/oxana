@@ -42,7 +42,7 @@ pub async fn run<DT>(
     envelope: &mut JobEnvelope,
 ) -> Result<ExecutionOutcome, OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     run_batch(config, worker, std::slice::from_mut(envelope)).await
 }
@@ -53,7 +53,7 @@ pub async fn run_batch<DT>(
     envelopes: &mut [JobEnvelope],
 ) -> Result<ExecutionOutcome, OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     if envelopes.is_empty() {
         return Ok(ExecutionOutcome {
@@ -199,7 +199,7 @@ async fn finish_batch_result<DT>(
     names: ExecutionNames,
 ) -> WorkerResultKind
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     let ProcessResult { result, sentry_hub } = process_result;
     match result {
@@ -439,7 +439,7 @@ async fn handle_err<DT>(
     max_retries: u32,
 ) -> Result<(), OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     if envelope.meta.retries < max_retries {
         config

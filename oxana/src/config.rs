@@ -179,7 +179,7 @@ impl<DT> Config<DT> {
     where
         W: Worker<A> + FromContext<DT> + 'static,
         A: Job + serde::de::DeserializeOwned + Send + 'static,
-        DT: Clone + Send + Sync + 'static,
+        DT: 'static,
     {
         let name = A::name().to_string();
         let factory = worker_registry::job_factory::<W, A, DT>;
@@ -338,12 +338,11 @@ mod tests {
     macro_rules! impl_test_worker {
         ($worker:ty, $job:ty) => {
             impl oxana::FromContext<()> for $worker {
-                fn from_context(_ctx: &()) -> Self {
+                fn from_context(_ctx: &crate::Context<()>) -> Self {
                     Self
                 }
             }
 
-            #[async_trait::async_trait]
             impl oxana::Worker<$job> for $worker {
                 type Error = WorkerError;
 
@@ -448,21 +447,22 @@ mod tests {
             "value": "hello",
         });
 
+        let ctx = crate::Context::new(());
         let canonical = config
             .registry
-            .build(PlainJob::name(), job.clone(), &())
+            .build(PlainJob::name(), job.clone(), &ctx)
             .expect("canonical job name should build");
         assert_eq!(canonical.len(), 1);
 
         let legacy = config
             .registry
-            .build(std::any::type_name::<PlainWorker>(), job.clone(), &())
+            .build(std::any::type_name::<PlainWorker>(), job.clone(), &ctx)
             .expect("legacy worker name should build");
         assert_eq!(legacy.len(), 1);
 
         let batch = config
             .registry
-            .build_batch(std::any::type_name::<PlainWorker>(), vec![job], &())
+            .build_batch(std::any::type_name::<PlainWorker>(), vec![job], &ctx)
             .expect("legacy worker name should build a batch");
         assert_eq!(batch.job.expect("batch should contain one job").len(), 1);
 
@@ -494,12 +494,11 @@ mod tests {
         struct CronCompatWorker;
 
         impl oxana::FromContext<()> for CronCompatWorker {
-            fn from_context(_ctx: &()) -> Self {
+            fn from_context(_ctx: &crate::Context<()>) -> Self {
                 Self
             }
         }
 
-        #[async_trait::async_trait]
         impl oxana::Worker<CronCompatJob> for CronCompatWorker {
             type Error = WorkerError;
 
@@ -551,7 +550,7 @@ mod tests {
             .build(
                 std::any::type_name::<CronCompatWorker>(),
                 serde_json::json!({}),
-                &(),
+                &crate::Context::new(()),
             )
             .expect("legacy cron worker name should build");
         assert_eq!(legacy.len(), 1);
@@ -592,13 +591,12 @@ mod tests {
         struct DynamicCronWorker;
 
         impl oxana::FromContext<()> for DynamicCronWorker {
-            fn from_context(_ctx: &()) -> Self {
+            fn from_context(_ctx: &crate::Context<()>) -> Self {
                 WORKER_BUILDS.fetch_add(1, Ordering::Relaxed);
                 Self
             }
         }
 
-        #[async_trait::async_trait]
         impl oxana::Worker<DynamicCronJob> for DynamicCronWorker {
             type Error = WorkerError;
 

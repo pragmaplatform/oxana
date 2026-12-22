@@ -1159,7 +1159,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "oxana"
-version = "2.9.2"
+version = "3.0.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1190,7 +1190,7 @@ dependencies = [
 
 [[package]]
 name = "oxana-macros"
-version = "2.9.2"
+version = "3.0.0"
 dependencies = [
  "darling",
  "heck",
@@ -1202,7 +1202,7 @@ dependencies = [
 
 [[package]]
 name = "oxana-mcp"
-version = "2.9.2"
+version = "3.0.0"
 dependencies = [
  "axum",
  "chrono",
@@ -1217,11 +1217,10 @@ dependencies = [
 
 [[package]]
 name = "oxana-web"
-version = "2.9.2"
+version = "3.0.0"
 dependencies = [
  "askama",
  "askama_web",
- "async-trait",
  "axum",
  "chrono",
  "oxana",

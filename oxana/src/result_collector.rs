@@ -73,7 +73,7 @@ pub async fn run<DT>(
     stats: Arc<Mutex<Stats>>,
 ) -> Result<(), OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     let mut metrics = JobMetricsBuffer::default();
     let mut pending_stats = HashMap::new();
@@ -127,7 +127,7 @@ async fn update_stats<DT>(
     result: &WorkerResult,
 ) -> Result<(), OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     let processed = {
         let mut stats = stats.lock().await;
@@ -171,7 +171,7 @@ async fn flush_before_exit<DT>(
     active_queues: &mut HashSet<String>,
 ) -> Result<(), OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     flush_metrics(config, metrics).await?;
     flush_pending_stats(config, pending_stats).await?;
@@ -183,7 +183,7 @@ async fn flush_metrics<DT>(
     metrics: &mut JobMetricsBuffer,
 ) -> Result<(), OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     if metrics.is_empty() {
         return Ok(());
@@ -209,7 +209,7 @@ async fn flush_pending_stats<DT>(
     pending_stats: &mut HashMap<String, QueueResultStats>,
 ) -> Result<(), OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     if pending_stats.is_empty() {
         return Ok(());
@@ -239,7 +239,7 @@ async fn refresh_active_queue_lengths<DT>(
     active_queues: &mut HashSet<String>,
 ) -> Result<(), OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     if active_queues.is_empty() {
         return Ok(());

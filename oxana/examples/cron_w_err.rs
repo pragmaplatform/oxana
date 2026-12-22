@@ -14,12 +14,14 @@ struct WorkerContext {}
 #[derive(Debug, Serialize, Deserialize, oxana::Job)]
 struct TestJob {}
 
-#[derive(oxana::Worker)]
-#[oxana(registry = None)]
-#[oxana(max_retries = 3, retry_delay = 0)]
-#[oxana(cron(schedule = "*/10 * * * * *", queue = QueueOne))]
 struct TestWorker;
 
+#[oxana::worker(
+    registry = None,
+    max_retries = 3,
+    retry_delay = 0,
+    cron(schedule = "*/10 * * * * *", queue = QueueOne),
+)]
 impl TestWorker {
     async fn process(&self, _job: TestJob, _ctx: &oxana::JobContext) -> Result<(), WorkerError> {
         if rand::rng().random_bool(0.5) {

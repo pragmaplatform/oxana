@@ -2,7 +2,7 @@ use crate::{QueueConfig, RuntimeBuilder, worker_registry::WorkerConfig};
 
 pub struct ComponentRegistry<DT>
 where
-    DT: Clone + Send + Sync + 'static,
+    DT: 'static,
 {
     /// `module_path!()`
     pub module_path: &'static str,
@@ -13,7 +13,7 @@ where
 
 pub enum ComponentDefinition<DT>
 where
-    DT: Clone + Send + Sync + 'static,
+    DT: 'static,
 {
     Queue(QueueConfig),
     Worker(WorkerConfig<DT>),
@@ -21,7 +21,7 @@ where
 }
 
 pub trait RegisterComponents {
-    type Context: Clone + Send + Sync + 'static;
+    type Context: 'static;
 
     fn register_components(runtime: RuntimeBuilder<Self::Context>)
     -> RuntimeBuilder<Self::Context>;
@@ -38,7 +38,7 @@ pub use inventory::iter as iterate_components;
 
 impl<DT> ComponentRegistry<DT>
 where
-    DT: Clone + Send + Sync + 'static,
+    DT: 'static,
 {
     pub fn register_components(
         mut runtime: RuntimeBuilder<DT>,

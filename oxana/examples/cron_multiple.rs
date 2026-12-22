@@ -14,11 +14,9 @@ struct WorkerContext {}
 #[oxana(resurrect = false)]
 struct TickJob {}
 
-#[derive(oxana::Worker)]
-#[oxana(context = WorkerContext)]
-#[oxana(cron(schedule = "* * * * * *", queue = QueueOne))]
 struct TickWorker;
 
+#[oxana::worker(cron(schedule = "* * * * * *", queue = QueueOne))]
 impl TickWorker {
     async fn process(&self, _job: TickJob, _ctx: &oxana::JobContext) -> Result<(), WorkerError> {
         println!("tick at {}", chrono::Utc::now().timestamp());

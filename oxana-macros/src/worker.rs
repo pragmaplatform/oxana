@@ -1,11 +1,10 @@
-use darling::{Error, FromDeriveInput, FromMeta};
-use proc_macro_error2::{abort, emit_error};
+use darling::{Error, FromMeta, ast::NestedMeta};
+use proc_macro_error2::abort;
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Data, DeriveInput, Expr, Fields, Ident, Meta, Path};
+use syn::{Expr, FnArg, Ident, ImplItem, ItemImpl, Meta, Pat, Path, ReturnType, Type, parse_quote};
 
-#[derive(Debug, FromDeriveInput)]
-#[darling(attributes(oxana), supports(struct_any))]
+#[derive(Debug, FromMeta)]
 struct OxanaArgs {
     job: Option<Path>,
     context: Option<Path>,
@@ -14,6 +13,7 @@ struct OxanaArgs {
     max_retries: Option<MaxRetries>,
     retry_delay: Option<RetryDelay>,
     timeout_ms: Option<u64>,
+    timeout: Option<Path>,
     batch_size: Option<usize>,
     batch_timeout_ms: Option<u64>,
     cron: Option<Cron>,
@@ -73,38 +73,81 @@ macro_rules! impl_from_meta_for_num_or_path {
 impl_from_meta_for_num_or_path!(MaxRetries, u32, "max_retries");
 impl_from_meta_for_num_or_path!(RetryDelay, u64, "retry_delay");
 
-pub fn expand_derive_worker(input: DeriveInput) -> TokenStream {
-    let args = match OxanaArgs::from_derive_input(&input) {
-        Ok(v) => v,
-        Err(e) => {
-            abort!(input.ident, "{}", e);
+pub fn expand_worker(attr: TokenStream, mut input: ItemImpl) -> TokenStream {
+    let args = NestedMeta::parse_meta_list(attr)
+        .map_err(Error::from)
+        .and_then(|items| OxanaArgs::from_list(&items))
+        .unwrap_or_else(|e| abort!(input.impl_token, "{}", e));
+
+    let Type::Path(ty) = &*input.self_ty else {
+        abort!(input.self_ty, "expected a worker type");
+    };
+    let Some(struct_ident) = ty.path.get_ident() else {
+        abort!(ty, "expected a simple worker name");
+    };
+    if input.trait_.is_some() || !input.generics.params.is_empty() {
+        abort!(input.impl_token, "expected a non-generic inherent impl");
+    }
+
+    let batch_config = expand_batch_config(struct_ident, &args);
+    let hook = if batch_config.is_some() {
+        "process_batch"
+    } else {
+        "process"
+    };
+    let mut handler = None;
+    for item in &mut input.items {
+        if let ImplItem::Fn(method) = item {
+            let name = &method.sig.ident;
+            if name == hook {
+                handler = Some(method);
+            } else if name == "process" || name == "process_batch" {
+                abort!(name, "expected `{}` for this worker configuration", hook);
+            }
         }
-    };
-
-    let struct_ident = &input.ident;
-
-    let type_args = match &args.job {
-        Some(path) => quote!(#path),
-        None => {
-            let name = struct_ident.to_string();
-            let base = name.strip_suffix("Worker").unwrap_or(&name);
-            let job_ident = Ident::new(&format!("{base}Job"), struct_ident.span());
-            quote!(#job_ident)
-        }
-    };
-
-    let type_context = match &args.context {
-        Some(context) => quote!(#context),
-        None => quote!(WorkerContext),
-    };
-
+    }
+    let method = handler.unwrap_or_else(|| abort!(struct_ident, "missing async fn {}", hook));
+    let (param, output) = box_handler(method);
     let type_error = match &args.error {
         Some(error) => quote!(#error),
-        None => quote!(oxana::BoxError),
+        None => match type_argument(&output, "Result", 1) {
+            Some(error) => quote!(#error),
+            None => quote!(oxana::BoxError),
+        },
+    };
+    let type_args = match &args.job {
+        Some(path) => quote!(#path),
+        None if batch_config.is_some() => {
+            let job = type_argument(&param, "Vec", 0)
+                .and_then(|item| type_argument(item, "BatchItem", 0))
+                .unwrap_or_else(|| {
+                    abort!(
+                        param,
+                        "expected Vec<BatchItem<Job>> or an explicit job = Job"
+                    )
+                });
+            quote!(#job)
+        }
+        None => quote!(#param),
     };
 
-    let worker_impl = expand_worker_impl(struct_ident, &type_args, &type_error, &args);
-    let from_context_impl = expand_from_context_impl(struct_ident, &type_context, &input);
+    let from_context_impl = match &args.context {
+        Some(context) => quote! {
+            impl oxana::FromContext<#context> for #struct_ident {
+                fn from_context(ctx: &oxana::Context<#context>) -> Self {
+                    Self { ctx: ctx.clone() }
+                }
+            }
+        },
+        None => quote! {
+            impl<T> oxana::FromContext<T> for #struct_ident {
+                fn from_context(_: &oxana::Context<T>) -> Self { Self }
+            }
+        },
+    };
+
+    let worker_impl =
+        expand_worker_impl(struct_ident, &type_args, &type_error, &args, batch_config);
     let registry_impl = expand_registry(struct_ident, &type_args, &args);
     let cron_conflict_validation = args.cron.as_ref().map_or_else(TokenStream::new, |_| {
         quote! {
@@ -116,6 +159,7 @@ pub fn expand_derive_worker(input: DeriveInput) -> TokenStream {
     });
 
     quote! {
+        #input
         #cron_conflict_validation
         #worker_impl
         #from_context_impl
@@ -123,11 +167,87 @@ pub fn expand_derive_worker(input: DeriveInput) -> TokenStream {
     }
 }
 
+fn box_handler(method: &mut syn::ImplItemFn) -> (Type, Type) {
+    let sig = &mut method.sig;
+    if sig.asyncness.take().is_none() || !sig.generics.params.is_empty() {
+        abort!(sig.ident, "expected a non-generic async handler");
+    }
+    let ReturnType::Type(_, output) = &sig.output else {
+        abort!(sig.ident, "expected a Result return type");
+    };
+    let output = (**output).clone();
+    let mut inputs = sig.inputs.iter_mut();
+    let Some(FnArg::Receiver(receiver)) = inputs.next() else {
+        abort!(sig.ident, "expected &self");
+    };
+    if !matches!(receiver.kind, syn::ReceiverKind::Reference(_, None, None)) {
+        abort!(receiver, "expected &self");
+    }
+    *receiver = parse_quote!(&'worker self);
+    let Some(FnArg::Typed(job)) = inputs.next() else {
+        abort!(sig.ident, "expected a job argument");
+    };
+    if matches!(*job.pat, Pat::Wild(_)) {
+        *job.pat = parse_quote!(__oxana_job);
+    }
+    let Pat::Ident(binding) = &mut *job.pat else {
+        abort!(job.pat, "expected a job binding such as job or mut job");
+    };
+    if binding.by_ref.is_some() || binding.subpat.is_some() {
+        abort!(binding, "expected an owned job binding");
+    }
+    let name = &binding.ident;
+    let mutable = binding.mutability.take();
+    if sig.ident == "process" {
+        let Some(FnArg::Typed(ctx)) = inputs.next() else {
+            abort!(sig.ident, "expected a job context");
+        };
+        let Type::Reference(reference) = &mut *ctx.ty else {
+            abort!(ctx.ty, "expected &JobContext");
+        };
+        reference.lifetime = Some(parse_quote!('worker));
+    }
+    if let Some(extra) = inputs.next() {
+        abort!(extra, "unexpected worker argument");
+    }
+    sig.generics.params.push(parse_quote!('worker));
+    sig.output = parse_quote!(
+        -> ::std::pin::Pin<::std::boxed::Box<
+            dyn ::std::future::Future<Output = #output> + ::std::marker::Send + 'worker
+        >>
+    );
+    let body = &method.block;
+    // Force capture of the whole argument, including fields the body never reads.
+    method.block = parse_quote!({
+        ::std::boxed::Box::pin(async move {
+            let #mutable #name = #name;
+            #body
+        })
+    });
+    ((*job.ty).clone(), output)
+}
+
+fn type_argument<'a>(ty: &'a Type, name: &str, index: usize) -> Option<&'a Type> {
+    let Type::Path(ty) = ty else { return None };
+    let segment = ty.path.segments.last()?;
+    if segment.ident != name {
+        return None;
+    }
+    let syn::PathArguments::AngleBracketed(args) = &segment.arguments else {
+        return None;
+    };
+    let syn::GenericArgument::Type(arg) = args.args.get(index)? else {
+        return None;
+    };
+    Some(arg)
+}
+
 fn expand_worker_impl(
     struct_ident: &Ident,
     type_args: &TokenStream,
     type_error: &TokenStream,
     args: &OxanaArgs,
+    batch_config: Option<TokenStream>,
 ) -> TokenStream {
     let max_retries = match &args.max_retries {
         Some(max_retries) => expand_max_retries(max_retries, type_args),
@@ -139,11 +259,15 @@ fn expand_worker_impl(
         None => quote!(),
     };
 
-    let timeout = args.timeout_ms.map(|ms| {
+    let timeout = match (args.timeout_ms, &args.timeout) {
+        (Some(_), Some(_)) => abort!(struct_ident, "use either timeout_ms or timeout"),
+        (Some(ms), None) => Some(quote!(Some(::std::time::Duration::from_millis(#ms)))),
+        (None, Some(func)) => Some(quote!(#func(self))),
+        (None, None) => None,
+    }
+    .map(|body| {
         quote! {
-            fn timeout(&self) -> Option<std::time::Duration> {
-                Some(std::time::Duration::from_millis(#ms))
-            }
+            fn timeout(&self) -> Option<::std::time::Duration> { #body }
         }
     });
 
@@ -152,34 +276,24 @@ fn expand_worker_impl(
         None => quote!(),
     };
 
-    let batch_config = expand_batch_config(struct_ident, args);
+    let future = quote! {
+        impl ::std::future::Future<Output = ::std::result::Result<(), Self::Error>> + ::std::marker::Send
+    };
     let process = if batch_config.is_some() {
         quote! {
-            async fn process(&self, job: #type_args, ctx: &oxana::JobContext) -> Result<(), Self::Error> {
-                #struct_ident::process_batch(self, vec![oxana::BatchItem {
-                    job,
-                    ctx: ctx.clone(),
-                }]).await?;
-                Ok(())
-            }
-
-            async fn run_batch(&self, jobs: Vec<oxana::BatchItem<#type_args>>) -> Result<(), Self::Error> {
-                #struct_ident::process_batch(self, jobs).await?;
-                Ok(())
+            fn run_batch(&self, jobs: Vec<oxana::BatchItem<#type_args>>) -> #future {
+                Self::process_batch(self, jobs)
             }
         }
     } else {
         quote! {
-            async fn process(&self, job: #type_args, ctx: &oxana::JobContext) -> Result<(), Self::Error> {
-                #struct_ident::process(self, job, ctx).await?;
-                Ok(())
+            fn process<'a>(&'a self, job: #type_args, ctx: &'a oxana::JobContext) -> #future {
+                Self::process(self, job, ctx)
             }
         }
     };
 
     quote! {
-        #[automatically_derived]
-        #[async_trait::async_trait]
         impl oxana::Worker<#type_args> for #struct_ident {
             type Error = #type_error;
 
@@ -194,53 +308,6 @@ fn expand_worker_impl(
             #cron
 
             #batch_config
-        }
-    }
-}
-
-fn expand_from_context_impl(
-    struct_ident: &Ident,
-    type_context: &TokenStream,
-    input: &DeriveInput,
-) -> TokenStream {
-    let fields = match &input.data {
-        Data::Struct(data_struct) => &data_struct.fields,
-        _ => abort!(input.ident, "Worker must be a struct."),
-    };
-
-    let constructor = match fields {
-        Fields::Unit => quote!(Self),
-        Fields::Named(named) if named.named.is_empty() => quote!(Self {}),
-        Fields::Named(named) if named.named.len() == 1 => {
-            let field = named.named.first().expect("checked len == 1");
-            let field_name = field.ident.as_ref().expect("named field has ident");
-            quote!(Self { #field_name: ctx.clone() })
-        }
-        Fields::Named(named) => {
-            emit_error!(
-                input.ident,
-                "Worker structs with {} fields cannot auto-derive FromContext. \
-                 Implement oxana::FromContext<{}> manually.",
-                named.named.len(),
-                type_context
-            );
-            return quote!();
-        }
-        Fields::Unnamed(_) => {
-            emit_error!(
-                input.ident,
-                "Tuple worker structs are not supported. Use named fields or a unit struct."
-            );
-            return quote!();
-        }
-    };
-
-    quote! {
-        #[automatically_derived]
-        impl oxana::FromContext<#type_context> for #struct_ident {
-            fn from_context(ctx: &#type_context) -> Self {
-                #constructor
-            }
         }
     }
 }

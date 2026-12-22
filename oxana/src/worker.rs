@@ -74,25 +74,35 @@ pub struct BatchItem<Args> {
     pub ctx: JobContext,
 }
 
-#[async_trait::async_trait]
+/// Executes a job or a batch. Use `#[oxana::worker]` on an inherent impl
+/// to generate this trait and [`FromContext`] from an async handler.
+/// Manual implementations can use native async methods with `Send` futures.
 pub trait Worker<Args: Send + 'static>: Send + Sync {
     type Error: IntoWorkerError + Send + Sync + 'static;
 
-    async fn process(&self, job: Args, ctx: &JobContext) -> Result<(), Self::Error> {
+    fn process<'a>(
+        &'a self,
+        job: Args,
+        ctx: &'a JobContext,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
         self.run_batch(vec![BatchItem {
             job,
             ctx: ctx.clone(),
         }])
-        .await
     }
 
-    async fn run_batch(&self, _jobs: Vec<BatchItem<Args>>) -> Result<(), Self::Error> {
-        panic!(
-            "Worker::run_batch is not implemented for worker `{}` and job `{}`; \
-             implement `process` for single-job workers or `run_batch` for batch workers",
-            std::any::type_name::<Self>(),
-            std::any::type_name::<Args>()
-        );
+    fn run_batch(
+        &self,
+        _jobs: Vec<BatchItem<Args>>,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        async move {
+            panic!(
+                "Worker::run_batch is not implemented for worker `{}` and job `{}`; \
+                 implement `process` for single-job workers or `run_batch` for batch workers",
+                std::any::type_name::<Self>(),
+                std::any::type_name::<Args>()
+            );
+        }
     }
 
     /// Time limit for one attempt, shared by all jobs in a batch.
@@ -147,7 +157,7 @@ pub trait Worker<Args: Send + 'static>: Send + Sync {
     {
         if let Some(schedule) = Self::cron_schedule() {
             let queue_config = Self::cron_queue_config()
-                .expect("Cron worker must define cron_queue_config (use #[oxana(cron(schedule = \"...\", queue = MyQueue))])");
+                .expect("Cron worker must define cron_queue_config (use #[oxana::worker(cron(schedule = \"...\", queue = MyQueue))])");
             let queue_key = queue_config.static_key().expect(
                 "Cron workers must use static queues. Dynamic queues are not supported for cron workers.",
             );
@@ -161,8 +171,9 @@ pub trait Worker<Args: Send + 'static>: Send + Sync {
     }
 }
 
+/// Constructs a worker from the runtime's shared application state.
 pub trait FromContext<T> {
-    fn from_context(ctx: &T) -> Self;
+    fn from_context(ctx: &crate::Context<T>) -> Self;
 }
 
 #[async_trait::async_trait]
@@ -351,7 +362,6 @@ mod processable_tests {
 
     struct LogWorker;
 
-    #[async_trait::async_trait]
     impl Worker<LogJob> for LogWorker {
         type Error = BoxError;
 
@@ -455,9 +465,9 @@ mod tests {
         #[derive(Debug, Serialize, Deserialize, oxana::Job)]
         struct TestJob {}
 
-        #[derive(oxana::Worker)]
         struct TestWorker;
 
+        #[oxana::worker]
         impl TestWorker {
             async fn process(
                 &self,
@@ -478,12 +488,20 @@ mod tests {
         #[oxana(on_conflict = Replace)]
         struct TestWorkerCustomErrorJob {}
 
-        #[derive(oxana::Worker)]
-        #[oxana(error = std::fmt::Error, registry = ComponentRegistryFmt)]
-        #[oxana(max_retries = 3, retry_delay = 10)]
         struct TestWorkerCustomError;
 
+        #[oxana::worker(
+            registry = ComponentRegistryFmt,
+            error = std::fmt::Error,
+            max_retries = 3,
+            retry_delay = 10,
+            timeout = Self::timeout,
+        )]
         impl TestWorkerCustomError {
+            fn timeout(&self) -> Option<std::time::Duration> {
+                Some(std::time::Duration::from_secs(2))
+            }
+
             async fn process(
                 &self,
                 _job: TestWorkerCustomErrorJob,
@@ -495,6 +513,10 @@ mod tests {
             }
         }
 
+        assert_eq!(
+            oxana::Worker::timeout(&TestWorkerCustomError),
+            Some(std::time::Duration::from_secs(2))
+        );
         assert_eq!(
             oxana::Worker::<TestWorkerCustomErrorJob>::max_retries(
                 &TestWorkerCustomError,
@@ -522,9 +544,9 @@ mod tests {
             _1: i32,
         }
 
-        #[derive(oxana::Worker)]
         struct TestWorkerUniqueId;
 
+        #[oxana::worker]
         impl TestWorkerUniqueId {
             async fn process(
                 &self,
@@ -563,9 +585,9 @@ mod tests {
             task: NestedTask,
         }
 
-        #[derive(oxana::Worker)]
         struct TestWorkerNestedUniqueId;
 
+        #[oxana::worker]
         impl TestWorkerNestedUniqueId {
             async fn process(
                 &self,
@@ -614,11 +636,9 @@ mod tests {
             }
         }
 
-        #[derive(oxana::Worker)]
-        #[oxana(retry_delay = Self::retry_delay)]
-        #[oxana(max_retries = Self::max_retries)]
         struct TestWorkerCustomUniqueId;
 
+        #[oxana::worker(retry_delay = Self::retry_delay, max_retries = Self::max_retries)]
         impl TestWorkerCustomUniqueId {
             async fn process(
                 &self,
@@ -703,9 +723,9 @@ mod tests {
             }
         }
 
-        #[derive(oxana::Worker)]
         struct TestWorkerExplicitJobHooks;
 
+        #[oxana::worker]
         impl TestWorkerExplicitJobHooks {
             async fn process(
                 &self,
@@ -734,10 +754,9 @@ mod tests {
             value: u32,
         }
 
-        #[derive(oxana::Worker)]
-        #[oxana(batch_size = 25, batch_timeout_ms = 150, timeout_ms = 5000)]
         struct TestWorkerBatch;
 
+        #[oxana::worker(batch_size = 25, batch_timeout_ms = 150, timeout_ms = 5000)]
         impl TestWorkerBatch {
             async fn process_batch(
                 &self,
@@ -760,27 +779,10 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn default_worker_run_batch_panics_instead_of_recursing() {
-        #[derive(Debug, Serialize, Deserialize, oxana::Job)]
-        struct MissingWorkerHookJob;
-
-        struct MissingWorkerHook;
-
-        impl oxana::FromContext<()> for MissingWorkerHook {
-            fn from_context(_ctx: &()) -> Self {
-                Self
-            }
-        }
-
-        #[async_trait::async_trait]
-        impl oxana::Worker<MissingWorkerHookJob> for MissingWorkerHook {
-            type Error = WorkerError;
-        }
-
-        let envelope = JobEnvelope::new("default".to_owned(), MissingWorkerHookJob)
-            .expect("test job should serialize");
-        let ctx = oxana::JobContext {
+    fn job_context(job: impl Job + 'static) -> oxana::JobContext {
+        let envelope =
+            JobEnvelope::new("default".to_owned(), job).expect("test job should serialize");
+        oxana::JobContext {
             meta: envelope.meta.clone(),
             state: crate::JobState::new(
                 oxana::Storage::builder()
@@ -789,7 +791,73 @@ mod tests {
                 envelope.id,
                 &envelope.meta,
             ),
+        }
+    }
+
+    #[tokio::test]
+    async fn boxed_handler_keeps_unused_fields_until_future_drop() {
+        use tokio_util::sync::{CancellationToken, DropGuard};
+
+        #[derive(Serialize, oxana::Job)]
+        struct CaptureJob {
+            value: u32,
+            #[serde(skip)]
+            _guard: DropGuard,
+        }
+
+        struct CaptureWorker;
+
+        #[oxana::worker(registry = None)]
+        impl CaptureWorker {
+            #[tracing::instrument(skip_all, fields(value = job.value), err)]
+            async fn process(
+                &self,
+                mut job: CaptureJob,
+                _ctx: &oxana::JobContext,
+            ) -> Result<(), oxana::BoxError> {
+                job.value += 1;
+                assert_eq!(job.value, 2);
+                std::future::pending().await
+            }
+        }
+
+        let make_job = |token: CancellationToken| CaptureJob {
+            value: 1,
+            _guard: token.drop_guard(),
         };
+        let ctx = job_context(make_job(CancellationToken::new()));
+        for poll in [false, true] {
+            let dropped = CancellationToken::new();
+            let mut future: std::pin::Pin<
+                Box<dyn Future<Output = Result<(), oxana::BoxError>> + Send + '_>,
+            > = CaptureWorker.process(make_job(dropped.clone()), &ctx);
+            if poll {
+                assert!(futures::poll!(&mut future).is_pending());
+            }
+            assert!(!dropped.is_cancelled());
+            drop(future);
+            assert!(dropped.is_cancelled());
+        }
+    }
+
+    #[tokio::test]
+    async fn default_worker_run_batch_panics_instead_of_recursing() {
+        #[derive(Debug, Serialize, Deserialize, oxana::Job)]
+        struct MissingWorkerHookJob;
+
+        struct MissingWorkerHook;
+
+        impl oxana::FromContext<()> for MissingWorkerHook {
+            fn from_context(_ctx: &crate::Context<()>) -> Self {
+                Self
+            }
+        }
+
+        impl oxana::Worker<MissingWorkerHookJob> for MissingWorkerHook {
+            type Error = WorkerError;
+        }
+
+        let ctx = job_context(MissingWorkerHookJob);
 
         let join = tokio::spawn(async move {
             <MissingWorkerHook as oxana::Worker<MissingWorkerHookJob>>::process(
@@ -825,10 +893,9 @@ mod tests {
         #[oxana(unique_id = "test_cron", on_conflict = Skip)]
         struct TestCronJob {}
 
-        #[derive(oxana::Worker)]
-        #[oxana(cron(schedule = "*/1 * * * * *", queue = DefaultQueue))]
         struct TestCronWorker;
 
+        #[oxana::worker(cron(schedule = "*/1 * * * * *", queue = DefaultQueue))]
         impl TestCronWorker {
             async fn process(
                 &self,
@@ -859,9 +926,9 @@ mod tests {
         #[oxana(resurrect = false)]
         struct NoResurrectJob {}
 
-        #[derive(oxana::Worker)]
         struct NoResurrectWorker;
 
+        #[oxana::worker]
         impl NoResurrectWorker {
             async fn process(
                 &self,
@@ -877,9 +944,9 @@ mod tests {
         #[derive(Debug, Serialize, Deserialize, oxana::Job)]
         struct DefaultResurrectJob {}
 
-        #[derive(oxana::Worker)]
         struct DefaultResurrectWorker;
 
+        #[oxana::worker]
         impl DefaultResurrectWorker {
             async fn process(
                 &self,

@@ -15,10 +15,9 @@ struct EmailJob {
     to: String,
 }
 
-#[derive(oxana::Worker)]
-#[oxana(batch_size = 4, batch_timeout_ms = 500)]
 struct EmailWorker;
 
+#[oxana::worker(batch_size = 4, batch_timeout_ms = 500)]
 impl EmailWorker {
     async fn process_batch(
         &self,

@@ -11,29 +11,14 @@ pub struct WorkerTerminal;
 
 impl oxana::Job for WorkerTerminalJob {}
 
-impl oxana::FromContext<()> for WorkerTerminal {
-    fn from_context(_ctx: &()) -> Self {
-        Self
-    }
-}
-
-#[async_trait::async_trait]
-impl oxana::Worker<WorkerTerminalJob> for WorkerTerminal {
-    type Error = oxana::BoxError;
-
-    async fn run_batch(
+#[oxana::worker(registry = None, retry_delay = 0, max_retries = 5)]
+impl WorkerTerminal {
+    async fn process(
         &self,
-        _jobs: Vec<oxana::BatchItem<WorkerTerminalJob>>,
-    ) -> Result<(), Self::Error> {
+        _job: WorkerTerminalJob,
+        _ctx: &oxana::JobContext,
+    ) -> Result<(), oxana::BoxError> {
         Err(oxana::Terminal("invalid recipient".to_string()).into())
-    }
-
-    fn retry_delay(&self, _job: &WorkerTerminalJob, _retries: u32) -> u64 {
-        0
-    }
-
-    fn max_retries(&self, _job: &WorkerTerminalJob) -> u32 {
-        5
     }
 }
 
@@ -93,12 +78,11 @@ pub struct WorkerWrappedTerminal;
 impl oxana::Job for WorkerWrappedTerminalJob {}
 
 impl oxana::FromContext<()> for WorkerWrappedTerminal {
-    fn from_context(_ctx: &()) -> Self {
+    fn from_context(_ctx: &oxana::Context<()>) -> Self {
         Self
     }
 }
 
-#[async_trait::async_trait]
 impl oxana::Worker<WorkerWrappedTerminalJob> for WorkerWrappedTerminal {
     type Error = SendError;
 

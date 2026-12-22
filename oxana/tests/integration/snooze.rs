@@ -12,30 +12,14 @@ pub struct WorkerSnooze;
 
 impl oxana::Job for WorkerSnoozeJob {}
 
-impl oxana::FromContext<()> for WorkerSnooze {
-    fn from_context(_ctx: &()) -> Self {
-        Self
-    }
-}
-
-#[async_trait::async_trait]
-impl oxana::Worker<WorkerSnoozeJob> for WorkerSnooze {
-    type Error = oxana::BoxError;
-
+#[oxana::worker(registry = None, retry_delay = 0, max_retries = 0)]
+impl WorkerSnooze {
     async fn process(
         &self,
         _job: WorkerSnoozeJob,
         _ctx: &oxana::JobContext,
-    ) -> Result<(), Self::Error> {
+    ) -> Result<(), oxana::BoxError> {
         Err(oxana::Snooze(Duration::from_secs(60)).into())
-    }
-
-    fn retry_delay(&self, _job: &WorkerSnoozeJob, _retries: u32) -> u64 {
-        0
-    }
-
-    fn max_retries(&self, _job: &WorkerSnoozeJob) -> u32 {
-        0
     }
 }
 
@@ -103,18 +87,17 @@ pub struct WorkerShortSnoozeJob {
 }
 
 pub struct WorkerShortSnooze {
-    state: WorkerState,
+    state: oxana::Context<WorkerState>,
 }
 
 impl oxana::Job for WorkerShortSnoozeJob {}
 
 impl oxana::FromContext<WorkerState> for WorkerShortSnooze {
-    fn from_context(ctx: &WorkerState) -> Self {
+    fn from_context(ctx: &oxana::Context<WorkerState>) -> Self {
         Self { state: ctx.clone() }
     }
 }
 
-#[async_trait::async_trait]
 impl oxana::Worker<WorkerShortSnoozeJob> for WorkerShortSnooze {
     type Error = oxana::BoxError;
 
@@ -206,7 +189,7 @@ impl oxana::Job for DrainSnoozeJob {}
 struct DrainSnoozeWorker;
 
 impl oxana::FromContext<()> for DrainSnoozeWorker {
-    fn from_context(_ctx: &()) -> Self {
+    fn from_context(_ctx: &oxana::Context<()>) -> Self {
         Self
     }
 }
@@ -215,7 +198,6 @@ impl oxana::FromContext<()> for DrainSnoozeWorker {
 #[error("not ready yet")]
 struct WrappedSnooze(#[source] oxana::Snooze);
 
-#[async_trait::async_trait]
 impl oxana::Worker<DrainSnoozeJob> for DrainSnoozeWorker {
     type Error = oxana::BoxError;
 

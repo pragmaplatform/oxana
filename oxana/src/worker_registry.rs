@@ -6,8 +6,10 @@ use crate::error::OxanaError;
 use crate::job_envelope::JobEnvelope;
 use crate::worker::{BoundBatchJob, BoundJob, BoxedProcessable, FromContext, Job, Worker};
 
-pub type JobFactory<DT> = fn(serde_json::Value, &DT) -> Result<BoxedProcessable, OxanaError>;
-pub type JobBatchFactory<DT> = fn(Vec<serde_json::Value>, &DT) -> Result<BatchBuild, OxanaError>;
+pub type JobFactory<DT> =
+    fn(serde_json::Value, &crate::Context<DT>) -> Result<BoxedProcessable, OxanaError>;
+pub type JobBatchFactory<DT> =
+    fn(Vec<serde_json::Value>, &crate::Context<DT>) -> Result<BatchBuild, OxanaError>;
 pub type JobEnvelopeFactory = fn(String, serde_json::Value) -> Result<JobEnvelope, OxanaError>;
 pub(crate) type CronEnvelopeFactory =
     fn(String, String, i64, bool) -> Result<(JobEnvelope, bool), OxanaError>;
@@ -64,12 +66,12 @@ pub struct CronJob {
 
 pub fn job_factory<W, A, DT>(
     value: serde_json::Value,
-    ctx: &DT,
+    ctx: &crate::Context<DT>,
 ) -> Result<BoxedProcessable, OxanaError>
 where
     W: Worker<A> + FromContext<DT> + 'static,
     A: Job + serde::de::DeserializeOwned + Send + 'static,
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     let job: A = serde_json::from_value(value)?;
     let worker = W::from_context(ctx);
@@ -78,12 +80,12 @@ where
 
 pub fn job_batch_factory<W, A, DT>(
     values: Vec<serde_json::Value>,
-    ctx: &DT,
+    ctx: &crate::Context<DT>,
 ) -> Result<BatchBuild, OxanaError>
 where
     W: Worker<A> + FromContext<DT> + 'static,
     A: Job + serde::de::DeserializeOwned + Send + 'static,
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     let mut jobs = Vec::with_capacity(values.len());
     let mut invalid = Vec::new();
@@ -240,7 +242,7 @@ impl<DT> WorkerRegistry<DT> {
         &self,
         name: &str,
         json: serde_json::Value,
-        ctx: &DT,
+        ctx: &crate::Context<DT>,
     ) -> Result<BoxedProcessable, OxanaError> {
         let factory = self
             .factories_for(name)
@@ -277,7 +279,7 @@ impl<DT> WorkerRegistry<DT> {
         &self,
         name: &str,
         json: Vec<serde_json::Value>,
-        ctx: &DT,
+        ctx: &crate::Context<DT>,
     ) -> Result<BatchBuild, OxanaError> {
         let factories = self
             .factories_for(name)
