@@ -34,7 +34,9 @@ Retries and crash recovery can run a job more than once, so handlers should be i
 
 ## Quick Start
 
-Start with Rust 1.89 or newer and a running Redis instance. For this 3.0 preview, point a new binary project at the `oxana` crate in your checkout.
+Start with Rust 1.89 or newer and a running Redis instance. Install the published release with `cargo add oxana@2.9.2 --features registry`.
+
+The example below uses the unreleased worker macro. To run it, use the `oxana` crate from your checkout instead.
 
 ```bash
 cargo add oxana --path /path/to/checkout/oxana --features registry
