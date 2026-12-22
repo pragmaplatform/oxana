@@ -31,6 +31,7 @@ cron = "^0.17"
 deadpool-redis = { version = "^0.23.1", features = ["script"] }
 futures = { version = "^0.3" }
 gethostname = "^1.1"
+humantime = "2"
 inventory = { version = "0.3", optional = true }
 prometheus-client = { version = "0.26", optional = true }
 sentry-core = { version = "^0", optional = true }

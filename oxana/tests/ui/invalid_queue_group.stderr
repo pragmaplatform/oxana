@@ -4,6 +4,12 @@ error: QueueGroup requires a unit struct
 2 | struct WithData(u64);
   |        ^^^^^^^^
 
+error: expected a non-empty group name without commas or surrounding whitespace
+  --> tests/ui/invalid_queue_group.rs:13:16
+   |
+13 | #[oxana(name = "fast,slow")]
+   |                ^^^^^^^^^^^
+
 error[E0277]: the trait bound `MissingMarker: QueueGroup` is not satisfied
  --> tests/ui/invalid_queue_group.rs:7:33
   |

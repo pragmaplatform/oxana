@@ -11,7 +11,27 @@ use std::{
 ///
 /// Derive `oxana::QueueGroup` on a unit struct or implement this trait manually.
 /// Membership is local to the process and does not change Redis keys.
-pub trait QueueGroup: 'static {}
+pub trait QueueGroup: 'static {
+    /// Stable, case-sensitive name for environment and file selectors.
+    const NAME: &'static str;
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Group {
+    pub id: TypeId,
+    pub name: &'static str,
+    pub rust_type: &'static str,
+}
+
+impl Group {
+    pub fn of<G: QueueGroup>() -> Self {
+        Self {
+            id: TypeId::of::<G>(),
+            name: G::NAME,
+            rust_type: std::any::type_name::<G>(),
+        }
+    }
+}
 
 pub trait Queue: Send + Sync {
     /// Dynamic keys use `prefix#instance`. Legacy `prefix-instance` keys without
@@ -67,7 +87,7 @@ pub struct QueueConfig {
     pub kind: QueueKind,
     pub concurrency: QueueConcurrency,
     pub throttle: Option<QueueThrottle>,
-    groups: Vec<TypeId>,
+    pub(crate) groups: Vec<Group>,
 }
 
 impl PartialEq for QueueConfig {
@@ -109,14 +129,14 @@ impl QueueConfig {
     /// Adds this queue to a group. Call repeatedly for multiple groups.
     pub fn group<G: QueueGroup>(mut self) -> Self {
         if !self.in_group::<G>() {
-            self.groups.push(TypeId::of::<G>());
+            self.groups.push(Group::of::<G>());
         }
         self
     }
 
     /// Whether this queue belongs to the given group.
     pub fn in_group<G: QueueGroup>(&self) -> bool {
-        self.groups.contains(&TypeId::of::<G>())
+        self.groups.iter().any(|g| g.id == TypeId::of::<G>())
     }
 
     /// Sets a fixed concurrency limit.
@@ -172,9 +192,13 @@ impl QueueConfig {
     }
 
     pub fn key_or_prefix(&self) -> String {
+        self.registered_name().to_owned()
+    }
+
+    pub(crate) fn registered_name(&self) -> &str {
         match &self.kind {
-            QueueKind::Static { key } => key.clone(),
-            QueueKind::Dynamic { prefix, .. } => prefix.clone(),
+            QueueKind::Static { key } => key,
+            QueueKind::Dynamic { prefix, .. } => prefix,
         }
     }
 }

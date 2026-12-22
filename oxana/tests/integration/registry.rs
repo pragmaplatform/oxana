@@ -7,6 +7,7 @@ use testresult::TestResult;
 struct ComponentRegistry(oxana::ComponentRegistry<WorkerContext>);
 
 #[derive(oxana::QueueGroup)]
+#[oxana(name = "periodic")]
 struct Scheduled;
 
 #[derive(Serialize, oxana::Queue)]
@@ -84,7 +85,7 @@ pub async fn test_registry() -> TestResult {
 
     let runtime = storage
         .runtime(ctx)
-        .only_group::<Scheduled>()
+        .with_config(serde_json::from_str(r#"{"only_groups":["periodic"]}"#)?)?
         .register::<ComponentRegistry>()
         .exit_when_processed(2);
 

@@ -69,6 +69,39 @@ impl StorageBuilder {
         }
     }
 
+    /// Applies `OXANA_STORAGE_*` before building. Redis URLs are read separately.
+    pub fn with_env(self) -> Result<Self, OxanaError> {
+        self.with_config(crate::StorageConfig::from_env()?)
+    }
+
+    /// Like [`Self::with_env`] with a prefix such as `BILLING_` replacing `OXANA_`.
+    pub fn with_env_prefix(self, prefix: &str) -> Result<Self, OxanaError> {
+        self.with_config(crate::StorageConfig::from_env_prefix(prefix)?)
+    }
+
+    /// Applies only supplied fields. Pool settings do not affect prebuilt pools.
+    pub fn with_config(mut self, config: crate::StorageConfig) -> Result<Self, OxanaError> {
+        config.validate()?;
+        if let Some(namespace) = config.namespace {
+            self = self.namespace(namespace);
+        }
+        if let Some(size) = config.max_pool_size {
+            self = self.max_pool_size(size);
+        }
+        if let Some(timeout) = config.pool_timeout {
+            self = self.timeouts(StorageBuilderTimeouts::new(timeout));
+        }
+        if let Some(timeout) = config.redis_response_timeout {
+            self = self.redis_response_timeout(timeout);
+        }
+        if let Some(limit) = config.dead_job_limit {
+            self = self.dead_job_limit(limit.into_option());
+        }
+        Ok(self)
+    }
+
+    /// Redis key namespace. Defaults to `oxanus`. Use the same value for producers and consumers.
+    /// [`Self::with_env`] reads `OXANA_STORAGE_NAMESPACE`.
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
         self
@@ -78,16 +111,22 @@ impl StorageBuilder {
     /// Defaults to 1,000. Use `None` to retain all dead jobs until explicitly
     /// revived or removed; monitor Redis memory when disabling the limit.
     /// Configure the same limit on every consumer of the namespace.
+    ///
+    /// [`Self::with_env`] reads `OXANA_STORAGE_DEAD_JOB_LIMIT`.
     pub fn dead_job_limit(mut self, limit: Option<std::num::NonZeroUsize>) -> Self {
         self.dead_job_limit = limit;
         self
     }
 
+    /// Maximum connections per pool created by Oxana. Defaults to 50.
+    /// [`Self::with_env`] reads `OXANA_STORAGE_MAX_POOL_SIZE` (1–65,535).
     pub fn max_pool_size(mut self, max_pool_size: usize) -> Self {
         self.max_pool_size = Some(max_pool_size);
         self
     }
 
+    /// Wait, create and recycle timeouts for pools created by Oxana. Each defaults to `300ms`.
+    /// [`Self::with_env`] reads `OXANA_STORAGE_POOL_TIMEOUT`.
     pub fn timeouts(mut self, timeouts: StorageBuilderTimeouts) -> Self {
         self.timeouts = Some(timeouts);
         self
@@ -106,6 +145,8 @@ impl StorageBuilder {
         self
     }
 
+    /// Redis response timeout for pools created by Oxana. Defaults to `60s`.
+    /// [`Self::with_env`] reads `OXANA_STORAGE_REDIS_RESPONSE_TIMEOUT`.
     pub fn redis_response_timeout(mut self, timeout: Duration) -> Self {
         self.redis_response_timeout = Some(timeout);
         self
@@ -166,6 +207,8 @@ impl StorageBuilder {
             .build()?)
     }
 
+    /// Reads only `REDIS_URL` and optional `REDIS_STATS_URL`. Call [`Self::with_env`]
+    /// first to also configure storage settings from the environment.
     pub fn build_from_env(self) -> Result<Storage, OxanaError> {
         self.build_from_env_var("REDIS_URL")
     }
@@ -182,7 +225,10 @@ impl StorageBuilder {
         })?;
         match std::env::var("REDIS_STATS_URL") {
             Ok(stats_url) => self.build_from_redis_urls(url, stats_url),
-            Err(_) => self.build_from_redis_url(url),
+            Err(std::env::VarError::NotPresent) => self.build_from_redis_url(url),
+            Err(std::env::VarError::NotUnicode(_)) => Err(OxanaError::ConfigError(
+                "REDIS_STATS_URL is not valid unicode".into(),
+            )),
         }
     }
 
@@ -224,6 +270,24 @@ impl StorageBuilder {
 #[cfg(test)]
 mod tests {
     use super::{Duration, StorageBuilder, StorageBuilderTimeouts};
+
+    #[test]
+    fn storage_overlay_preserves_unspecified_settings_and_allows_overrides() {
+        let config = serde_json::from_str(r#"{"namespace":"billing","pool_timeout":"2s","dead_job_limit":"unlimited","max_pool_size":15}"#).unwrap();
+        let builder = StorageBuilder::new()
+            .redis_response_timeout(Duration::from_secs(9))
+            .with_config(config)
+            .unwrap()
+            .max_pool_size(42);
+        assert_eq!(builder.namespace.as_deref(), Some("billing"));
+        assert_eq!(builder.max_pool_size, Some(42));
+        assert_eq!(builder.dead_job_limit, None);
+        let timeouts = builder.timeouts.unwrap();
+        for timeout in [timeouts.wait, timeouts.create, timeouts.recycle] {
+            assert_eq!(timeout, Some(Duration::from_secs(2)));
+        }
+        assert_eq!(builder.redis_response_timeout, Some(Duration::from_secs(9)));
+    }
 
     #[tokio::test]
     async fn configured_response_timeout_applies_during_connection_setup() -> testresult::TestResult

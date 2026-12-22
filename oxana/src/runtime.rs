@@ -1,3 +1,6 @@
+mod selection;
+
+use selection::Selection;
 use std::ops::Deref;
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,7 +13,9 @@ use crate::context::Ctx;
 use crate::drainer::{self, DrainStats};
 use crate::error::OxanaError;
 use crate::failure::{FailureReporterFn, WorkerFailureReport};
-use crate::queue::{Queue, QueueConcurrency, QueueConfig, QueueGroup, require_non_zero_duration};
+use crate::queue::{
+    Group, Queue, QueueConcurrency, QueueConfig, QueueGroup, require_non_zero_duration,
+};
 use crate::result_collector::Stats as RunStats;
 use crate::storage::Storage;
 use crate::storage_types::Catalog;
@@ -19,13 +24,7 @@ use crate::worker::{FromContext, Job, Worker};
 #[cfg(feature = "registry")]
 use crate::registry::RegisterComponents;
 
-const MAX_PREFETCH: usize = 32;
-
-struct GroupFilter {
-    name: &'static str,
-    matches: fn(&QueueConfig) -> bool,
-    exclude: bool,
-}
+pub(crate) const MAX_PREFETCH: usize = 32;
 
 pub struct RuntimeBuilder<DT>
 where
@@ -34,7 +33,9 @@ where
     storage: Storage,
     config: Config<DT>,
     settings: RuntimeSettings,
-    group_filters: Vec<GroupFilter>,
+    inclusions: Selection,
+    exclusions: Selection,
+    apply_monitoring_threshold: bool,
     ctx: Ctx<DT>,
 }
 
@@ -47,9 +48,84 @@ where
             storage,
             config: Config::new(),
             settings: RuntimeSettings::new(),
-            group_filters: Vec::new(),
+            inclusions: Selection::default(),
+            exclusions: Selection::default(),
+            apply_monitoring_threshold: false,
             ctx,
         }
+    }
+
+    /// Applies `OXANA_RUNTIME_*` environment settings at this point in the builder.
+    pub fn with_env(self) -> Result<Self, OxanaError> {
+        self.with_config(crate::RuntimeConfig::from_env()?)
+    }
+
+    /// Like [`Self::with_env`] with a prefix such as `BILLING_` replacing `OXANA_`.
+    pub fn with_env_prefix(self, prefix: &str) -> Result<Self, OxanaError> {
+        self.with_config(crate::RuntimeConfig::from_env_prefix(prefix)?)
+    }
+
+    /// Applies supplied settings. Each layer specifying any `only_*` or `except_*`
+    /// field replaces all earlier inclusions or exclusions, respectively.
+    /// Later typed selectors add to those sets. Names resolve in [`Self::run`].
+    pub fn with_config(mut self, config: crate::RuntimeConfig) -> Result<Self, OxanaError> {
+        config.validate()?;
+        self.inclusions.replace(
+            &mut self.settings.queue_allowlist,
+            config.only_groups,
+            config.only_queues,
+        );
+        self.exclusions.replace(
+            &mut self.settings.queue_denylist,
+            config.except_groups,
+            config.except_queues,
+        );
+
+        if let Some(timeout) = config.shutdown_timeout {
+            self.settings.shutdown_timeout = timeout.into_option();
+        }
+        // Publish to shared Storage only after final validation in run().
+        if let Some(threshold) = config.dead_process_threshold {
+            self.settings.dead_process_threshold = threshold;
+            self.apply_monitoring_threshold = true;
+        }
+        if let Some(value) = config.prefetch_limit {
+            self = self.prefetch_limit(value);
+        }
+        if let Some(value) = config.redis_failure_tolerance {
+            self = self.redis_failure_tolerance(value);
+        }
+        if let Some(value) = config.idle_poll_interval {
+            self = self.idle_poll_interval(value);
+        }
+        if let Some(value) = config.throttled_queue_fallback_wait {
+            self = self.throttled_queue_fallback_wait(value);
+        }
+        if let Some(value) = config.retry_poll_interval {
+            self = self.retry_poll_interval(value);
+        }
+        if let Some(value) = config.schedule_poll_interval {
+            self = self.schedule_poll_interval(value);
+        }
+        if let Some(value) = config.heartbeat_interval {
+            self = self.heartbeat_interval(value);
+        }
+        if let Some(value) = config.resurrect_scan_interval {
+            self = self.resurrect_scan_interval(value);
+        }
+        if let Some(value) = config.redis_error_backoff {
+            self = self.redis_error_backoff(value);
+        }
+        if let Some(value) = config.cron_initial_offset {
+            self = self.cron_initial_offset(value);
+        }
+        if let Some(value) = config.cron_lookahead {
+            self = self.cron_lookahead(value);
+        }
+        if let Some(value) = config.cron_tick_interval {
+            self = self.cron_tick_interval(value);
+        }
+        Ok(self)
     }
 
     /// Returns the storage handle used by this runtime.
@@ -105,6 +181,8 @@ where
     /// The selected queue must also be registered before [`Self::run`] is
     /// called, either explicitly or through a component registry or cron
     /// worker.
+    ///
+    /// [`Self::with_env`] reads `OXANA_RUNTIME_ONLY_QUEUES`.
     pub fn only_queue<Q>(mut self) -> Self
     where
         Q: Queue,
@@ -122,6 +200,8 @@ where
     /// The excluded queue must also be registered before [`Self::run`] is
     /// called, either explicitly or through a component registry or cron
     /// worker.
+    ///
+    /// [`Self::with_env`] reads `OXANA_RUNTIME_EXCEPT_QUEUES`.
     pub fn except_queue<Q>(mut self) -> Self
     where
         Q: Queue,
@@ -133,23 +213,19 @@ where
     /// Adds all registered queues in `G` to the selection, including dynamic
     /// subqueues. Combines with other `only_group` and [`Self::only_queue`] calls.
     /// Exclusions take precedence. [`Self::run`] fails if no queue belongs to `G`.
+    ///
+    /// [`Self::with_env`] reads `OXANA_RUNTIME_ONLY_GROUPS`.
     pub fn only_group<G: QueueGroup>(mut self) -> Self {
-        self.group_filters.push(GroupFilter {
-            name: std::any::type_name::<G>(),
-            matches: QueueConfig::in_group::<G>,
-            exclude: false,
-        });
+        self.inclusions.typed_groups.push(Group::of::<G>());
         self
     }
 
     /// Excludes all queues in `G`, including dynamic subqueues and cron jobs
     /// targeting those queues. [`Self::run`] fails if no queue belongs to `G`.
+    ///
+    /// [`Self::with_env`] reads `OXANA_RUNTIME_EXCEPT_GROUPS`.
     pub fn except_group<G: QueueGroup>(mut self) -> Self {
-        self.group_filters.push(GroupFilter {
-            name: std::any::type_name::<G>(),
-            matches: QueueConfig::in_group::<G>,
-            exclude: true,
-        });
+        self.exclusions.typed_groups.push(Group::of::<G>());
         self
     }
 
@@ -197,6 +273,8 @@ where
     /// joined. Interrupted jobs remain available to the resurrection mechanism.
     /// [`Self::run`] returns [`OxanaError::ShutdownTimeout`] after an ordinary
     /// shutdown signal, or the initiating error if a task failure caused shutdown.
+    ///
+    /// [`Self::with_env`] reads `OXANA_RUNTIME_SHUTDOWN_TIMEOUT`.
     pub fn shutdown_timeout(mut self, timeout: Duration) -> Self {
         self.settings.shutdown_timeout = Some(timeout);
         self
@@ -308,6 +386,8 @@ where
 
     /// Sets how often this process records a liveness heartbeat. Defaults to 500ms.
     ///
+    /// [`Self::with_env`] reads `OXANA_RUNTIME_HEARTBEAT_INTERVAL`.
+    ///
     /// # Panics
     ///
     /// Panics if the interval is zero.
@@ -320,13 +400,16 @@ where
     /// Sets how long a process can miss heartbeats before it is considered dead
     /// and its in-flight jobs become eligible for resurrection. Defaults to 5s.
     ///
-    /// Must be comfortably larger than [`Self::heartbeat_interval`], otherwise
+    /// [`Self::run`] rejects values at or below [`Self::heartbeat_interval`].
+    /// Choose a comfortably larger threshold, otherwise
     /// live processes are treated as dead and their in-flight jobs are
     /// re-enqueued while still running.
     ///
     /// Note that this also updates the monitoring settings of the underlying
     /// [`Storage`] handle (and all of its clones), so `Storage::stats()` and
     /// `Storage::processes()` use the same liveness window.
+    ///
+    /// [`Self::with_env`] reads `OXANA_RUNTIME_DEAD_PROCESS_THRESHOLD`.
     ///
     /// # Panics
     ///
@@ -340,6 +423,8 @@ where
 
     /// Sets how often to scan for dead processes and resurrect their jobs.
     /// Defaults to 2s.
+    ///
+    /// [`Self::with_env`] reads `OXANA_RUNTIME_RESURRECT_SCAN_INTERVAL`.
     ///
     /// # Panics
     ///
@@ -367,12 +452,16 @@ where
     /// Shutdown drains active handlers before stopping heartbeats; a peer or
     /// replacement process can then resurrect eligible jobs. Applications must
     /// handle [`Self::run`] returning an error and arrange a replacement when needed.
+    ///
+    /// [`Self::with_env`] reads `OXANA_RUNTIME_REDIS_FAILURE_TOLERANCE`.
     pub fn redis_failure_tolerance(mut self, tolerance: u32) -> Self {
         self.settings.redis_failure_tolerance = tolerance;
         self
     }
 
     /// Sets how often to poll for due retries. Defaults to 300ms.
+    ///
+    /// [`Self::with_env`] reads `OXANA_RUNTIME_RETRY_POLL_INTERVAL`.
     ///
     /// # Panics
     ///
@@ -385,6 +474,8 @@ where
 
     /// Sets how often to poll for due scheduled jobs. Defaults to 300ms.
     ///
+    /// [`Self::with_env`] reads `OXANA_RUNTIME_SCHEDULE_POLL_INTERVAL`.
+    ///
     /// # Panics
     ///
     /// Panics if the interval is zero.
@@ -396,12 +487,16 @@ where
 
     /// Sets how long to wait after startup before scheduling cron jobs.
     /// Defaults to 3s.
+    ///
+    /// [`Self::with_env`] reads `OXANA_RUNTIME_CRON_INITIAL_OFFSET`.
     pub fn cron_initial_offset(mut self, offset: Duration) -> Self {
         self.settings.cron_initial_offset = offset;
         self
     }
 
     /// Sets how far ahead cron occurrences are scheduled. Defaults to 30 seconds.
+    ///
+    /// [`Self::with_env`] reads `OXANA_RUNTIME_CRON_LOOKAHEAD`.
     pub fn cron_lookahead(mut self, lookahead: Duration) -> Self {
         self.settings.cron_lookahead = lookahead;
         self
@@ -409,6 +504,8 @@ where
 
     /// Sets how often the cron loop checks for occurrences to schedule.
     /// Defaults to 1s.
+    ///
+    /// [`Self::with_env`] reads `OXANA_RUNTIME_CRON_TICK_INTERVAL`.
     ///
     /// # Panics
     ///
@@ -443,6 +540,8 @@ where
     /// use only available concurrency. Throttled queues always claim singly.
     /// See [`Self::high_throughput`] for the risks of buffering claims.
     ///
+    /// [`Self::with_env`] reads `OXANA_RUNTIME_PREFETCH_LIMIT`.
+    ///
     /// # Panics
     ///
     /// Panics if the limit is outside `1..=32`.
@@ -459,6 +558,8 @@ where
     /// queue. Defaults to 1 second. Shorter delays reduce idle pickup
     /// latency at the cost of more Redis traffic.
     ///
+    /// [`Self::with_env`] reads `OXANA_RUNTIME_IDLE_POLL_INTERVAL`.
+    ///
     /// # Panics
     ///
     /// Panics if the interval is zero.
@@ -471,6 +572,8 @@ where
     /// Sets how long a dispatcher backs off after a tolerated Redis failure
     /// before polling again. Defaults to 1s.
     ///
+    /// [`Self::with_env`] reads `OXANA_RUNTIME_REDIS_ERROR_BACKOFF`.
+    ///
     /// # Panics
     ///
     /// Panics if the backoff is zero.
@@ -482,6 +585,8 @@ where
 
     /// Sets how long a throttled queue waits before re-checking its throttle
     /// window when no explicit throttle delay is available. Defaults to 100ms.
+    ///
+    /// [`Self::with_env`] reads `OXANA_RUNTIME_THROTTLED_QUEUE_FALLBACK_WAIT`.
     ///
     /// # Panics
     ///
@@ -498,33 +603,22 @@ where
     }
 
     // Resolve against final registrations, including implicit cron queues.
-    fn resolve_groups(&mut self) -> Result<(), OxanaError> {
-        for group in &self.group_filters {
-            let mut queues = self
-                .config
-                .queues
-                .iter()
-                .filter(|q| (group.matches)(q))
-                .peekable();
-            if queues.peek().is_none() {
-                return Err(OxanaError::ConfigError(format!(
-                    "No registered queues belong to group {}",
-                    group.name
-                )));
-            }
-            let target = if group.exclude {
-                &mut self.settings.queue_denylist
-            } else {
-                &mut self.settings.queue_allowlist
-            };
-            target.extend(queues.cloned());
-        }
-        Ok(())
+    fn resolve_selections(&mut self) -> Result<(), OxanaError> {
+        self.inclusions.resolve(
+            &self.config.queues,
+            &mut self.settings.queue_allowlist,
+            "ONLY",
+        )?;
+        self.exclusions.resolve(
+            &self.config.queues,
+            &mut self.settings.queue_denylist,
+            "EXCEPT",
+        )
     }
 
     /// Runs the Oxana worker system.
     pub async fn run(mut self) -> Result<RunStats, OxanaError> {
-        self.resolve_groups()?;
+        self.resolve_selections()?;
         let mut missing_queues: Vec<String> = self
             .settings
             .queue_allowlist
@@ -554,14 +648,23 @@ where
         }
 
         if self.settings.dead_process_threshold <= self.settings.heartbeat_interval {
-            tracing::warn!(
-                dead_process_threshold_ms = self.settings.dead_process_threshold.as_millis(),
-                heartbeat_interval_ms = self.settings.heartbeat_interval.as_millis(),
-                "dead_process_threshold should be larger than heartbeat_interval; \
-                 live processes may be treated as dead and their in-flight jobs \
-                 re-enqueued while still running"
-            );
+            return Err(OxanaError::ConfigError(
+                "DEAD_PROCESS_THRESHOLD must be greater than HEARTBEAT_INTERVAL".into(),
+            ));
         }
+        if self.apply_monitoring_threshold {
+            self.storage
+                .set_dead_process_threshold(self.settings.dead_process_threshold);
+        }
+        let mut queues: Vec<_> = self
+            .config
+            .queues
+            .iter()
+            .filter(|q| self.settings.runs_queue(q))
+            .map(QueueConfig::registered_name)
+            .collect();
+        queues.sort_unstable();
+        tracing::info!(?queues, "Selected runtime queues");
         crate::launcher::run(self.storage, self.config, self.settings, self.ctx).await
     }
 
@@ -773,9 +876,149 @@ mod tests {
     }
 
     struct Fast;
-    impl QueueGroup for Fast {}
+    impl QueueGroup for Fast {
+        const NAME: &'static str = "fast";
+    }
     struct Background;
-    impl QueueGroup for Background {}
+    impl QueueGroup for Background {
+        const NAME: &'static str = "background";
+    }
+
+    #[test]
+    fn overlay_replaces_one_side_and_later_typed_calls_extend_it() {
+        let first = serde_json::from_str(
+            r#"{"only_groups":["fast"],"except_queues":["two"],"prefetch_limit":3}"#,
+        )
+        .unwrap();
+        let second = serde_json::from_str(
+            r#"{"only_queues":["dynamic"],"prefetch_limit":8,"shutdown_timeout":"0s"}"#,
+        )
+        .unwrap();
+        let mut runtime = test_storage()
+            .runtime(())
+            .only_queue::<QueueOne>()
+            .only_group::<Fast>()
+            .except_group::<Background>()
+            .with_config(first)
+            .unwrap()
+            .with_config(second)
+            .unwrap()
+            .prefetch_limit(4)
+            .only_group::<Background>()
+            .queue_with(QueueOne::to_config().group::<Fast>())
+            .queue_with(QueueTwo::to_config().group::<Background>())
+            .queue_with(QueueConfig::as_static("three").group::<Background>())
+            .queue::<DynamicQueue>();
+        runtime.resolve_selections().unwrap();
+        assert!(!runtime.settings.runs_static_queue("one"));
+        assert!(!runtime.settings.runs_static_queue("two"));
+        assert!(runtime.settings.runs_static_queue("three"));
+        assert!(runtime.settings.runs_queue(&DynamicQueue::to_config()));
+        assert_eq!(runtime.settings.prefetch_limit, 4);
+        assert_eq!(runtime.settings.shutdown_timeout, Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn named_filters_union_and_exclusions_win() {
+        let config = serde_json::from_str(r#"{"only_groups":["fast"],"only_queues":["dynamic"],"except_groups":["background"],"shutdown_timeout":"unlimited"}"#).unwrap();
+        let mut runtime = test_storage()
+            .runtime(())
+            .with_config(config)
+            .unwrap()
+            .queue_with(QueueOne::to_config().group::<Fast>())
+            .queue_with(QueueTwo::to_config().group::<Fast>().group::<Background>())
+            .queue::<DynamicQueue>();
+        runtime.resolve_selections().unwrap();
+        assert!(runtime.settings.runs_static_queue("one"));
+        assert!(!runtime.settings.runs_static_queue("two"));
+        assert!(runtime.settings.runs_queue(&DynamicQueue::to_config()));
+        assert_eq!(runtime.settings.shutdown_timeout, None);
+    }
+
+    #[tokio::test]
+    async fn invalid_overlays_do_not_change_shared_monitoring() {
+        let storage = test_storage();
+        let before = storage.dead_process_threshold();
+        for field in [
+            r#""only_groups":[]"#,
+            r#""prefetch_limit":40"#,
+            r#""idle_poll_interval":"0s""#,
+        ] {
+            let config =
+                serde_json::from_str(&format!(r#"{{"dead_process_threshold":"7s",{field}}}"#))
+                    .unwrap();
+            assert!(matches!(
+                storage.runtime(()).with_config(config),
+                Err(OxanaError::ConfigError(_))
+            ));
+        }
+        let config = serde_json::from_str(r#"{"dead_process_threshold":"7s"}"#).unwrap();
+        let result = storage
+            .runtime(())
+            .with_config(config)
+            .unwrap()
+            .heartbeat_interval(Duration::from_secs(7))
+            .run()
+            .await;
+        assert!(matches!(result, Err(OxanaError::ConfigError(_))));
+        assert_eq!(storage.dead_process_threshold(), before);
+    }
+
+    #[test]
+    fn named_queues_reject_ambiguity_and_child_keys() {
+        for name in ["dynamic", "dynamic#42", "missing"] {
+            let config = crate::RuntimeConfig {
+                only_queues: Some(vec![name.into()]),
+                ..Default::default()
+            };
+            let mut runtime = test_storage()
+                .runtime(())
+                .with_config(config)
+                .unwrap()
+                .queue::<DynamicQueue>()
+                .queue_with(QueueConfig::as_static("dynamic"));
+            assert!(matches!(
+                runtime.resolve_selections(),
+                Err(OxanaError::ConfigError(_))
+            ));
+        }
+    }
+
+    #[cfg(feature = "macros")]
+    #[test]
+    fn group_name_collisions_do_not_affect_typed_filters() {
+        use crate as oxana;
+        #[derive(oxana::QueueGroup)]
+        struct FastTasks;
+        #[derive(oxana::QueueGroup)]
+        #[oxana(name = "fast_tasks")]
+        struct Shard<const N: usize>;
+        assert_eq!(FastTasks::NAME, "fast_tasks");
+        let runtime = || {
+            test_storage()
+                .runtime(())
+                .queue_with(QueueOne::to_config().group::<FastTasks>())
+                .queue_with(QueueTwo::to_config().group::<Shard<1>>())
+                .queue_with(DynamicQueue::to_config().group::<Shard<2>>())
+        };
+        let mut typed = runtime().only_group::<Shard<1>>();
+        typed.resolve_selections().unwrap();
+        assert!(typed.settings.runs_static_queue("two"));
+        assert!(!typed.settings.runs_static_queue("one"));
+        assert!(!typed.settings.runs_queue(&DynamicQueue::to_config()));
+        for key in ["only_groups", "except_groups"] {
+            let config =
+                serde_json::from_value(serde_json::json!({(key): ["fast_tasks"]})).unwrap();
+            let mut named = runtime().with_config(config).unwrap();
+            assert!(
+                named
+                    .resolve_selections()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("ambiguous")
+            );
+        }
+    }
 
     #[test]
     fn groups_resolve_after_registration_and_combine_with_queue_filters() {
@@ -789,7 +1032,7 @@ mod tests {
             .queue_with(DynamicQueue::to_config().group::<Background>())
             .queue_with(QueueConfig::as_static("fast").group::<Fast>())
             .queue_with(QueueConfig::as_static("other"));
-        runtime.resolve_groups().unwrap();
+        runtime.resolve_selections().unwrap();
 
         assert_eq!(runtime.catalog().queues.len(), 5);
         assert!(runtime.settings.runs_static_queue("one"));
@@ -810,7 +1053,7 @@ mod tests {
             .queue_with(QueueOne::to_config().group::<Fast>().group::<Background>())
             .queue_with(QueueTwo::to_config().group::<Fast>())
             .queue_with(DynamicQueue::to_config().group::<Fast>());
-        runtime.resolve_groups().unwrap();
+        runtime.resolve_selections().unwrap();
 
         assert!(!runtime.settings.runs_static_queue("one"));
         assert!(!runtime.settings.runs_static_queue("two"));
@@ -842,7 +1085,7 @@ mod tests {
             .except_group::<Background>()
             .worker::<Ticker>()
             .queue::<QueueOne>();
-        runtime.resolve_groups().unwrap();
+        runtime.resolve_selections().unwrap();
         assert_eq!(runtime.catalog().cron_workers.len(), 1);
         assert!(!runtime.settings.runs_static_queue("ticks"));
         assert!(runtime.settings.runs_static_queue("one"));

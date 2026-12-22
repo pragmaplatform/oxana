@@ -40,8 +40,9 @@ async fn selected_dynamic_group_processes_subqueues_and_leaves_excluded_work() -
         .build_from_pool(setup())?;
     let runtime = storage
         .runtime(())
-        .only_group::<groups::Notifications>()
-        .except_group::<Slow>()
+        .with_config(serde_json::from_str(
+            r#"{"only_groups":["notifications"],"except_groups":["slow"]}"#,
+        )?)?
         .worker::<DigestWorker>()
         .queue_with_concurrency::<Tenant>(2)
         .worker::<WorkerNoop>()
