@@ -4,7 +4,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{Config, RuntimeSettings};
-use crate::context::ContextValue;
+use crate::context::Ctx;
 use crate::coordinator;
 use crate::error::OxanaError;
 use crate::queue::QueueConfig;
@@ -17,10 +17,10 @@ pub(crate) async fn run<DT>(
     storage: Storage,
     config: Config<DT>,
     settings: RuntimeSettings,
-    ctx: ContextValue<DT>,
+    ctx: Ctx<DT>,
 ) -> Result<Stats, OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     tracing::info!("Starting worker (namespace: {})", storage.namespace());
 
@@ -170,7 +170,7 @@ fn record_task_result<DT>(
 
 async fn retry_loop<DT>(runtime: Arc<Runtime<DT>>) -> Result<(), OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     runtime
         .storage
@@ -189,7 +189,7 @@ where
 
 async fn cleanup_loop<DT>(runtime: Arc<Runtime<DT>>) -> Result<(), OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     runtime
         .storage
@@ -207,7 +207,7 @@ where
 
 async fn schedule_loop<DT>(runtime: Arc<Runtime<DT>>) -> Result<(), OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     runtime
         .storage
@@ -229,7 +229,7 @@ async fn ping_loop<DT>(
     cancel_token: CancellationToken,
 ) -> Result<(), OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     runtime
         .storage
@@ -254,7 +254,7 @@ where
 /// which would burn the shared failure tolerance that much faster.
 async fn register<DT>(runtime: &Runtime<DT>) -> Result<bool, OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     runtime
         .registered
@@ -272,11 +272,11 @@ where
 async fn coordinator_loop<DT>(
     runtime: Arc<Runtime<DT>>,
     stats: Arc<Mutex<Stats>>,
-    ctx: ContextValue<DT>,
+    ctx: Ctx<DT>,
     queue_config: QueueConfig,
 ) -> Result<(), OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     // Claim nothing before this process is registered: a processing list with
     // no process record is a dead process's as far as a peer's sweep can tell,
@@ -294,7 +294,7 @@ where
 
 async fn resurrect_loop<DT>(runtime: Arc<Runtime<DT>>) -> Result<(), OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     // Sweeping before this process is registered would let it resurrect the
     // jobs it is about to claim itself.
@@ -320,7 +320,7 @@ where
 
 async fn cron_loop<DT>(runtime: Arc<Runtime<DT>>) -> Result<(), OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     let mut set = JoinSet::new();
 
@@ -349,16 +349,15 @@ async fn cron_job_loop<DT>(
     cron_job: CronJob,
 ) -> Result<(), OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     let storage = runtime.storage.internal.clone();
-    let registry = runtime.registry.clone();
     storage
         .cron_job_loop(
             runtime.cancel_token.clone(),
             runtime.settings.clone(),
             cron_job,
-            |scheduled_at| registry.cron_envelope(&job_name, scheduled_at),
+            |scheduled_at| runtime.registry.cron_envelope(&job_name, scheduled_at),
         )
         .await?;
 

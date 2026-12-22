@@ -19,12 +19,11 @@ pub enum ServiceError {
 #[derive(Debug, Clone)]
 pub struct WorkerState {}
 
-#[derive(oxana::Worker)]
-#[oxana(context = WorkerState, error = ServiceError, registry = None)]
 pub struct WorkerNoop;
 
 impl oxana::Job for WorkerNoopJob {}
 
+#[oxana::worker(registry = None)]
 impl WorkerNoop {
     async fn process(
         &self,

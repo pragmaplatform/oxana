@@ -1221,7 +1221,6 @@ version = "2.9.2"
 dependencies = [
  "askama",
  "askama_web",
- "async-trait",
  "axum",
  "chrono",
  "oxana",

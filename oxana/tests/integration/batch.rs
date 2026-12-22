@@ -10,21 +10,19 @@ struct FooBatchJob {
     value: String,
 }
 
-#[derive(oxana::Worker)]
-#[oxana(context = WorkerState, error = WorkerError)]
-#[oxana(registry = None)]
-#[oxana(batch_size = 3, batch_timeout_ms = 100)]
 struct FooBatchWorker {
-    state: WorkerState,
+    ctx: oxana::Ctx<WorkerState>,
 }
 
+#[oxana::worker(context = WorkerState, registry = None, batch_size = 3, batch_timeout_ms = 100)]
 impl FooBatchWorker {
+    #[tracing::instrument(skip_all, fields(size = jobs.len()))]
     async fn process_batch(
         &self,
         jobs: Vec<oxana::BatchItem<FooBatchJob>>,
     ) -> Result<(), WorkerError> {
         if let Some(first) = jobs.first() {
-            let mut redis = self.state.redis.get().await?;
+            let mut redis = self.ctx.redis.get().await?;
             let values = jobs
                 .iter()
                 .map(|item| item.job.value.clone())
@@ -45,20 +43,17 @@ struct ContextBatchJob {
     value: String,
 }
 
-#[derive(oxana::Worker)]
-#[oxana(context = WorkerState, error = WorkerError)]
-#[oxana(registry = None)]
-#[oxana(batch_size = 2, batch_timeout_ms = 100)]
 struct ContextBatchWorker {
-    state: WorkerState,
+    ctx: oxana::Ctx<WorkerState>,
 }
 
+#[oxana::worker(context = WorkerState, registry = None, batch_size = 2, batch_timeout_ms = 100)]
 impl ContextBatchWorker {
     async fn process_batch(
         &self,
         jobs: Vec<oxana::BatchItem<ContextBatchJob>>,
     ) -> Result<(), WorkerError> {
-        let mut redis = self.state.redis.get().await?;
+        let mut redis = self.ctx.redis.get().await?;
         for oxana::BatchItem { job, ctx } in jobs {
             let _: usize = redis.hset(&job.seen_key, job.value, ctx.meta.id).await?;
         }
@@ -69,13 +64,15 @@ impl ContextBatchWorker {
 #[derive(Debug, Serialize, Deserialize, oxana::Job)]
 struct RetryBatchJob {}
 
-#[derive(oxana::Worker)]
-#[oxana(context = WorkerState, error = WorkerError)]
-#[oxana(registry = None)]
-#[oxana(max_retries = 1, retry_delay = 0)]
-#[oxana(batch_size = 2, batch_timeout_ms = 100)]
 struct RetryBatchWorker;
 
+#[oxana::worker(
+    registry = None,
+    max_retries = 1,
+    retry_delay = 0,
+    batch_size = 2,
+    batch_timeout_ms = 100,
+)]
 impl RetryBatchWorker {
     async fn process_batch(
         &self,
@@ -92,13 +89,9 @@ impl RetryBatchWorker {
 #[derive(Debug, Serialize, Deserialize, oxana::Job)]
 struct PanicBatchJob {}
 
-#[derive(oxana::Worker)]
-#[oxana(context = WorkerState, error = WorkerError)]
-#[oxana(registry = None)]
-#[oxana(max_retries = 0)]
-#[oxana(batch_size = 2, batch_timeout_ms = 100)]
 struct PanicBatchWorker;
 
+#[oxana::worker(registry = None, max_retries = 0, batch_size = 2, batch_timeout_ms = 100)]
 impl PanicBatchWorker {
     async fn process_batch(
         &self,
@@ -113,21 +106,18 @@ struct SizingBatchJob {
     sizes_key: String,
 }
 
-#[derive(oxana::Worker)]
-#[oxana(context = WorkerState, error = WorkerError)]
-#[oxana(registry = None)]
-#[oxana(batch_size = 2, batch_timeout_ms = 100)]
 struct SizingBatchWorker {
-    state: WorkerState,
+    ctx: oxana::Ctx<WorkerState>,
 }
 
+#[oxana::worker(context = WorkerState, registry = None, batch_size = 2, batch_timeout_ms = 100)]
 impl SizingBatchWorker {
     async fn process_batch(
         &self,
         jobs: Vec<oxana::BatchItem<SizingBatchJob>>,
     ) -> Result<(), WorkerError> {
         if let Some(first) = jobs.first() {
-            let mut redis = self.state.redis.get().await?;
+            let mut redis = self.ctx.redis.get().await?;
             let _: usize = redis.rpush(&first.job.sizes_key, jobs.len()).await?;
             let _: bool = redis.expire(&first.job.sizes_key, 3).await?;
         }

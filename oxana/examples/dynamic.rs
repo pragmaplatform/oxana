@@ -13,9 +13,9 @@ struct WorkerContext {}
 #[derive(Debug, Serialize, Deserialize, oxana::Job)]
 struct TwoSecJob {}
 
-#[derive(oxana::Worker)]
 struct TwoSecWorker;
 
+#[oxana::worker]
 impl TwoSecWorker {
     async fn process(&self, _job: TwoSecJob, _ctx: &oxana::JobContext) -> Result<(), WorkerError> {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;

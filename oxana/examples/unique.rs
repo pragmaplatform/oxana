@@ -16,9 +16,9 @@ struct TwoSecJob {
     id: usize,
 }
 
-#[derive(oxana::Worker)]
 struct TwoSecWorker;
 
+#[oxana::worker]
 impl TwoSecWorker {
     async fn process(&self, _job: TwoSecJob, _ctx: &oxana::JobContext) -> Result<(), WorkerError> {
         tokio::time::sleep(std::time::Duration::from_millis(2000)).await;

@@ -1,3 +1,5 @@
+use std::{any::Any, fmt, marker::PhantomData, ops::Deref, sync::Arc};
+
 use crate::{job_envelope::JobMeta, job_state::JobState};
 
 #[derive(Clone)]
@@ -19,11 +21,69 @@ impl JobContext {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct ContextValue<T: Clone + Send + Sync>(pub(crate) T);
+/// Shared application state. Cloning the handle never clones the application.
+pub struct Ctx<T> {
+    inner: Arc<dyn Any + Send + Sync>,
+    // Keep T invariant for downcasting without inheriting its auto traits.
+    marker: PhantomData<fn(T) -> T>,
+}
 
-impl<T: Clone + Send + Sync> ContextValue<T> {
-    pub fn new(v: T) -> Self {
-        Self(v)
+impl<T: Send + Sync + 'static> Ctx<T> {
+    pub fn new(value: T) -> Self {
+        Self::from_arc(Arc::new(value))
+    }
+
+    /// Shares an existing allocation without wrapping it in another `Arc`.
+    pub fn from_arc(arc: Arc<T>) -> Self {
+        Self {
+            inner: arc,
+            marker: PhantomData,
+        }
+    }
+}
+
+impl<T> fmt::Debug for Ctx<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Ctx").finish_non_exhaustive()
+    }
+}
+
+impl<T> Clone for Ctx<T> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+            marker: PhantomData,
+        }
+    }
+}
+
+impl<T: 'static> Deref for Ctx<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        self.inner.downcast_ref().expect("Ctx stores a T")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Ctx;
+
+    #[test]
+    fn handles_share_non_clone_state() {
+        struct State(u32);
+
+        // These bounds must hold without examining the application's fields.
+        fn clone_handle<T>(ctx: &Ctx<T>) -> impl Send + Sync + std::ops::Deref<Target = T>
+        where
+            T: 'static,
+        {
+            ctx.clone()
+        }
+
+        let ctx = Ctx::new(State(42));
+        let other = clone_handle(&ctx);
+        assert!(std::ptr::eq(&*ctx, &*other));
+        assert_eq!(other.0, 42);
     }
 }

@@ -27,7 +27,6 @@ urlencoding = "2"
 uuid = { version = "^1.29", features = ["v4"] }
 
 [dev-dependencies]
-async-trait = "0.1"
 oxana = { path = "../oxana", default-features = false, features = [
     "registry",
 ] }

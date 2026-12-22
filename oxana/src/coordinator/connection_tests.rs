@@ -16,12 +16,11 @@ impl Job for ConnectionJob {}
 struct ConnectionWorker(Arc<AtomicUsize>);
 
 impl FromContext<Arc<AtomicUsize>> for ConnectionWorker {
-    fn from_context(ctx: &Arc<AtomicUsize>) -> Self {
+    fn from_context(ctx: &crate::Ctx<Arc<AtomicUsize>>) -> Self {
         Self(Arc::clone(ctx))
     }
 }
 
-#[async_trait::async_trait]
 impl Worker<ConnectionJob> for ConnectionWorker {
     type Error = std::io::Error;
 
@@ -149,7 +148,7 @@ fn start_jobs(
             "single connection test",
             process_pending_job(
                 Arc::clone(&runtime),
-                ContextValue::new(Arc::clone(calls)),
+                Ctx::new(Arc::clone(calls)),
                 tx,
                 pending.pop().unwrap(),
             ),
@@ -157,7 +156,7 @@ fn start_jobs(
     } else {
         spawn_batch(
             Arc::clone(&runtime),
-            ContextValue::new(Arc::clone(calls)),
+            Ctx::new(Arc::clone(calls)),
             tx,
             &mut pending,
         );
@@ -300,12 +299,11 @@ struct FailingBatchWorker {
 }
 
 impl FromContext<Self> for FailingBatchWorker {
-    fn from_context(ctx: &Self) -> Self {
-        ctx.clone()
+    fn from_context(ctx: &crate::Ctx<Self>) -> Self {
+        (**ctx).clone()
     }
 }
 
-#[async_trait::async_trait]
 impl Worker<ConnectionJob> for FailingBatchWorker {
     type Error = std::io::Error;
 
@@ -352,12 +350,7 @@ async fn stops_after_first_transition_connection_failure(panics: bool) -> TestRe
         ));
         let (tx, _rx) = mpsc::channel(1);
         let start = tokio::time::Instant::now();
-        spawn_batch(
-            Arc::clone(&runtime),
-            ContextValue::new(context),
-            tx,
-            &mut pending,
-        );
+        spawn_batch(Arc::clone(&runtime), Ctx::new(context), tx, &mut pending);
         runtime.tasks.close();
         // One 100ms create attempt plus one 2s retry window is allowed.
         // Retrying all four transitions would take over eight seconds.

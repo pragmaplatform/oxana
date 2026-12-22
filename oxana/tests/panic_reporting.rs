@@ -14,12 +14,11 @@ impl oxana::Job for PanicJob {}
 
 struct PanicWorker<const BATCH: usize>;
 impl<const BATCH: usize> oxana::FromContext<()> for PanicWorker<BATCH> {
-    fn from_context(_: &()) -> Self {
+    fn from_context(_: &oxana::Ctx<()>) -> Self {
         Self
     }
 }
 
-#[async_trait::async_trait]
 impl<const BATCH: usize> oxana::Worker<PanicJob> for PanicWorker<BATCH> {
     type Error = std::io::Error;
 

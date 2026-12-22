@@ -28,7 +28,7 @@ pub async fn run<DT>(
     queue_control: Arc<QueueControl>,
 ) -> Result<(), OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     let mut limit = 1;
     loop {

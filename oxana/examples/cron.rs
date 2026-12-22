@@ -14,11 +14,9 @@ struct WorkerContext {}
 #[oxana(resurrect = false)]
 struct TestJob {}
 
-#[derive(oxana::Worker)]
-#[oxana(context = WorkerContext)]
-#[oxana(cron(schedule = "*/5 * * * * *", queue = QueueOne))]
 struct TestWorker;
 
+#[oxana::worker(cron(schedule = "*/5 * * * * *", queue = QueueOne))]
 impl TestWorker {
     async fn process(&self, _job: TestJob, _ctx: &oxana::JobContext) -> Result<(), WorkerError> {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;

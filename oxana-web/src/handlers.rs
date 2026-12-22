@@ -1360,12 +1360,11 @@ mod tests {
     struct OnDemandWorker;
 
     impl oxana::FromContext<()> for OnDemandWorker {
-        fn from_context(_ctx: &()) -> Self {
+        fn from_context(_ctx: &oxana::Ctx<()>) -> Self {
             Self
         }
     }
 
-    #[async_trait::async_trait]
     impl oxana::Worker<OnDemandJob> for OnDemandWorker {
         type Error = WorkerError;
 

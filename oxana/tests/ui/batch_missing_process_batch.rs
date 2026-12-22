@@ -11,9 +11,9 @@ struct MissingProcessBatchJob {
     value: String,
 }
 
-#[derive(oxana::Worker)]
-#[oxana(registry = None)]
-#[oxana(batch_size = 2, batch_timeout_ms = 100)]
 struct MissingProcessBatchWorker;
+
+#[oxana::worker(registry = None, batch_size = 2, batch_timeout_ms = 100)]
+impl MissingProcessBatchWorker {}
 
 fn main() {}

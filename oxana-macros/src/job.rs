@@ -266,7 +266,10 @@ fn expand_unique_id(spec: &UniqueIdSpec) -> TokenStream {
             }
         }
 
-        UniqueIdSpec::CustomFunc(func) => quote!(#func(self)),
+        UniqueIdSpec::CustomFunc(func) => {
+            let func = crate::hook(func, "unique_id");
+            quote!(#func(self))
+        }
     };
 
     quote! {
@@ -286,6 +289,7 @@ fn expand_throttle_cost(throttle_cost: &ThrottleCost) -> TokenStream {
             }
         }
         ThrottleCost::CustomFunc(func) => {
+            let func = crate::hook(func, "throttle_cost");
             quote! {
                 fn throttle_cost(&self) -> Option<u64> {
                     #func(self)

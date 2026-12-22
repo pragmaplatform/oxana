@@ -11,12 +11,11 @@ pub struct WorkerFail;
 impl oxana::Job for WorkerFailJob {}
 
 impl oxana::FromContext<()> for WorkerFail {
-    fn from_context(_ctx: &()) -> Self {
+    fn from_context(_ctx: &oxana::Ctx<()>) -> Self {
         Self
     }
 }
 
-#[async_trait::async_trait]
 impl oxana::Worker<WorkerFailJob> for WorkerFail {
     type Error = WorkerError;
 

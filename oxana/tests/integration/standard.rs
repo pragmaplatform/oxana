@@ -72,16 +72,15 @@ impl oxana::Job for ShutdownProgressJob {
 }
 
 struct ShutdownProgressWorker {
-    state: ShutdownDrainState,
+    state: oxana::Ctx<ShutdownDrainState>,
 }
 
 impl oxana::FromContext<ShutdownDrainState> for ShutdownProgressWorker {
-    fn from_context(ctx: &ShutdownDrainState) -> Self {
+    fn from_context(ctx: &oxana::Ctx<ShutdownDrainState>) -> Self {
         Self { state: ctx.clone() }
     }
 }
 
-#[async_trait::async_trait]
 impl oxana::Worker<ShutdownProgressJob> for ShutdownProgressWorker {
     type Error = oxana::OxanaError;
 
@@ -398,15 +397,14 @@ impl oxana::Job for BlockedShutdownJob {
     }
 }
 
-struct BlockedShutdownWorker<const BATCH: bool>(BlockedShutdownState);
+struct BlockedShutdownWorker<const BATCH: bool>(oxana::Ctx<BlockedShutdownState>);
 
 impl<const BATCH: bool> oxana::FromContext<BlockedShutdownState> for BlockedShutdownWorker<BATCH> {
-    fn from_context(ctx: &BlockedShutdownState) -> Self {
+    fn from_context(ctx: &oxana::Ctx<BlockedShutdownState>) -> Self {
         Self(ctx.clone())
     }
 }
 
-#[async_trait::async_trait]
 impl<const BATCH: bool> oxana::Worker<BlockedShutdownJob> for BlockedShutdownWorker<BATCH> {
     type Error = std::io::Error;
 
@@ -428,12 +426,11 @@ impl<const BATCH: bool> oxana::Worker<BlockedShutdownJob> for BlockedShutdownWor
 struct RecoveredShutdownWorker;
 
 impl oxana::FromContext<()> for RecoveredShutdownWorker {
-    fn from_context((): &()) -> Self {
+    fn from_context(_: &oxana::Ctx<()>) -> Self {
         Self
     }
 }
 
-#[async_trait::async_trait]
 impl oxana::Worker<BlockedShutdownJob> for RecoveredShutdownWorker {
     type Error = std::io::Error;
 

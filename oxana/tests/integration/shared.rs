@@ -23,7 +23,6 @@ pub struct WorkerNoopJob {}
 
 pub struct WorkerNoop;
 
-#[async_trait::async_trait]
 impl oxana::Worker<WorkerNoopJob> for WorkerNoop {
     type Error = WorkerError;
 
@@ -36,7 +35,7 @@ impl oxana::Worker<WorkerNoopJob> for WorkerNoop {
 }
 
 impl oxana::FromContext<()> for WorkerNoop {
-    fn from_context(_ctx: &()) -> Self {
+    fn from_context(_ctx: &oxana::Ctx<()>) -> Self {
         Self
     }
 }
@@ -50,10 +49,9 @@ pub struct WorkerRedisSetJob {
 }
 
 pub struct WorkerRedisSet {
-    pub state: WorkerState,
+    pub state: oxana::Ctx<WorkerState>,
 }
 
-#[async_trait::async_trait]
 impl oxana::Worker<WorkerRedisSetJob> for WorkerRedisSet {
     type Error = WorkerError;
 
@@ -71,7 +69,7 @@ impl oxana::Worker<WorkerRedisSetJob> for WorkerRedisSet {
 }
 
 impl oxana::FromContext<WorkerState> for WorkerRedisSet {
-    fn from_context(ctx: &WorkerState) -> Self {
+    fn from_context(ctx: &oxana::Ctx<WorkerState>) -> Self {
         Self { state: ctx.clone() }
     }
 }

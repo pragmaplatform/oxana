@@ -112,7 +112,7 @@ pub mod prometheus;
 #[cfg(test)]
 mod test_helper;
 
-pub use crate::context::JobContext;
+pub use crate::context::{Ctx, JobContext};
 pub use crate::drainer::DrainStats;
 pub use crate::error::OxanaError;
 pub use crate::failure::{
@@ -138,6 +138,8 @@ pub use crate::storage_types::*;
 pub use crate::worker::{
     BatchItem, BoxError, FromContext, IntoWorkerError, Job, Worker, WorkerBatchConfig,
 };
+#[doc(hidden)]
+pub use crate::worker::{HandlerOutput, discard_ok};
 pub use crate::worker_registry::{
     OnDemandJobRegistration, WorkerConfig, WorkerConfigKind, job_batch_factory,
     job_envelope_factory, job_factory,
@@ -147,4 +149,4 @@ pub use crate::worker_registry::{
 pub use registry::*;
 
 #[cfg(feature = "macros")]
-pub use oxana_macros::{Job, Queue, Registry, Worker};
+pub use oxana_macros::{Job, Queue, Registry, worker};

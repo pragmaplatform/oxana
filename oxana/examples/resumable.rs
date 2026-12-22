@@ -18,10 +18,9 @@ struct WorkerContext {}
 #[derive(Debug, Serialize, Deserialize, oxana::Job)]
 struct ResumableTestJob {}
 
-#[derive(oxana::Worker)]
-#[oxana(max_retries = 10, retry_delay = 3)]
 struct ResumableTestWorker;
 
+#[oxana::worker(max_retries = 10, retry_delay = 3)]
 impl ResumableTestWorker {
     async fn process(
         &self,

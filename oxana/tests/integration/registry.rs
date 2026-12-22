@@ -16,11 +16,11 @@ pub struct WorkerCounterJob {
     pub key: String,
 }
 
-#[derive(oxana::Worker)]
 pub struct WorkerCounter {
-    ctx: WorkerContext,
+    ctx: oxana::Ctx<WorkerContext>,
 }
 
+#[oxana::worker(context = WorkerContext)]
 impl WorkerCounter {
     async fn process(
         &self,
@@ -36,12 +36,11 @@ impl WorkerCounter {
 #[derive(Debug, Serialize, Deserialize, oxana::Job)]
 pub struct CronWorkerCounterJob {}
 
-#[derive(oxana::Worker)]
-#[oxana(cron(schedule = "* * * * * *", queue = QueueTwo))]
 pub struct CronWorkerCounter {
-    ctx: WorkerContext,
+    ctx: oxana::Ctx<WorkerContext>,
 }
 
+#[oxana::worker(context = WorkerContext, cron(schedule = "* * * * * *", queue = QueueTwo))]
 impl CronWorkerCounter {
     async fn process(
         &self,

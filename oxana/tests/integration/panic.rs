@@ -10,12 +10,11 @@ struct WorkerPanic;
 impl oxana::Job for WorkerPanicJob {}
 
 impl oxana::FromContext<()> for WorkerPanic {
-    fn from_context(_ctx: &()) -> Self {
+    fn from_context(_ctx: &oxana::Ctx<()>) -> Self {
         Self
     }
 }
 
-#[async_trait::async_trait]
 impl oxana::Worker<WorkerPanicJob> for WorkerPanic {
     type Error = std::io::Error;
 

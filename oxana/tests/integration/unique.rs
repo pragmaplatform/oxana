@@ -12,7 +12,7 @@ pub struct WorkerUniqueSkipJob {
 }
 
 pub struct WorkerUniqueSkip {
-    state: WorkerState,
+    state: oxana::Ctx<WorkerState>,
 }
 
 impl oxana::Job for WorkerUniqueSkipJob {
@@ -25,12 +25,11 @@ impl oxana::Job for WorkerUniqueSkipJob {
 }
 
 impl oxana::FromContext<WorkerState> for WorkerUniqueSkip {
-    fn from_context(ctx: &WorkerState) -> Self {
+    fn from_context(ctx: &oxana::Ctx<WorkerState>) -> Self {
         Self { state: ctx.clone() }
     }
 }
 
-#[async_trait::async_trait]
 impl oxana::Worker<WorkerUniqueSkipJob> for WorkerUniqueSkip {
     type Error = WorkerError;
 
@@ -62,7 +61,7 @@ pub struct WorkerUniqueReplaceJob {
 }
 
 pub struct WorkerUniqueReplace {
-    state: WorkerState,
+    state: oxana::Ctx<WorkerState>,
 }
 
 impl oxana::Job for WorkerUniqueReplaceJob {
@@ -75,12 +74,11 @@ impl oxana::Job for WorkerUniqueReplaceJob {
 }
 
 impl oxana::FromContext<WorkerState> for WorkerUniqueReplace {
-    fn from_context(ctx: &WorkerState) -> Self {
+    fn from_context(ctx: &oxana::Ctx<WorkerState>) -> Self {
         Self { state: ctx.clone() }
     }
 }
 
-#[async_trait::async_trait]
 impl oxana::Worker<WorkerUniqueReplaceJob> for WorkerUniqueReplace {
     type Error = WorkerError;
 
@@ -123,7 +121,7 @@ impl oxana::Job for WorkerUniqueReplaceRetryJob {
 }
 
 impl oxana::FromContext<WorkerState> for WorkerUniqueReplaceRetry {
-    fn from_context(_ctx: &WorkerState) -> Self {
+    fn from_context(_ctx: &oxana::Ctx<WorkerState>) -> Self {
         Self
     }
 }
@@ -232,7 +230,6 @@ pub async fn test_enqueue_at_unique_replace_uses_new_schedule() -> TestResult {
     Ok(())
 }
 
-#[async_trait::async_trait]
 impl oxana::Worker<WorkerUniqueReplaceRetryJob> for WorkerUniqueReplaceRetry {
     type Error = WorkerError;
 

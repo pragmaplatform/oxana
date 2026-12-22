@@ -12,6 +12,21 @@ use proc_macro::TokenStream;
 use proc_macro_error2::proc_macro_error;
 use syn::{DeriveInput, parse_macro_input};
 
+// An inherent method wins over trait methods. If it is missing, make the
+// fallback to the generated trait method ambiguous instead of recursive.
+fn hook(path: &syn::Path, name: &str) -> proc_macro2::TokenStream {
+    let method = &path.segments.last().unwrap().ident;
+    if method != name {
+        return quote::quote!(#path);
+    }
+    quote::quote!(({
+        #[allow(dead_code)]
+        trait MissingInherentHook { fn #method() {} }
+        impl<T> MissingInherentHook for T {}
+        #path
+    }))
+}
+
 /// Generates impl for `oxana::Queue`.
 ///
 /// Example usage:
@@ -52,9 +67,6 @@ pub fn derive_queue(input: TokenStream) -> TokenStream {
 ///         Some(self.cost)
 ///     }
 /// }
-///
-/// #[derive(oxana::Worker)]
-/// struct TestWorker;
 /// ```
 #[proc_macro_error]
 #[proc_macro_derive(Job, attributes(oxana))]
@@ -64,21 +76,32 @@ pub fn derive_job(input: TokenStream) -> TokenStream {
     expand_derive_job(input).into()
 }
 
-/// Generates impl for `oxana::Worker`.
+/// Implements `Worker` and `FromContext` and boxes the handler's future.
 ///
-/// Example usage:
+/// Use a unit or empty braced struct for a stateless worker. With `context = App`,
+/// the macro fills a `ctx: oxana::Ctx<App>` field. Set `ctx = state` to rename
+/// the field or `from_context = false` to implement `FromContext` yourself.
+///
+/// Handlers return `Result<T, E>` or an alias. The runtime discards `T`.
+/// Batch workers implement `process_batch` and set `batch_size` and
+/// `batch_timeout_ms`. Only `process` takes an optional trailing `&oxana::JobContext`.
+/// Batch handlers access each job's context through `BatchItem.ctx`.
+///
 /// ```ignore
-/// #[derive(oxana::Worker)]
-/// #[oxana(max_retries = 3)]
-/// #[oxana(batch_size = 10, batch_timeout_ms = 500)]
-/// struct TestWorkerUniqueId;
+/// struct MailWorker { ctx: oxana::Ctx<App> }
+///
+/// #[oxana::worker(context = App, max_retries = 3)]
+/// impl MailWorker {
+///     async fn process(&self, job: MailJob) -> Result<(), oxana::BoxError> {
+///         self.ctx.send(job).await
+///     }
+/// }
 /// ```
 #[proc_macro_error]
-#[proc_macro_derive(Worker, attributes(oxana))]
-pub fn derive_worker(input: TokenStream) -> TokenStream {
-    let input = parse_macro_input!(input as DeriveInput);
-
-    expand_derive_worker(input).into()
+#[proc_macro_attribute]
+pub fn worker(args: TokenStream, input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as syn::ItemImpl);
+    expand_worker(args.into(), input).into()
 }
 
 /// Helper to define a component registry.

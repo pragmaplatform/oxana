@@ -14,11 +14,9 @@ struct ReplaceCronJob {}
 #[oxana(registry = None)]
 struct ReplaceCronQueue;
 
-#[derive(oxana::Worker)]
-#[oxana(registry = None)]
-#[oxana(cron(schedule = "*/5 * * * * *", queue = ReplaceCronQueue))]
 struct ReplaceCronWorker;
 
+#[oxana::worker(registry = None, cron(schedule = "*/5 * * * * *", queue = ReplaceCronQueue))]
 impl ReplaceCronWorker {
     async fn process(
         &self,

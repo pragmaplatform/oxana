@@ -41,12 +41,11 @@ impl oxana::Job for DrainFailJob {}
 struct DrainFailWorker;
 
 impl oxana::FromContext<()> for DrainFailWorker {
-    fn from_context(_ctx: &()) -> Self {
+    fn from_context(_ctx: &oxana::Ctx<()>) -> Self {
         Self
     }
 }
 
-#[async_trait::async_trait]
 impl oxana::Worker<DrainFailJob> for DrainFailWorker {
     type Error = WorkerError;
 
@@ -130,15 +129,14 @@ struct DrainSlowState {
     release: Arc<Notify>,
 }
 
-struct DrainSlowWorker(DrainSlowState);
+struct DrainSlowWorker(oxana::Ctx<DrainSlowState>);
 
 impl oxana::FromContext<DrainSlowState> for DrainSlowWorker {
-    fn from_context(ctx: &DrainSlowState) -> Self {
+    fn from_context(ctx: &oxana::Ctx<DrainSlowState>) -> Self {
         Self(ctx.clone())
     }
 }
 
-#[async_trait::async_trait]
 impl oxana::Worker<DrainSlowJob> for DrainSlowWorker {
     type Error = WorkerError;
 

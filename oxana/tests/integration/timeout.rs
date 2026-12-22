@@ -10,13 +10,17 @@ struct TimeoutJob {
     hang: bool,
 }
 
-#[derive(oxana::Worker)]
-#[oxana(context = CancellationToken, registry = None)]
-#[oxana(timeout_ms = 50, max_retries = 1, retry_delay = 0)]
 struct TimeoutWorker {
-    dropped: CancellationToken,
+    ctx: oxana::Ctx<CancellationToken>,
 }
 
+#[oxana::worker(
+    context = CancellationToken,
+    registry = None,
+    timeout_ms = 50,
+    max_retries = 1,
+    retry_delay = 0,
+)]
 impl TimeoutWorker {
     async fn process(
         &self,
@@ -24,7 +28,7 @@ impl TimeoutWorker {
         _ctx: &oxana::JobContext,
     ) -> Result<(), oxana::BoxError> {
         if job.hang {
-            let _guard = self.dropped.clone().drop_guard();
+            let _guard = (*self.ctx).clone().drop_guard();
             std::future::pending::<()>().await;
         }
         Ok(())
@@ -106,14 +110,18 @@ async fn drain_stops_a_timed_out_worker() -> TestResult {
     Ok(())
 }
 
-#[derive(oxana::Worker)]
-#[oxana(context = oxana::Storage, job = WorkerNoopJob, registry = None)]
-#[oxana(batch_size = 2, batch_timeout_ms = 1000)]
-#[oxana(timeout_ms = 500, max_retries = 0)]
 struct CancelDuringBatchWorker {
-    storage: oxana::Storage,
+    ctx: oxana::Ctx<oxana::Storage>,
 }
 
+#[oxana::worker(
+    context = oxana::Storage,
+    registry = None,
+    batch_size = 2,
+    batch_timeout_ms = 1000,
+    timeout_ms = 500,
+    max_retries = 0,
+)]
 impl CancelDuringBatchWorker {
     async fn process_batch(
         &self,
@@ -122,7 +130,7 @@ impl CancelDuringBatchWorker {
         let [cancelled, other] = jobs.as_slice() else {
             panic!("expected two jobs");
         };
-        assert!(self.storage.cancel_job(&cancelled.ctx.meta.id).await?);
+        assert!(self.ctx.cancel_job(&cancelled.ctx.meta.id).await?);
         cancelled.ctx.cancelled().await;
         assert!(!other.ctx.is_cancelled());
         // Only the other job should keep this checkpoint after the timeout.
@@ -176,14 +184,18 @@ async fn batch_timeout_discards_only_the_cancelled_job() -> TestResult {
     Ok(())
 }
 
-#[derive(oxana::Worker)]
-#[oxana(context = CancellationToken)]
-#[oxana(job = WorkerNoopJob, registry = None, timeout_ms = 0, max_retries = 0)]
-#[oxana(batch_size = 2, batch_timeout_ms = 1000)]
 struct ZeroTimeoutWorker {
-    completed: CancellationToken,
+    ctx: oxana::Ctx<CancellationToken>,
 }
 
+#[oxana::worker(
+    context = CancellationToken,
+    registry = None,
+    timeout_ms = 0,
+    max_retries = 0,
+    batch_size = 2,
+    batch_timeout_ms = 1000,
+)]
 impl ZeroTimeoutWorker {
     async fn process_batch(
         &self,
@@ -191,7 +203,7 @@ impl ZeroTimeoutWorker {
     ) -> Result<(), oxana::BoxError> {
         assert_eq!(jobs.len(), 2);
         tokio::time::sleep(Duration::from_millis(10)).await;
-        self.completed.cancel();
+        self.ctx.cancel();
         Ok(())
     }
 }

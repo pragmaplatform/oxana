@@ -16,10 +16,9 @@ struct MessageJob {
     recipient: String,
 }
 
-#[derive(oxana::Worker)]
-#[oxana(max_retries = 5)]
 struct MessageWorker;
 
+#[oxana::worker(max_retries = 5)]
 impl MessageWorker {
     async fn process(
         &self,

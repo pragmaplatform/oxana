@@ -1,5 +1,5 @@
 error[E0080]: evaluation panicked: cron jobs do not support `on_conflict = Replace`; use `Skip`
-  --> tests/ui/cron_replace_conflict.rs:17:10
+  --> tests/ui/cron_replace_conflict.rs:19:1
    |
-17 | #[derive(oxana::Worker)]
-   |          ^^^^^^^^^^^^^ evaluation of `_` failed here
+19 | #[oxana::worker(registry = None, cron(schedule = "*/5 * * * * *", queue = ReplaceCronQueue))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here

@@ -6,7 +6,7 @@ use tokio::task::JoinSet;
 use tokio::time::MissedTickBehavior;
 
 use crate::WorkerBatchConfig;
-use crate::context::ContextValue;
+use crate::context::Ctx;
 use crate::error::OxanaError;
 use crate::executor::ExecutionOutcome;
 use crate::job_envelope::JobEnvelope;
@@ -26,11 +26,11 @@ mod connection_tests;
 pub async fn run<DT>(
     config: Arc<Runtime<DT>>,
     stats: Arc<Mutex<Stats>>,
-    ctx: ContextValue<DT>,
+    ctx: Ctx<DT>,
     queue_config: QueueConfig,
 ) -> Result<(), OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     let channel_capacity = queue_config.concurrency.default_concurrency().max(1);
     let (result_tx, result_rx) = mpsc::channel::<WorkerResult>(channel_capacity);
@@ -126,14 +126,14 @@ struct PendingJob {
 
 async fn route_job<DT>(
     config: Arc<Runtime<DT>>,
-    ctx: ContextValue<DT>,
+    ctx: Ctx<DT>,
     result_tx: mpsc::Sender<WorkerResult>,
     job_event: WorkerJob,
     batchers: &mut HashMap<BatchKey, mpsc::Sender<PendingJob>>,
     joinset: &mut JoinSet<Result<(), OxanaError>>,
 ) -> Result<(), OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     let pending = match load_pending_job(Arc::clone(&config), job_event).await? {
         Some(pending) => pending,
@@ -160,7 +160,7 @@ async fn load_pending_job<DT>(
     job_event: WorkerJob,
 ) -> Result<Option<PendingJob>, OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     tracing::trace!(job_id = job_event.job_id, "Processing job");
 
@@ -215,17 +215,17 @@ where
 
 async fn process_pending_job<DT>(
     config: Arc<Runtime<DT>>,
-    ctx: ContextValue<DT>,
+    ctx: Ctx<DT>,
     result_tx: mpsc::Sender<WorkerResult>,
     pending: PendingJob,
 ) -> Result<(), OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     let mut envelope = pending.envelope;
     let job = match config
         .registry
-        .build(&envelope.job.name, envelope.job.args.clone(), &ctx.0)
+        .build(&envelope.job.name, envelope.job.args.clone(), &ctx)
     {
         Ok(job) => job,
         Err(e) => {
@@ -250,13 +250,13 @@ where
 
 async fn send_to_batcher<DT>(
     config: Arc<Runtime<DT>>,
-    ctx: ContextValue<DT>,
+    ctx: Ctx<DT>,
     result_tx: mpsc::Sender<WorkerResult>,
     batchers: &mut HashMap<BatchKey, mpsc::Sender<PendingJob>>,
     pending: PendingJob,
     batch_config: WorkerBatchConfig,
 ) where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     let key = BatchKey::from_envelope(&pending.envelope);
     let mut pending = pending;
@@ -286,12 +286,12 @@ async fn send_to_batcher<DT>(
 
 fn spawn_batcher<DT>(
     config: Arc<Runtime<DT>>,
-    ctx: ContextValue<DT>,
+    ctx: Ctx<DT>,
     result_tx: mpsc::Sender<WorkerResult>,
     batch_config: WorkerBatchConfig,
 ) -> mpsc::Sender<PendingJob>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     let batch_size = batch_config.size();
     let (tx, rx) = mpsc::channel(batch_size * 2);
@@ -309,13 +309,13 @@ where
 
 async fn run_batcher<DT>(
     config: Arc<Runtime<DT>>,
-    ctx: ContextValue<DT>,
+    ctx: Ctx<DT>,
     result_tx: mpsc::Sender<WorkerResult>,
     batch_config: WorkerBatchConfig,
     mut rx: mpsc::Receiver<PendingJob>,
 ) -> Result<(), OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     let batch_size = batch_config.size();
     let mut pending = Vec::with_capacity(batch_size);
@@ -405,13 +405,13 @@ where
 
 async fn flush_batcher<DT>(
     config: Arc<Runtime<DT>>,
-    ctx: ContextValue<DT>,
+    ctx: Ctx<DT>,
     result_tx: mpsc::Sender<WorkerResult>,
     rx: &mut mpsc::Receiver<PendingJob>,
     pending: &mut Vec<PendingJob>,
     batch_size: usize,
 ) where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     rx.close();
 
@@ -427,11 +427,11 @@ async fn flush_batcher<DT>(
 
 fn spawn_batch<DT>(
     config: Arc<Runtime<DT>>,
-    ctx: ContextValue<DT>,
+    ctx: Ctx<DT>,
     result_tx: mpsc::Sender<WorkerResult>,
     pending: &mut Vec<PendingJob>,
 ) where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     if pending.is_empty() {
         return;
@@ -450,12 +450,12 @@ fn spawn_batch<DT>(
 
 async fn process_pending_batch<DT>(
     config: Arc<Runtime<DT>>,
-    ctx: ContextValue<DT>,
+    ctx: Ctx<DT>,
     result_tx: mpsc::Sender<WorkerResult>,
     mut pending: Vec<PendingJob>,
 ) -> Result<(), OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     let Some(first_job) = pending.first() else {
         return Ok(());
@@ -465,7 +465,7 @@ where
         .iter()
         .map(|job| job.envelope.job.args.clone())
         .collect();
-    let batch = match config.registry.build_batch(&worker_name, args, &ctx.0) {
+    let batch = match config.registry.build_batch(&worker_name, args, &ctx) {
         Ok(batch) => batch,
         Err(e) => {
             let err_msg = format!("Invalid job batch: {worker_name} - {e}");
@@ -575,7 +575,7 @@ async fn run_queue_watcher<DT>(
     queue_controls: Arc<QueueControlsMap>,
 ) -> Result<(), OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     let mut tracked_queues = HashSet::new();
     let queue_concurrency = queue_config.concurrency;
@@ -683,7 +683,7 @@ where
 
 fn spawn_queue_task<DT, F>(config: Arc<Runtime<DT>>, task: &'static str, future: F)
 where
-    DT: Send + Sync + 'static,
+    DT: 'static,
     F: Future<Output = Result<(), OxanaError>> + Send + 'static,
 {
     let task_config = Arc::clone(&config);
@@ -702,7 +702,7 @@ async fn runtime_queue_config<DT>(
     default_runtime_config: QueueRuntimeConfig,
 ) -> Result<QueueRuntimeConfig, OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     if queue_key == base_queue_key {
         return config
@@ -734,7 +734,7 @@ async fn run_queue_config_watcher<DT>(
     queue_control: Arc<crate::semaphores_map::QueueControl>,
 ) -> Result<(), OxanaError>
 where
-    DT: Send + Sync + Clone + 'static,
+    DT: 'static,
 {
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
     interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -770,7 +770,7 @@ mod tests {
     };
     use crate::QueueRuntimeConfig;
     use crate::config::{Config, RuntimeSettings};
-    use crate::context::ContextValue;
+    use crate::context::Ctx;
     use crate::runtime::Runtime;
     use crate::semaphores_map::QueueControlsMap;
     use crate::test_helper::{random_string, redis_pool};
@@ -790,12 +790,11 @@ mod tests {
     struct UnsortedInvalidWorker;
 
     impl crate::FromContext<()> for UnsortedInvalidWorker {
-        fn from_context(_ctx: &()) -> Self {
+        fn from_context(_ctx: &crate::Ctx<()>) -> Self {
             Self
         }
     }
 
-    #[async_trait::async_trait]
     impl Worker<UnsortedInvalidJob> for UnsortedInvalidWorker {
         type Error = std::io::Error;
 
@@ -809,7 +808,7 @@ mod tests {
 
     fn unsorted_invalid_batch_factory(
         _values: Vec<serde_json::Value>,
-        _ctx: &(),
+        _ctx: &crate::Ctx<()>,
     ) -> Result<BatchBuild, crate::OxanaError> {
         Ok(BatchBuild {
             job: None,
@@ -991,11 +990,10 @@ mod tests {
         let (tx, _rx) = mpsc::channel(1);
         let result = match dispatch {
             InvalidDispatch::Single => {
-                process_pending_job(runtime, ContextValue::new(()), tx, pending.pop().unwrap())
-                    .await
+                process_pending_job(runtime, Ctx::new(()), tx, pending.pop().unwrap()).await
             }
             InvalidDispatch::BatchFactory | InvalidDispatch::BatchItems => {
-                process_pending_batch(runtime, ContextValue::new(()), tx, pending).await
+                process_pending_batch(runtime, Ctx::new(()), tx, pending).await
             }
         };
         assert!(matches!(
@@ -1059,7 +1057,7 @@ mod tests {
                 config,
                 RuntimeSettings::new(),
             )),
-            ContextValue::new(()),
+            Ctx::new(()),
             result_tx,
             pending,
         )
@@ -1085,15 +1083,14 @@ mod tests {
         observed: Arc<Mutex<Vec<(usize, String)>>>,
     }
 
-    struct PermitCheckWorker(PermitCheckContext);
+    struct PermitCheckWorker(Ctx<PermitCheckContext>);
 
     impl crate::FromContext<PermitCheckContext> for PermitCheckWorker {
-        fn from_context(ctx: &PermitCheckContext) -> Self {
+        fn from_context(ctx: &crate::Ctx<PermitCheckContext>) -> Self {
             Self(ctx.clone())
         }
     }
 
-    #[async_trait::async_trait]
     impl Worker<PermitCheckJob> for PermitCheckWorker {
         type Error = std::io::Error;
 
@@ -1182,7 +1179,7 @@ mod tests {
                 config,
                 RuntimeSettings::new(),
             )),
-            ContextValue::new(ctx.clone()),
+            Ctx::new(ctx.clone()),
             result_tx,
             pending,
         )

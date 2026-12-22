@@ -13,18 +13,17 @@ pub struct WorkerRedisSetWithRetryJob {
 }
 
 pub struct WorkerRedisSetWithRetry {
-    state: WorkerState,
+    state: oxana::Ctx<WorkerState>,
 }
 
 impl oxana::Job for WorkerRedisSetWithRetryJob {}
 
 impl oxana::FromContext<WorkerState> for WorkerRedisSetWithRetry {
-    fn from_context(ctx: &WorkerState) -> Self {
+    fn from_context(ctx: &oxana::Ctx<WorkerState>) -> Self {
         Self { state: ctx.clone() }
     }
 }
 
-#[async_trait::async_trait]
 impl oxana::Worker<WorkerRedisSetWithRetryJob> for WorkerRedisSetWithRetry {
     type Error = WorkerError;
 
@@ -110,18 +109,17 @@ pub struct WorkerStateResumeDefaultJob {
 }
 
 pub struct WorkerStateResumeDefault {
-    state: WorkerState,
+    state: oxana::Ctx<WorkerState>,
 }
 
 impl oxana::Job for WorkerStateResumeDefaultJob {}
 
 impl oxana::FromContext<WorkerState> for WorkerStateResumeDefault {
-    fn from_context(ctx: &WorkerState) -> Self {
+    fn from_context(ctx: &oxana::Ctx<WorkerState>) -> Self {
         Self { state: ctx.clone() }
     }
 }
 
-#[async_trait::async_trait]
 impl oxana::Worker<WorkerStateResumeDefaultJob> for WorkerStateResumeDefault {
     type Error = WorkerError;
 
@@ -159,7 +157,7 @@ pub struct WorkerStateNoResumeJob {
 }
 
 pub struct WorkerStateNoResume {
-    state: WorkerState,
+    state: oxana::Ctx<WorkerState>,
 }
 
 impl oxana::Job for WorkerStateNoResumeJob {
@@ -169,12 +167,11 @@ impl oxana::Job for WorkerStateNoResumeJob {
 }
 
 impl oxana::FromContext<WorkerState> for WorkerStateNoResume {
-    fn from_context(ctx: &WorkerState) -> Self {
+    fn from_context(ctx: &oxana::Ctx<WorkerState>) -> Self {
         Self { state: ctx.clone() }
     }
 }
 
-#[async_trait::async_trait]
 impl oxana::Worker<WorkerStateNoResumeJob> for WorkerStateNoResume {
     type Error = WorkerError;
 
@@ -356,12 +353,11 @@ pub struct WorkerAlwaysFail;
 impl oxana::Job for WorkerAlwaysFailJob {}
 
 impl oxana::FromContext<WorkerState> for WorkerAlwaysFail {
-    fn from_context(_ctx: &WorkerState) -> Self {
+    fn from_context(_ctx: &oxana::Ctx<WorkerState>) -> Self {
         Self
     }
 }
 
-#[async_trait::async_trait]
 impl oxana::Worker<WorkerAlwaysFailJob> for WorkerAlwaysFail {
     type Error = oxana::BoxError;
 

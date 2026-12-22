@@ -1,0 +1,129 @@
+error[E0034]: multiple applicable items in scope
+ --> tests/ui/missing_hooks.rs:3:50
+  |
+3 | #[oxana::worker(registry = None, timeout = Self::timeout)]
+  |                                                  ^^^^^^^ multiple `timeout` found
+  |
+note: candidate #1 is defined in an impl of the trait `oxana::Worker` for the type `MissingTimeout`
+ --> tests/ui/missing_hooks.rs:3:1
+  |
+3 | #[oxana::worker(registry = None, timeout = Self::timeout)]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: candidate #2 is defined in an impl of the trait `<MissingTimeout as oxana::Worker<()>>::timeout::MissingInherentHook` for the type `T`
+ --> tests/ui/missing_hooks.rs:3:1
+  |
+3 | #[oxana::worker(registry = None, timeout = Self::timeout)]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = note: this error originates in the attribute macro `oxana::worker` (in Nightly builds, run with -Z macro-backtrace for more info)
+help: use fully-qualified syntax to disambiguate
+  |
+3 - #[oxana::worker(registry = None, timeout = Self::timeout)]
+3 + #[oxana::worker(registry = None, timeout = <MissingTimeout as <MissingTimeout as oxana::Worker<()>>::timeout::MissingInherentHook>::timeout)]
+  |
+3 - #[oxana::worker(registry = None, timeout = Self::timeout)]
+3 + #[oxana::worker(registry = None, timeout = oxana::Worker::timeout)]
+  |
+
+error[E0034]: multiple applicable items in scope
+  --> tests/ui/missing_hooks.rs:12:54
+   |
+12 | #[oxana::worker(registry = None, max_retries = Self::max_retries)]
+   |                                                      ^^^^^^^^^^^ multiple `max_retries` found
+   |
+note: candidate #1 is defined in an impl of the trait `oxana::Worker` for the type `MissingRetries`
+  --> tests/ui/missing_hooks.rs:12:1
+   |
+12 | #[oxana::worker(registry = None, max_retries = Self::max_retries)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: candidate #2 is defined in an impl of the trait `<MissingRetries as oxana::Worker<()>>::max_retries::MissingInherentHook` for the type `T`
+  --> tests/ui/missing_hooks.rs:12:1
+   |
+12 | #[oxana::worker(registry = None, max_retries = Self::max_retries)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `oxana::worker` (in Nightly builds, run with -Z macro-backtrace for more info)
+help: use fully-qualified syntax to disambiguate
+   |
+12 - #[oxana::worker(registry = None, max_retries = Self::max_retries)]
+12 + #[oxana::worker(registry = None, max_retries = <MissingRetries as <MissingRetries as oxana::Worker<()>>::max_retries::MissingInherentHook>::max_retries)]
+   |
+12 - #[oxana::worker(registry = None, max_retries = Self::max_retries)]
+12 + #[oxana::worker(registry = None, max_retries = oxana::Worker::max_retries)]
+   |
+
+error[E0034]: multiple applicable items in scope
+  --> tests/ui/missing_hooks.rs:21:54
+   |
+21 | #[oxana::worker(registry = None, retry_delay = Self::retry_delay)]
+   |                                                      ^^^^^^^^^^^ multiple `retry_delay` found
+   |
+note: candidate #1 is defined in an impl of the trait `oxana::Worker` for the type `MissingDelay`
+  --> tests/ui/missing_hooks.rs:21:1
+   |
+21 | #[oxana::worker(registry = None, retry_delay = Self::retry_delay)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: candidate #2 is defined in an impl of the trait `<MissingDelay as oxana::Worker<()>>::retry_delay::MissingInherentHook` for the type `T`
+  --> tests/ui/missing_hooks.rs:21:1
+   |
+21 | #[oxana::worker(registry = None, retry_delay = Self::retry_delay)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `oxana::worker` (in Nightly builds, run with -Z macro-backtrace for more info)
+help: use fully-qualified syntax to disambiguate
+   |
+21 - #[oxana::worker(registry = None, retry_delay = Self::retry_delay)]
+21 + #[oxana::worker(registry = None, retry_delay = <MissingDelay as <MissingDelay as oxana::Worker<()>>::retry_delay::MissingInherentHook>::retry_delay)]
+   |
+21 - #[oxana::worker(registry = None, retry_delay = Self::retry_delay)]
+21 + #[oxana::worker(registry = None, retry_delay = oxana::Worker::retry_delay)]
+   |
+
+error[E0034]: multiple applicable items in scope
+  --> tests/ui/missing_hooks.rs:29:27
+   |
+29 | #[oxana(unique_id = Self::unique_id, throttle_cost = Self::throttle_cost)]
+   |                           ^^^^^^^^^ multiple `unique_id` found
+   |
+note: candidate #1 is defined in an impl of the trait `Job` for the type `MissingJobHooks`
+  --> tests/ui/missing_hooks.rs:28:28
+   |
+28 | #[derive(serde::Serialize, oxana::Job)]
+   |                            ^^^^^^^^^^
+note: candidate #2 is defined in an impl of the trait `<MissingJobHooks as Job>::unique_id::MissingInherentHook` for the type `T`
+  --> tests/ui/missing_hooks.rs:28:28
+   |
+28 | #[derive(serde::Serialize, oxana::Job)]
+   |                            ^^^^^^^^^^
+   = note: this error originates in the derive macro `oxana::Job` (in Nightly builds, run with -Z macro-backtrace for more info)
+help: use fully-qualified syntax to disambiguate
+   |
+29 - #[oxana(unique_id = Self::unique_id, throttle_cost = Self::throttle_cost)]
+29 + #[oxana(unique_id = <MissingJobHooks as <MissingJobHooks as Job>::unique_id::MissingInherentHook>::unique_id, throttle_cost = Self::throttle_cost)]
+   |
+29 - #[oxana(unique_id = Self::unique_id, throttle_cost = Self::throttle_cost)]
+29 + #[oxana(unique_id = Job::unique_id, throttle_cost = Self::throttle_cost)]
+   |
+
+error[E0034]: multiple applicable items in scope
+  --> tests/ui/missing_hooks.rs:29:60
+   |
+29 | #[oxana(unique_id = Self::unique_id, throttle_cost = Self::throttle_cost)]
+   |                                                            ^^^^^^^^^^^^^ multiple `throttle_cost` found
+   |
+note: candidate #1 is defined in an impl of the trait `Job` for the type `MissingJobHooks`
+  --> tests/ui/missing_hooks.rs:28:28
+   |
+28 | #[derive(serde::Serialize, oxana::Job)]
+   |                            ^^^^^^^^^^
+note: candidate #2 is defined in an impl of the trait `<MissingJobHooks as Job>::throttle_cost::MissingInherentHook` for the type `T`
+  --> tests/ui/missing_hooks.rs:28:28
+   |
+28 | #[derive(serde::Serialize, oxana::Job)]
+   |                            ^^^^^^^^^^
+   = note: this error originates in the derive macro `oxana::Job` (in Nightly builds, run with -Z macro-backtrace for more info)
+help: use fully-qualified syntax to disambiguate
+   |
+29 - #[oxana(unique_id = Self::unique_id, throttle_cost = Self::throttle_cost)]
+29 + #[oxana(unique_id = Self::unique_id, throttle_cost = <MissingJobHooks as <MissingJobHooks as Job>::throttle_cost::MissingInherentHook>::throttle_cost)]
+   |
+29 - #[oxana(unique_id = Self::unique_id, throttle_cost = Self::throttle_cost)]
+29 + #[oxana(unique_id = Self::unique_id, throttle_cost = Job::throttle_cost)]
+   |

@@ -13,9 +13,9 @@ struct WorkerContext {}
 #[derive(Debug, Serialize, Deserialize, oxana::Job)]
 struct InstantJob {}
 
-#[derive(oxana::Worker)]
 struct InstantWorker;
 
+#[oxana::worker]
 impl InstantWorker {
     async fn process(&self, _job: InstantJob, _ctx: &oxana::JobContext) -> Result<(), WorkerError> {
         Ok(())
@@ -26,9 +26,9 @@ impl InstantWorker {
 #[oxana(throttle_cost = 2)]
 struct Instant2Job {}
 
-#[derive(oxana::Worker)]
 struct Instant2Worker;
 
+#[oxana::worker]
 impl Instant2Worker {
     async fn process(
         &self,
