@@ -197,6 +197,8 @@ For monitoring through MCP clients, use the separate [oxana-mcp crate](https://g
 
 Jobs carry the data that gets enqueued and define enqueue-time metadata. Workers define the processing logic for jobs. Derive `oxana::Job` on the payload. Put `#[oxana::worker]` on the inherent impl containing `async fn process` or `async fn process_batch`. The macro infers the job and error types from the signature and boxes the handler future. Method attributes such as `#[tracing::instrument(skip_all)]` stay on the handler.
 
+Each worker handles one job type. For a manual `impl oxana::Worker`, set `type Job = MyJob;` and `type Error`, then implement `process` for single jobs or `process_batch` and `batch_config` for batches.
+
 Combine execution options in one attribute, for example `#[oxana::worker(max_retries = 3, timeout_ms = 5000)]`. Keep persisted names such as `#[oxana(name = "send.email")]` on the job.
 
 | `Job` attributes (enqueue-time) | `Worker` attributes (execution-time) |
@@ -213,7 +215,7 @@ Combine execution options in one attribute, for example `#[oxana::worker(max_ret
 
 Workers accept the current job and worker type names automatically. Use aliases for older type paths or persisted names. New jobs and unique IDs always use `Job::name()`.
 
-Cron jobs require a static queue and a job type that deserializes from `{}`.
+Manual workers can return `Some(oxana::CronConfig::new::<MyQueue>("*/5 * * * * *"))` from `Worker::cron()`. Cron jobs require a static queue and a job type that deserializes from `{}`.
 They may define a `unique_id` to prevent overlapping occurrences. Their conflict strategy
 must be `Skip`; `on_conflict = Replace` is rejected because replacing an in-flight occurrence can
 corrupt the following occurrence.
@@ -289,7 +291,7 @@ Queue attributes:
 
 ### Component Registry
 
-With the `registry` feature enabled, macros register components with their selected registry. Use `#[derive(oxana::Registry)]` to define the registry and `storage.runtime(ctx).register::<ComponentRegistry>()` to add its components to a typed runtime. Without this feature, register queues and workers explicitly with `.queue::<MyQueue>()` and `.worker::<MyWorker, MyJob>()`.
+With the `registry` feature enabled, macros register components with their selected registry. Use `#[derive(oxana::Registry)]` to define the registry and `storage.runtime(ctx).register::<ComponentRegistry>()` to add its components to a typed runtime. Without this feature, register queues and workers explicitly with `.queue::<MyQueue>()` and `.worker::<MyWorker>()`.
 
 ### Storage
 

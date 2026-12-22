@@ -135,7 +135,9 @@ pub use crate::stats::*;
 pub use crate::storage::Storage;
 pub use crate::storage_builder::{StorageBuilder, StorageBuilderTimeouts};
 pub use crate::storage_types::*;
-pub use crate::worker::{BatchItem, BoxError, FromContext, Job, Worker, WorkerBatchConfig};
+pub use crate::worker::{
+    BatchItem, BoxError, CronConfig, FromContext, Job, Worker, WorkerBatchConfig,
+};
 #[doc(hidden)]
 pub use crate::worker::{HandlerOutput, discard_ok};
 pub use crate::worker_registry::WorkerConfig;

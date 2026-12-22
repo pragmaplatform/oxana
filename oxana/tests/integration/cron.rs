@@ -1,6 +1,5 @@
 use crate::shared::*;
 use deadpool_redis::redis::AsyncCommands;
-use oxana::{Queue, QueueConfig};
 use serde::{Deserialize, Serialize};
 use testresult::TestResult;
 
@@ -19,10 +18,11 @@ impl oxana::FromContext<WorkerState> for CronWorkerRedisCounter {
     }
 }
 
-impl oxana::Worker<CronWorkerRedisCounterJob> for CronWorkerRedisCounter {
+impl oxana::Worker for CronWorkerRedisCounter {
+    type Job = CronWorkerRedisCounterJob;
     type Error = WorkerError;
 
-    async fn run_batch(
+    async fn process_batch(
         &self,
         jobs: Vec<oxana::BatchItem<CronWorkerRedisCounterJob>>,
     ) -> Result<(), WorkerError> {
@@ -33,12 +33,8 @@ impl oxana::Worker<CronWorkerRedisCounterJob> for CronWorkerRedisCounter {
         Ok(())
     }
 
-    fn cron_schedule() -> Option<String> {
-        Some("* * * * * *".to_string())
-    }
-
-    fn cron_queue_config() -> Option<QueueConfig> {
-        Some(QueueOne::to_config())
+    fn cron() -> Option<oxana::CronConfig> {
+        Some(oxana::CronConfig::new::<QueueOne>("* * * * * *"))
     }
 }
 
@@ -57,7 +53,7 @@ pub async fn test_cron() -> TestResult {
         .build_from_pool(redis_pool.clone())?;
     let runtime = storage
         .runtime(ctx)
-        .worker::<CronWorkerRedisCounter, CronWorkerRedisCounterJob>()
+        .worker::<CronWorkerRedisCounter>()
         .exit_when_processed(2);
 
     runtime.run().await?;

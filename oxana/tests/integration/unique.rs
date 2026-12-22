@@ -32,10 +32,11 @@ impl oxana::FromContext<WorkerState> for WorkerUniqueSkip {
     }
 }
 
-impl oxana::Worker<WorkerUniqueSkipJob> for WorkerUniqueSkip {
+impl oxana::Worker for WorkerUniqueSkip {
+    type Job = WorkerUniqueSkipJob;
     type Error = WorkerError;
 
-    async fn run_batch(
+    async fn process_batch(
         &self,
         jobs: Vec<oxana::BatchItem<WorkerUniqueSkipJob>>,
     ) -> Result<(), WorkerError> {
@@ -81,10 +82,11 @@ impl oxana::FromContext<WorkerState> for WorkerUniqueReplace {
     }
 }
 
-impl oxana::Worker<WorkerUniqueReplaceJob> for WorkerUniqueReplace {
+impl oxana::Worker for WorkerUniqueReplace {
+    type Job = WorkerUniqueReplaceJob;
     type Error = WorkerError;
 
-    async fn run_batch(
+    async fn process_batch(
         &self,
         jobs: Vec<oxana::BatchItem<WorkerUniqueReplaceJob>>,
     ) -> Result<(), WorkerError> {
@@ -236,10 +238,11 @@ pub async fn test_enqueue_at_unique_replace_uses_new_schedule() -> TestResult {
     Ok(())
 }
 
-impl oxana::Worker<WorkerUniqueReplaceRetryJob> for WorkerUniqueReplaceRetry {
+impl oxana::Worker for WorkerUniqueReplaceRetry {
+    type Job = WorkerUniqueReplaceRetryJob;
     type Error = WorkerError;
 
-    async fn run_batch(
+    async fn process_batch(
         &self,
         _jobs: Vec<oxana::BatchItem<WorkerUniqueReplaceRetryJob>>,
     ) -> Result<(), WorkerError> {
@@ -268,7 +271,7 @@ pub async fn test_unique_skip() -> TestResult {
     let runtime = storage
         .runtime(ctx)
         .queue::<QueueOne>()
-        .worker::<WorkerUniqueSkip, WorkerUniqueSkipJob>()
+        .worker::<WorkerUniqueSkip>()
         .exit_when_processed(2);
     let key1 = random_string();
     let key2 = random_string();
@@ -343,7 +346,7 @@ pub async fn test_enqueue_list_unique_skip_deduplicates_within_batch() -> TestRe
     let runtime = storage
         .runtime(ctx)
         .queue::<QueueOne>()
-        .worker::<WorkerUniqueSkip, WorkerUniqueSkipJob>()
+        .worker::<WorkerUniqueSkip>()
         .exit_when_processed(1);
     let key = random_string();
 
@@ -396,7 +399,7 @@ pub async fn test_enqueue_list_unique_skip_deduplicates_across_chunks() -> TestR
     let runtime = storage
         .runtime(ctx)
         .queue::<QueueOne>()
-        .worker::<WorkerUniqueSkip, WorkerUniqueSkipJob>()
+        .worker::<WorkerUniqueSkip>()
         .exit_when_processed(100);
     let duplicate_key = random_string();
 
@@ -445,7 +448,7 @@ pub async fn test_enqueue_list_unique_replace_deduplicates_within_batch() -> Tes
     let runtime = storage
         .runtime(ctx)
         .queue::<QueueOne>()
-        .worker::<WorkerUniqueReplace, WorkerUniqueReplaceJob>()
+        .worker::<WorkerUniqueReplace>()
         .exit_when_processed(1);
     let key = random_string();
 
@@ -498,7 +501,7 @@ pub async fn test_enqueue_list_unique_replace_deduplicates_across_chunks() -> Te
     let runtime = storage
         .runtime(ctx)
         .queue::<QueueOne>()
-        .worker::<WorkerUniqueReplace, WorkerUniqueReplaceJob>()
+        .worker::<WorkerUniqueReplace>()
         .exit_when_processed(100);
     let duplicate_key = random_string();
 
@@ -546,7 +549,7 @@ pub async fn test_unique_replace_clears_stale_retry_entry() -> TestResult {
     let runtime = storage
         .runtime(ctx)
         .queue::<QueueOne>()
-        .worker::<WorkerUniqueReplaceRetry, WorkerUniqueReplaceRetryJob>()
+        .worker::<WorkerUniqueReplaceRetry>()
         .exit_when_processed(1);
 
     let job_id = storage
@@ -612,7 +615,7 @@ pub async fn test_unique_replace() -> TestResult {
     let runtime = storage
         .runtime(ctx)
         .queue::<QueueOne>()
-        .worker::<WorkerUniqueReplace, WorkerUniqueReplaceJob>()
+        .worker::<WorkerUniqueReplace>()
         .exit_when_processed(2);
 
     let key1 = random_string();
@@ -791,7 +794,7 @@ pub async fn test_delete_unique_job_removes_retry_membership() -> TestResult {
     let runtime = storage
         .runtime(ctx)
         .queue::<QueueOne>()
-        .worker::<WorkerUniqueReplaceRetry, WorkerUniqueReplaceRetryJob>()
+        .worker::<WorkerUniqueReplaceRetry>()
         .exit_when_processed(1);
 
     let job_id = storage

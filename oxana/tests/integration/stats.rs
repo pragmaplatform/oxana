@@ -38,7 +38,7 @@ pub async fn test_stats() -> TestResult {
         .runtime(ctx)
         .queue::<QueueDynamic>()
         .queue::<QueueStatic>()
-        .worker::<WorkerNoop, WorkerNoopJob>()
+        .worker::<WorkerNoop>()
         .exit_when_processed(8);
 
     storage.enqueue(QueueDynamic(1), WorkerNoopJob {}).await?;

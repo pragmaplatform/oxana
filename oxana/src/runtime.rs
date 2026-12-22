@@ -122,13 +122,13 @@ where
         self
     }
 
-    /// Registers a worker for a job type.
-    pub fn worker<W, A>(mut self) -> Self
+    /// Registers a worker for its associated [`Worker::Job`].
+    pub fn worker<W>(mut self) -> Self
     where
-        W: Worker<A> + FromContext<DT> + 'static,
-        A: Job + serde::de::DeserializeOwned + Send + 'static,
+        W: Worker + FromContext<DT> + 'static,
+        W::Job: Job + serde::de::DeserializeOwned,
     {
-        self.config = self.config.register_worker::<W, A>();
+        self.config = self.config.register_worker::<W>();
         self
     }
 

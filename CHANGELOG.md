@@ -11,11 +11,12 @@ All notable changes to this project will be documented in this file.
 - Return `EnqueueOutcome::Enqueued(id)`, `Replaced(id)`, or `Skipped(id)` from enqueue operations. Bulk calls report one outcome per input in order. Replace `try_enqueue()` with `enqueue()` and use `.into_id()` when only the ID matters.
 - Replace the worker derive with `#[oxana::worker]` on the inherent impl. Single-job handlers accept an optional `&JobContext`. Batch handlers use `BatchItem.ctx`. Both support result aliases, non-unit success values and per-attempt limits with `timeout = Self::timeout`.
 - Share application state through `oxana::Ctx<T>` without requiring `T: Clone`. Use `ctx = <field>` to rename the default `ctx` field or `from_context = false` to supply a custom constructor.
+- Replace `Worker<J>` with `Worker` and an associated `type Job = J;`. Register workers with `.worker::<W>()`. Rename the manual `run_batch` hook to `process_batch` and combine `cron_schedule` and `cron_queue_config` into `cron() -> Option<CronConfig>`.
 - Manual worker constructors now borrow `&Ctx<T>`. Remove `#[async_trait]` from manual `Worker` implementations and return `Send` futures.
 - Use `Duration` for `Storage::enqueue_in`, `Worker::retry_delay`, both delay values in `retry_delay_override`, and `QueueThrottle::window`. Replace integer `retry_delay` attributes with `retry_delay_secs` or `retry_delay_ms`. Function paths still use `retry_delay`.
 - Make `BoxError` an alias for `Box<dyn std::error::Error + Send + Sync + 'static>` and replace `IntoWorkerError` with `Into<BoxError>`.
 - Make `JobState::get()` synchronous. It reads the snapshot from the start of the attempt.
-- Replace public `WorkerConfig` fields, `WorkerConfigKind`, and raw factory exports with `WorkerConfig::new::<W, J>()` and typed registration. Cron registrations carry their job's envelope factory.
+- Replace public `WorkerConfig` fields, `WorkerConfigKind`, and raw factory exports with `WorkerConfig::new::<W>()` and typed registration. Cron registrations carry their job's envelope factory.
 - Make run, drain and monitoring statistics, `JobMeta`, and `JobContext` non-exhaustive. Group Redis and connection pool failures under `OxanaError::Redis` and `OxanaError::Pool`, preserving the underlying error as the source.
 
 ### Added

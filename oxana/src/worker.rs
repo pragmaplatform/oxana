@@ -1,5 +1,23 @@
-use crate::{QueueConfig, context::JobContext, job_envelope::JobConflictStrategy};
+use crate::{Queue, QueueConfig, context::JobContext, job_envelope::JobConflictStrategy};
 use std::time::Duration;
+
+/// A cron schedule and the static queue that receives its jobs.
+/// Registration validates the schedule, queue, and job payload.
+#[derive(Debug, Clone)]
+pub struct CronConfig {
+    pub schedule: String,
+    pub queue: QueueConfig,
+}
+
+impl CronConfig {
+    /// Uses the configuration of `Q` with a cron expression including seconds.
+    pub fn new<Q: Queue>(schedule: impl Into<String>) -> Self {
+        Self {
+            schedule: schedule.into(),
+            queue: Q::to_config(),
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct WorkerBatchConfig {
@@ -119,30 +137,35 @@ pub fn discard_ok<E: 'static, O: HandlerOutput<Error: Into<E> + 'static>>(
 /// Executes a job or a batch. Use `#[oxana::worker]` on an inherent impl
 /// to generate this trait and [`FromContext`] from an async handler.
 /// Manual implementations can use native async methods with `Send` futures.
-pub trait Worker<Args: Send + 'static>: Send + Sync {
+pub trait Worker: Send + Sync {
+    /// The payload handled by this worker. Runtime registration also requires
+    /// [`crate::Job`] and [`serde::de::DeserializeOwned`].
+    type Job: Send + 'static;
     type Error: Into<BoxError> + Send + Sync + 'static;
 
+    /// Handles one job. Batch workers receive it as a one-item batch by default.
     fn process<'a>(
         &'a self,
-        job: Args,
+        job: Self::Job,
         ctx: &'a JobContext,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send {
-        self.run_batch(vec![BatchItem {
+        self.process_batch(vec![BatchItem {
             job,
             ctx: ctx.clone(),
         }])
     }
 
-    fn run_batch(
+    /// Handles a batch. Implement this when [`Self::batch_config`] returns `Some`.
+    fn process_batch(
         &self,
-        _jobs: Vec<BatchItem<Args>>,
+        _jobs: Vec<BatchItem<Self::Job>>,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send {
         async move {
             panic!(
-                "Worker::run_batch is not implemented for worker `{}` and job `{}`; \
-                 implement `process` for single-job workers or `run_batch` for batch workers",
+                "Worker::process_batch is not implemented for worker `{}` and job `{}`; \
+                 implement `process` for single-job workers or `process_batch` for batch workers",
                 std::any::type_name::<Self>(),
-                std::any::type_name::<Args>()
+                std::any::type_name::<Self::Job>()
             );
         }
     }
@@ -154,25 +177,18 @@ pub trait Worker<Args: Send + 'static>: Send + Sync {
         None
     }
 
-    fn max_retries(&self, _job: &Args) -> u32 {
+    fn max_retries(&self, _job: &Self::Job) -> u32 {
         2
     }
 
     /// Delay before retrying a failed attempt. The default starts at 25 seconds
     /// and increases fivefold with each retry.
-    fn retry_delay(&self, _job: &Args, retries: u32) -> Duration {
+    fn retry_delay(&self, _job: &Self::Job, retries: u32) -> Duration {
         Duration::from_secs(5_u64.saturating_pow(retries.saturating_add(2)))
     }
 
-    /// 6 part cron schedule: "* * * * * *"
-    fn cron_schedule() -> Option<String>
-    where
-        Self: Sized,
-    {
-        None
-    }
-
-    fn cron_queue_config() -> Option<QueueConfig>
+    /// Optionally schedule this worker on a static queue.
+    fn cron() -> Option<CronConfig>
     where
         Self: Sized,
     {
@@ -241,21 +257,21 @@ fn convert_error<E: Into<T> + 'static, T: 'static>(error: E) -> T {
     error.into()
 }
 
-pub(crate) struct BoundJob<W, A> {
+pub(crate) struct BoundJob<W: Worker> {
     pub worker: W,
-    pub job: A,
+    pub job: W::Job,
 }
 
-pub(crate) struct BoundBatchJob<W, A> {
+pub(crate) struct BoundBatchJob<W: Worker> {
     pub worker: W,
-    pub jobs: Vec<A>,
+    pub jobs: Vec<W::Job>,
 }
 
 #[async_trait::async_trait]
-impl<W, A> Processable for BoundJob<W, A>
+impl<W> Processable for BoundJob<W>
 where
-    W: Worker<A> + Send + Sync + 'static,
-    A: Job + Send + 'static,
+    W: Worker + 'static,
+    W::Job: Job,
 {
     async fn process(self: Box<Self>, contexts: Vec<JobContext>) -> Result<(), BoxError> {
         assert_eq!(contexts.len(), 1, "single job must have one context");
@@ -274,7 +290,7 @@ where
     }
 
     fn job_name(&self) -> &'static str {
-        A::name()
+        W::Job::name()
     }
 
     fn worker_name(&self) -> &'static str {
@@ -296,15 +312,15 @@ where
     }
 
     fn should_resume(&self) -> bool {
-        A::should_resume()
+        W::Job::should_resume()
     }
 }
 
 #[async_trait::async_trait]
-impl<W, A> Processable for BoundBatchJob<W, A>
+impl<W> Processable for BoundBatchJob<W>
 where
-    W: Worker<A> + Send + Sync + 'static,
-    A: Job + Send + 'static,
+    W: Worker + 'static,
+    W::Job: Job,
 {
     async fn process(self: Box<Self>, contexts: Vec<JobContext>) -> Result<(), BoxError> {
         assert_eq!(
@@ -318,7 +334,10 @@ where
             .zip(contexts)
             .map(|(job, ctx)| BatchItem { job, ctx })
             .collect();
-        self.worker.run_batch(items).await.map_err(convert_error)
+        self.worker
+            .process_batch(items)
+            .await
+            .map_err(convert_error)
     }
 
     fn len(&self) -> usize {
@@ -326,7 +345,7 @@ where
     }
 
     fn job_name(&self) -> &'static str {
-        A::name()
+        W::Job::name()
     }
 
     fn worker_name(&self) -> &'static str {
@@ -348,7 +367,7 @@ where
     }
 
     fn should_resume(&self) -> bool {
-        A::should_resume()
+        W::Job::should_resume()
     }
 }
 
@@ -364,7 +383,8 @@ mod processable_tests {
 
     struct LogWorker;
 
-    impl Worker<LogJob> for LogWorker {
+    impl Worker for LogWorker {
+        type Job = LogJob;
         type Error = BoxError;
 
         async fn process(&self, _job: LogJob, _ctx: &JobContext) -> Result<(), Self::Error> {
@@ -486,10 +506,7 @@ mod tests {
             }
         }
 
-        assert_eq!(
-            oxana::Worker::<TestJob>::max_retries(&TestWorker, &TestJob {}),
-            2
-        );
+        assert_eq!(oxana::Worker::max_retries(&TestWorker, &TestJob {}), 2);
         assert_eq!(TestJob::name(), std::any::type_name::<TestJob>());
 
         #[derive(Debug, Serialize, Deserialize, oxana::Job)]
@@ -526,18 +543,11 @@ mod tests {
             Some(std::time::Duration::from_secs(2))
         );
         assert_eq!(
-            oxana::Worker::<TestWorkerCustomErrorJob>::max_retries(
-                &TestWorkerCustomError,
-                &TestWorkerCustomErrorJob {}
-            ),
+            oxana::Worker::max_retries(&TestWorkerCustomError, &TestWorkerCustomErrorJob {}),
             3
         );
         assert_eq!(
-            oxana::Worker::<TestWorkerCustomErrorJob>::retry_delay(
-                &TestWorkerCustomError,
-                &TestWorkerCustomErrorJob {},
-                1
-            ),
+            oxana::Worker::retry_delay(&TestWorkerCustomError, &TestWorkerCustomErrorJob {}, 1),
             Duration::from_secs(10)
         );
         assert_eq!(
@@ -566,7 +576,7 @@ mod tests {
         }
 
         assert_eq!(
-            oxana::Worker::<TestWorkerUniqueIdJob>::max_retries(
+            oxana::Worker::max_retries(
                 &TestWorkerUniqueId,
                 &TestWorkerUniqueIdJob { id: 0, _1: 0 }
             ),
@@ -689,17 +699,14 @@ mod tests {
         assert_eq!(oxana::Job::throttle_cost(&job2), Some(5));
         let worker = TestWorkerCustomUniqueId;
         assert_eq!(
-            oxana::Worker::<TestWorkerCustomUniqueIdJob>::retry_delay(&worker, &job2, 1),
+            oxana::Worker::retry_delay(&worker, &job2, 1),
             Duration::from_secs(2)
         );
         assert_eq!(
-            oxana::Worker::<TestWorkerCustomUniqueIdJob>::retry_delay(&worker, &job2, 2),
+            oxana::Worker::retry_delay(&worker, &job2, 2),
             Duration::from_secs(4)
         );
-        assert_eq!(
-            oxana::Worker::<TestWorkerCustomUniqueIdJob>::max_retries(&worker, &job2),
-            9
-        );
+        assert_eq!(oxana::Worker::max_retries(&worker, &job2), 9);
         let envelope = JobEnvelope::new(
             "default".to_owned(),
             TestWorkerCustomUniqueIdJob {
@@ -774,7 +781,7 @@ mod tests {
             }
         }
 
-        let batch_config = <TestWorkerBatch as oxana::Worker<TestWorkerBatchJob>>::batch_config()
+        let batch_config = <TestWorkerBatch as oxana::Worker>::batch_config()
             .expect("batch attributes should generate worker batch config");
         assert_eq!(batch_config.size(), 25);
         assert_eq!(
@@ -967,11 +974,12 @@ mod tests {
             job: MacroJob,
             ctx: job_context(MacroJob),
         };
-        oxana::Worker::run_batch(&worker, vec![]).await.unwrap();
-        oxana::Worker::run_batch(&worker, vec![item()])
+        assert_eq!(worker.process_batch(vec![item()]).await.unwrap(), 1);
+        oxana::Worker::process_batch(&worker, vec![]).await.unwrap();
+        oxana::Worker::process_batch(&worker, vec![item()])
             .await
             .unwrap();
-        let err = oxana::Worker::run_batch(&worker, vec![item(), item()])
+        let err = oxana::Worker::process_batch(&worker, vec![item(), item()])
             .await
             .unwrap_err();
         assert_eq!(err.to_string(), "too many jobs");
@@ -1024,7 +1032,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn default_worker_run_batch_panics_instead_of_recursing() {
+    async fn default_worker_process_batch_panics_instead_of_recursing() {
         #[derive(Debug, Serialize, Deserialize, oxana::Job)]
         struct MissingWorkerHookJob;
 
@@ -1036,14 +1044,15 @@ mod tests {
             }
         }
 
-        impl oxana::Worker<MissingWorkerHookJob> for MissingWorkerHook {
+        impl oxana::Worker for MissingWorkerHook {
+            type Job = MissingWorkerHookJob;
             type Error = WorkerError;
         }
 
         let ctx = job_context(MissingWorkerHookJob);
 
         let join = tokio::spawn(async move {
-            <MissingWorkerHook as oxana::Worker<MissingWorkerHookJob>>::process(
+            <MissingWorkerHook as oxana::Worker>::process(
                 &MissingWorkerHook,
                 MissingWorkerHookJob,
                 &ctx,
@@ -1058,9 +1067,48 @@ mod tests {
             .expect("join error should contain panic payload")
             .downcast::<String>()
             .expect("panic payload should be a string");
-        assert!(message.contains("Worker::run_batch is not implemented"));
+        assert!(message.contains("Worker::process_batch is not implemented"));
         assert!(message.contains("MissingWorkerHook"));
         assert!(message.contains("MissingWorkerHookJob"));
+    }
+
+    #[derive(Serialize, Deserialize, oxana::Job)]
+    struct Tick {}
+
+    #[test]
+    #[should_panic(expected = "Cron workers must use static queues")]
+    fn cron_rejects_dynamic_queue() {
+        #[derive(Serialize, oxana::Queue)]
+        #[oxana(registry = None, prefix = "tenant")]
+        struct Tenant(u64);
+
+        struct Ticker;
+        #[oxana::worker(registry = None, cron(schedule = "*/5 * * * * *", queue = Tenant))]
+        impl Ticker {
+            async fn process(&self, _: Tick) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        oxana::WorkerConfig::<()>::new::<Ticker>();
+    }
+
+    #[test]
+    #[should_panic(expected = "Invalid cron schedule")]
+    fn cron_rejects_invalid_schedule() {
+        #[derive(oxana::Queue)]
+        #[oxana(registry = None)]
+        struct Queue;
+
+        struct Ticker;
+        #[oxana::worker(registry = None, cron(schedule = "invalid", queue = Queue))]
+        impl Ticker {
+            async fn process(&self, _: Tick) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        oxana::WorkerConfig::<()>::new::<Ticker>();
     }
 
     #[tokio::test]
@@ -1089,14 +1137,9 @@ mod tests {
             }
         }
 
-        assert_eq!(
-            <TestCronWorker as oxana::Worker<TestCronJob>>::cron_schedule(),
-            Some("*/1 * * * * *".to_string())
-        );
-        assert_eq!(
-            <TestCronWorker as oxana::Worker<TestCronJob>>::cron_queue_config(),
-            Some(DefaultQueue::to_config()),
-        );
+        let cron = <TestCronWorker as oxana::Worker>::cron().unwrap();
+        assert_eq!(cron.schedule, "*/1 * * * * *");
+        assert_eq!(cron.queue, DefaultQueue::to_config());
         assert!(<TestCronJob as oxana::Job>::should_resurrect());
     }
 

@@ -795,10 +795,11 @@ mod tests {
         }
     }
 
-    impl Worker<UnsortedInvalidJob> for UnsortedInvalidWorker {
+    impl Worker for UnsortedInvalidWorker {
+        type Job = UnsortedInvalidJob;
         type Error = std::io::Error;
 
-        async fn run_batch(
+        async fn process_batch(
             &self,
             _jobs: Vec<crate::BatchItem<UnsortedInvalidJob>>,
         ) -> Result<(), Self::Error> {
@@ -949,7 +950,7 @@ mod tests {
         let mut config = Config::<()>::new();
         if matches!(dispatch, InvalidDispatch::BatchItems) {
             config.register_worker_with(
-                WorkerConfig::new::<UnsortedInvalidWorker, UnsortedInvalidJob>()
+                WorkerConfig::new::<UnsortedInvalidWorker>()
                     .with_test_batch_factory(2, unsorted_invalid_batch_factory),
             );
         }
@@ -1006,7 +1007,7 @@ mod tests {
         let queue = random_string();
         let mut config = Config::new();
         config.register_worker_with(
-            WorkerConfig::new::<UnsortedInvalidWorker, UnsortedInvalidJob>()
+            WorkerConfig::new::<UnsortedInvalidWorker>()
                 .with_test_batch_factory(2, unsorted_invalid_batch_factory),
         );
 
@@ -1074,10 +1075,11 @@ mod tests {
         }
     }
 
-    impl Worker<PermitCheckJob> for PermitCheckWorker {
+    impl Worker for PermitCheckWorker {
+        type Job = PermitCheckJob;
         type Error = std::io::Error;
 
-        async fn run_batch(
+        async fn process_batch(
             &self,
             jobs: Vec<crate::BatchItem<PermitCheckJob>>,
         ) -> Result<(), Self::Error> {
@@ -1103,28 +1105,24 @@ mod tests {
         };
         let mut config = Config::new();
         config.register_worker_with(
-            WorkerConfig::new::<PermitCheckWorker, PermitCheckJob>().with_test_batch_factory(
-                4,
-                |values, ctx| {
-                    let mut batch = worker_registry::job_batch_factory::<
-                        PermitCheckWorker,
-                        PermitCheckJob,
-                        PermitCheckContext,
-                    >(values, ctx)?;
-                    batch.invalid.reverse();
-                    batch.invalid.extend([
-                        InvalidBatchJob {
-                            index: 1,
-                            error: "duplicate index".to_string(),
-                        },
-                        InvalidBatchJob {
-                            index: usize::MAX,
-                            error: "out-of-range index".to_string(),
-                        },
-                    ]);
-                    Ok(batch)
-                },
-            ),
+            WorkerConfig::new::<PermitCheckWorker>().with_test_batch_factory(4, |values, ctx| {
+                let mut batch = worker_registry::job_batch_factory::<
+                    PermitCheckWorker,
+                    PermitCheckContext,
+                >(values, ctx)?;
+                batch.invalid.reverse();
+                batch.invalid.extend([
+                    InvalidBatchJob {
+                        index: 1,
+                        error: "duplicate index".to_string(),
+                    },
+                    InvalidBatchJob {
+                        index: usize::MAX,
+                        error: "out-of-range index".to_string(),
+                    },
+                ]);
+                Ok(batch)
+            }),
         );
 
         let control = controls

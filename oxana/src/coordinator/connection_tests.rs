@@ -21,10 +21,11 @@ impl FromContext<Arc<AtomicUsize>> for ConnectionWorker {
     }
 }
 
-impl Worker<ConnectionJob> for ConnectionWorker {
+impl Worker for ConnectionWorker {
+    type Job = ConnectionJob;
     type Error = std::io::Error;
 
-    async fn run_batch(&self, jobs: Vec<BatchItem<ConnectionJob>>) -> Result<(), Self::Error> {
+    async fn process_batch(&self, jobs: Vec<BatchItem<ConnectionJob>>) -> Result<(), Self::Error> {
         self.0.fetch_add(jobs.len(), Ordering::SeqCst);
         Ok(())
     }
@@ -138,7 +139,7 @@ fn start_jobs(
 ) -> Arc<Runtime<Arc<AtomicUsize>>> {
     let runtime = Arc::new(Runtime::new(
         storage,
-        Config::new().register_worker::<ConnectionWorker, ConnectionJob>(),
+        Config::new().register_worker::<ConnectionWorker>(),
         RuntimeSettings::new(),
     ));
     let (tx, _rx) = mpsc::channel(1);
@@ -307,10 +308,11 @@ impl FromContext<Self> for FailingBatchWorker {
     }
 }
 
-impl Worker<ConnectionJob> for FailingBatchWorker {
+impl Worker for FailingBatchWorker {
+    type Job = ConnectionJob;
     type Error = std::io::Error;
 
-    async fn run_batch(&self, _jobs: Vec<BatchItem<ConnectionJob>>) -> Result<(), Self::Error> {
+    async fn process_batch(&self, _jobs: Vec<BatchItem<ConnectionJob>>) -> Result<(), Self::Error> {
         // Starting the batch succeeds. Only its retry/dead transitions lose
         // Redis connectivity, after the handler has already run.
         self.proxy.pause();
@@ -348,7 +350,7 @@ async fn stops_after_first_transition_connection_failure(panics: bool) -> TestRe
         };
         let runtime = Arc::new(Runtime::new(
             storage.clone(),
-            Config::new().register_worker::<FailingBatchWorker, ConnectionJob>(),
+            Config::new().register_worker::<FailingBatchWorker>(),
             RuntimeSettings::new(),
         ));
         let (tx, _rx) = mpsc::channel(1);

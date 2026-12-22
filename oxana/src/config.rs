@@ -176,13 +176,13 @@ impl<DT> Config<DT> {
     }
 
     /// Registers a worker and its associated job type.
-    pub fn register_worker<W, A>(mut self) -> Self
+    pub fn register_worker<W>(mut self) -> Self
     where
-        W: Worker<A> + FromContext<DT> + 'static,
-        A: Job + serde::de::DeserializeOwned + Send + 'static,
+        W: Worker + FromContext<DT> + 'static,
+        W::Job: Job + serde::de::DeserializeOwned,
         DT: 'static,
     {
-        self.register_worker_with(WorkerConfig::new::<W, A>());
+        self.register_worker_with(WorkerConfig::new::<W>());
         self
     }
 
@@ -310,10 +310,11 @@ mod tests {
                 }
             }
 
-            impl oxana::Worker<$job> for $worker {
+            impl oxana::Worker for $worker {
+                type Job = $job;
                 type Error = WorkerError;
 
-                async fn run_batch(
+                async fn process_batch(
                     &self,
                     _jobs: Vec<oxana::BatchItem<$job>>,
                 ) -> Result<(), Self::Error> {
@@ -391,9 +392,7 @@ mod tests {
     #[test]
     fn typed_registration_accepts_legacy_names() {
         let mut config = Config::<()>::new();
-        config.register_worker_with(
-            WorkerConfig::new::<PlainWorker, PlainJob>().legacy_name("previous"),
-        );
+        config.register_worker_with(WorkerConfig::new::<PlainWorker>().legacy_name("previous"));
         let ctx = crate::Ctx::new(());
         config
             .registry
@@ -423,13 +422,13 @@ mod tests {
         for canonical_first in [true, false] {
             let mut config = Config::<()>::new();
             if canonical_first {
-                config = config.register_worker::<PlainWorker, PlainJob>();
+                config = config.register_worker::<PlainWorker>();
             }
             config.register_worker_with(
-                WorkerConfig::new::<RenamedWorker, RenamedJob>().legacy_name(PlainJob::name()),
+                WorkerConfig::new::<RenamedWorker>().legacy_name(PlainJob::name()),
             );
             if !canonical_first {
-                config = config.register_worker::<PlainWorker, PlainJob>();
+                config = config.register_worker::<PlainWorker>();
             }
             let ctx = crate::Ctx::new(());
             for (name, expected) in [
@@ -448,7 +447,7 @@ mod tests {
 
     #[test]
     fn worker_registration_accepts_canonical_and_legacy_worker_names() {
-        let config = Config::<()>::new().register_worker::<PlainWorker, PlainJob>();
+        let config = Config::<()>::new().register_worker::<PlainWorker>();
         let job = serde_json::json!({
             "value": "hello",
         });
@@ -505,27 +504,24 @@ mod tests {
             }
         }
 
-        impl oxana::Worker<CronCompatJob> for CronCompatWorker {
+        impl oxana::Worker for CronCompatWorker {
+            type Job = CronCompatJob;
             type Error = WorkerError;
 
-            async fn run_batch(
+            async fn process_batch(
                 &self,
                 _jobs: Vec<oxana::BatchItem<CronCompatJob>>,
             ) -> Result<(), Self::Error> {
                 Ok(())
             }
 
-            fn cron_schedule() -> Option<String> {
-                Some("*/5 * * * * *".to_string())
-            }
-
-            fn cron_queue_config() -> Option<oxana::QueueConfig> {
-                Some(<CronCompatQueue as oxana::Queue>::to_config())
+            fn cron() -> Option<oxana::CronConfig> {
+                Some(oxana::CronConfig::new::<CronCompatQueue>("*/5 * * * * *"))
             }
         }
 
         let mut config = Config::<()>::new();
-        config.register_worker_with(WorkerConfig::new::<CronCompatWorker, CronCompatJob>());
+        config.register_worker_with(WorkerConfig::new::<CronCompatWorker>());
         let (envelope, _) = config
             .registry
             .schedules
@@ -617,26 +613,23 @@ mod tests {
             }
         }
 
-        impl oxana::Worker<DynamicCronJob> for DynamicCronWorker {
+        impl oxana::Worker for DynamicCronWorker {
+            type Job = DynamicCronJob;
             type Error = WorkerError;
 
-            async fn run_batch(
+            async fn process_batch(
                 &self,
                 _jobs: Vec<oxana::BatchItem<DynamicCronJob>>,
             ) -> Result<(), Self::Error> {
                 Ok(())
             }
 
-            fn cron_schedule() -> Option<String> {
-                Some("*/5 * * * * *".to_string())
-            }
-
-            fn cron_queue_config() -> Option<oxana::QueueConfig> {
-                Some(<DynamicCronQueue as oxana::Queue>::to_config())
+            fn cron() -> Option<oxana::CronConfig> {
+                Some(oxana::CronConfig::new::<DynamicCronQueue>("*/5 * * * * *"))
             }
         }
 
-        let config = Config::<()>::new().register_worker::<DynamicCronWorker, DynamicCronJob>();
+        let config = Config::<()>::new().register_worker::<DynamicCronWorker>();
         let name = DynamicCronJob::name();
         let cron = config.registry.schedules.get(name).unwrap();
         let first = cron
@@ -679,9 +672,9 @@ mod tests {
     #[test]
     fn catalog_lists_only_on_demand_jobs_sorted() {
         let config = Config::<()>::new()
-            .register_worker::<PlainWorker, PlainJob>()
-            .register_worker::<ZetaWorker, ZetaJob>()
-            .register_worker::<AlphaWorker, AlphaJob>();
+            .register_worker::<PlainWorker>()
+            .register_worker::<ZetaWorker>()
+            .register_worker::<AlphaWorker>();
 
         let names = config
             .catalog()
@@ -702,7 +695,7 @@ mod tests {
     #[test]
     fn on_demand_factory_preserves_job_hooks() {
         let catalog = Config::<()>::new()
-            .register_worker::<AlphaWorker, AlphaJob>()
+            .register_worker::<AlphaWorker>()
             .catalog();
         let job = catalog
             .on_demand_jobs

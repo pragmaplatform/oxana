@@ -24,10 +24,11 @@ impl oxana::FromContext<WorkerState> for WorkerRedisSetWithRetry {
     }
 }
 
-impl oxana::Worker<WorkerRedisSetWithRetryJob> for WorkerRedisSetWithRetry {
+impl oxana::Worker for WorkerRedisSetWithRetry {
+    type Job = WorkerRedisSetWithRetryJob;
     type Error = WorkerError;
 
-    async fn run_batch(
+    async fn process_batch(
         &self,
         jobs: Vec<oxana::BatchItem<WorkerRedisSetWithRetryJob>>,
     ) -> Result<(), WorkerError> {
@@ -68,7 +69,7 @@ pub async fn test_retry() -> TestResult {
     let runtime = storage
         .runtime(ctx)
         .queue::<QueueOne>()
-        .worker::<WorkerRedisSetWithRetry, WorkerRedisSetWithRetryJob>()
+        .worker::<WorkerRedisSetWithRetry>()
         .idle_poll_interval(Duration::from_millis(50))
         .exit_when_processed(2);
 
@@ -120,10 +121,11 @@ impl oxana::FromContext<WorkerState> for WorkerStateResumeDefault {
     }
 }
 
-impl oxana::Worker<WorkerStateResumeDefaultJob> for WorkerStateResumeDefault {
+impl oxana::Worker for WorkerStateResumeDefault {
+    type Job = WorkerStateResumeDefaultJob;
     type Error = WorkerError;
 
-    async fn run_batch(
+    async fn process_batch(
         &self,
         jobs: Vec<oxana::BatchItem<WorkerStateResumeDefaultJob>>,
     ) -> Result<(), WorkerError> {
@@ -172,10 +174,11 @@ impl oxana::FromContext<WorkerState> for WorkerStateNoResume {
     }
 }
 
-impl oxana::Worker<WorkerStateNoResumeJob> for WorkerStateNoResume {
+impl oxana::Worker for WorkerStateNoResume {
+    type Job = WorkerStateNoResumeJob;
     type Error = WorkerError;
 
-    async fn run_batch(
+    async fn process_batch(
         &self,
         jobs: Vec<oxana::BatchItem<WorkerStateNoResumeJob>>,
     ) -> Result<(), WorkerError> {
@@ -249,13 +252,13 @@ async fn record_state_retry_attempt(
     Ok(())
 }
 
-async fn run_state_retry_test<W, A>(
-    build_job: impl FnOnce(String, String) -> A,
+async fn run_state_retry_test<W>(
+    build_job: impl FnOnce(String, String) -> W::Job,
     expected_observations: &[&str],
 ) -> TestResult
 where
-    W: oxana::Worker<A, Error = WorkerError> + oxana::FromContext<WorkerState> + 'static,
-    A: oxana::Job + serde::de::DeserializeOwned + Send + 'static,
+    W: oxana::Worker<Error = WorkerError> + oxana::FromContext<WorkerState> + 'static,
+    W::Job: oxana::Job + serde::de::DeserializeOwned,
 {
     let redis_pool = setup();
     let mut redis_conn = redis_pool.get().await?;
@@ -269,7 +272,7 @@ where
     let runtime = storage
         .runtime(ctx)
         .queue::<QueueOne>()
-        .worker::<W, A>()
+        .worker::<W>()
         .exit_when_processed(2);
 
     let attempts_key = uuid::Uuid::new_v4().to_string();
@@ -294,7 +297,7 @@ where
 
 #[tokio::test]
 pub async fn test_retry_resumes_state_by_default() -> TestResult {
-    run_state_retry_test::<WorkerStateResumeDefault, WorkerStateResumeDefaultJob>(
+    run_state_retry_test::<WorkerStateResumeDefault>(
         |attempts_key, observations_key| WorkerStateResumeDefaultJob {
             attempts_key,
             observations_key,
@@ -307,7 +310,7 @@ pub async fn test_retry_resumes_state_by_default() -> TestResult {
 
 #[tokio::test]
 pub async fn test_retry_resumes_progress_by_default() -> TestResult {
-    run_state_retry_test::<WorkerStateResumeDefault, WorkerStateResumeDefaultJob>(
+    run_state_retry_test::<WorkerStateResumeDefault>(
         |attempts_key, observations_key| WorkerStateResumeDefaultJob {
             attempts_key,
             observations_key,
@@ -320,7 +323,7 @@ pub async fn test_retry_resumes_progress_by_default() -> TestResult {
 
 #[tokio::test]
 pub async fn test_retry_resets_state_when_resume_is_false() -> TestResult {
-    run_state_retry_test::<WorkerStateNoResume, WorkerStateNoResumeJob>(
+    run_state_retry_test::<WorkerStateNoResume>(
         |attempts_key, observations_key| WorkerStateNoResumeJob {
             attempts_key,
             observations_key,
@@ -333,7 +336,7 @@ pub async fn test_retry_resets_state_when_resume_is_false() -> TestResult {
 
 #[tokio::test]
 pub async fn test_retry_resets_progress_when_resume_is_false() -> TestResult {
-    run_state_retry_test::<WorkerStateNoResume, WorkerStateNoResumeJob>(
+    run_state_retry_test::<WorkerStateNoResume>(
         |attempts_key, observations_key| WorkerStateNoResumeJob {
             attempts_key,
             observations_key,
@@ -357,10 +360,11 @@ impl oxana::FromContext<WorkerState> for WorkerAlwaysFail {
     }
 }
 
-impl oxana::Worker<WorkerAlwaysFailJob> for WorkerAlwaysFail {
+impl oxana::Worker for WorkerAlwaysFail {
+    type Job = WorkerAlwaysFailJob;
     type Error = oxana::BoxError;
 
-    async fn run_batch(
+    async fn process_batch(
         &self,
         _jobs: Vec<oxana::BatchItem<WorkerAlwaysFailJob>>,
     ) -> Result<(), Self::Error> {
@@ -393,7 +397,7 @@ pub async fn test_retry_delay_override_receives_downcastable_error() -> TestResu
     let runtime = storage
         .runtime(ctx)
         .queue::<QueueOne>()
-        .worker::<WorkerAlwaysFail, WorkerAlwaysFailJob>()
+        .worker::<WorkerAlwaysFail>()
         .retry_delay_override(|error, _retries, _default_delay| {
             SAW_TYPED_ERROR.store(
                 error.downcast_ref::<WorkerError>().is_some(),
@@ -430,7 +434,7 @@ pub async fn test_retry_uses_custom_error_formatter() -> TestResult {
     let runtime = storage
         .runtime(ctx)
         .queue::<QueueOne>()
-        .worker::<WorkerAlwaysFail, WorkerAlwaysFailJob>()
+        .worker::<WorkerAlwaysFail>()
         .retry_delay_override(|_error, _retries, default_delay| {
             assert_eq!(default_delay, Duration::ZERO);
             Some(Duration::from_millis(60_125))

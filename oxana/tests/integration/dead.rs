@@ -17,10 +17,11 @@ impl oxana::FromContext<()> for WorkerFail {
     }
 }
 
-impl oxana::Worker<WorkerFailJob> for WorkerFail {
+impl oxana::Worker for WorkerFail {
+    type Job = WorkerFailJob;
     type Error = WorkerError;
 
-    async fn run_batch(
+    async fn process_batch(
         &self,
         _jobs: Vec<oxana::BatchItem<WorkerFailJob>>,
     ) -> Result<(), WorkerError> {
@@ -47,7 +48,7 @@ pub async fn test_dead() -> TestResult {
     let runtime = storage
         .runtime(ctx)
         .queue::<QueueOne>()
-        .worker::<WorkerFail, WorkerFailJob>()
+        .worker::<WorkerFail>()
         .exit_when_processed(1);
 
     storage.enqueue(QueueOne, WorkerFailJob {}).await?;
@@ -83,7 +84,7 @@ pub async fn test_dead_uses_custom_error_formatter() -> TestResult {
     let runtime = storage
         .runtime(())
         .queue::<QueueOne>()
-        .worker::<WorkerFail, WorkerFailJob>()
+        .worker::<WorkerFail>()
         .error_formatter(|error| format!("diagnostic:\n{error:?}"))
         .exit_when_processed(1);
 
@@ -120,7 +121,7 @@ async fn dead_retention_can_preserve_more_than_one_thousand_payloads() -> TestRe
             storage
                 .runtime(())
                 .queue_with_concurrency::<QueueOne>(20)
-                .worker::<WorkerFail, WorkerFailJob>()
+                .worker::<WorkerFail>()
                 .idle_poll_interval(std::time::Duration::from_millis(10))
                 .exit_when_processed(1001)
                 .run(),
@@ -173,7 +174,7 @@ async fn drain_with_dead_job_limit(
     let stats = storage
         .runtime(())
         .queue::<QueueOne>()
-        .worker::<WorkerFail, WorkerFailJob>()
+        .worker::<WorkerFail>()
         .drain(QueueOne)
         .await?;
     assert_eq!(stats.failed, count as u64);

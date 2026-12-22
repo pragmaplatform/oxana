@@ -9,7 +9,7 @@ note: candidate #1 is defined in an impl of the trait `oxana::Worker` for the ty
   |
 3 | #[oxana::worker(registry = None, timeout = Self::timeout)]
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-note: candidate #2 is defined in an impl of the trait `<MissingTimeout as oxana::Worker<()>>::timeout::MissingInherentHook` for the type `T`
+note: candidate #2 is defined in an impl of the trait `<MissingTimeout as oxana::Worker>::timeout::MissingInherentHook` for the type `T`
  --> tests/ui/missing_hooks.rs:3:1
   |
 3 | #[oxana::worker(registry = None, timeout = Self::timeout)]
@@ -18,7 +18,7 @@ note: candidate #2 is defined in an impl of the trait `<MissingTimeout as oxana:
 help: use fully-qualified syntax to disambiguate
   |
 3 - #[oxana::worker(registry = None, timeout = Self::timeout)]
-3 + #[oxana::worker(registry = None, timeout = <MissingTimeout as <MissingTimeout as oxana::Worker<()>>::timeout::MissingInherentHook>::timeout)]
+3 + #[oxana::worker(registry = None, timeout = <MissingTimeout as <MissingTimeout as oxana::Worker>::timeout::MissingInherentHook>::timeout)]
   |
 3 - #[oxana::worker(registry = None, timeout = Self::timeout)]
 3 + #[oxana::worker(registry = None, timeout = oxana::Worker::timeout)]
@@ -35,7 +35,7 @@ note: candidate #1 is defined in an impl of the trait `oxana::Worker` for the ty
    |
 12 | #[oxana::worker(registry = None, max_retries = Self::max_retries)]
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-note: candidate #2 is defined in an impl of the trait `<MissingRetries as oxana::Worker<()>>::max_retries::MissingInherentHook` for the type `T`
+note: candidate #2 is defined in an impl of the trait `<MissingRetries as oxana::Worker>::max_retries::MissingInherentHook` for the type `T`
   --> tests/ui/missing_hooks.rs:12:1
    |
 12 | #[oxana::worker(registry = None, max_retries = Self::max_retries)]
@@ -44,7 +44,7 @@ note: candidate #2 is defined in an impl of the trait `<MissingRetries as oxana:
 help: use fully-qualified syntax to disambiguate
    |
 12 - #[oxana::worker(registry = None, max_retries = Self::max_retries)]
-12 + #[oxana::worker(registry = None, max_retries = <MissingRetries as <MissingRetries as oxana::Worker<()>>::max_retries::MissingInherentHook>::max_retries)]
+12 + #[oxana::worker(registry = None, max_retries = <MissingRetries as <MissingRetries as oxana::Worker>::max_retries::MissingInherentHook>::max_retries)]
    |
 12 - #[oxana::worker(registry = None, max_retries = Self::max_retries)]
 12 + #[oxana::worker(registry = None, max_retries = oxana::Worker::max_retries)]
@@ -61,7 +61,7 @@ note: candidate #1 is defined in an impl of the trait `oxana::Worker` for the ty
    |
 21 | #[oxana::worker(registry = None, retry_delay = Self::retry_delay)]
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-note: candidate #2 is defined in an impl of the trait `<MissingDelay as oxana::Worker<()>>::retry_delay::MissingInherentHook` for the type `T`
+note: candidate #2 is defined in an impl of the trait `<MissingDelay as oxana::Worker>::retry_delay::MissingInherentHook` for the type `T`
   --> tests/ui/missing_hooks.rs:21:1
    |
 21 | #[oxana::worker(registry = None, retry_delay = Self::retry_delay)]
@@ -70,7 +70,7 @@ note: candidate #2 is defined in an impl of the trait `<MissingDelay as oxana::W
 help: use fully-qualified syntax to disambiguate
    |
 21 - #[oxana::worker(registry = None, retry_delay = Self::retry_delay)]
-21 + #[oxana::worker(registry = None, retry_delay = <MissingDelay as <MissingDelay as oxana::Worker<()>>::retry_delay::MissingInherentHook>::retry_delay)]
+21 + #[oxana::worker(registry = None, retry_delay = <MissingDelay as <MissingDelay as oxana::Worker>::retry_delay::MissingInherentHook>::retry_delay)]
    |
 21 - #[oxana::worker(registry = None, retry_delay = Self::retry_delay)]
 21 + #[oxana::worker(registry = None, retry_delay = oxana::Worker::retry_delay)]
@@ -139,7 +139,7 @@ note: candidate #1 is defined in an impl of the trait `oxana::Worker` for the ty
    |
 36 | #[oxana::worker(registry = None, timeout = Self::r#timeout)]
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-note: candidate #2 is defined in an impl of the trait `<MissingRawTimeout as oxana::Worker<()>>::timeout::MissingInherentHook` for the type `T`
+note: candidate #2 is defined in an impl of the trait `<MissingRawTimeout as oxana::Worker>::timeout::MissingInherentHook` for the type `T`
   --> tests/ui/missing_hooks.rs:36:1
    |
 36 | #[oxana::worker(registry = None, timeout = Self::r#timeout)]
@@ -148,7 +148,7 @@ note: candidate #2 is defined in an impl of the trait `<MissingRawTimeout as oxa
 help: use fully-qualified syntax to disambiguate
    |
 36 - #[oxana::worker(registry = None, timeout = Self::r#timeout)]
-36 + #[oxana::worker(registry = None, timeout = <MissingRawTimeout as <MissingRawTimeout as oxana::Worker<()>>::timeout::MissingInherentHook>::r#timeout)]
+36 + #[oxana::worker(registry = None, timeout = <MissingRawTimeout as <MissingRawTimeout as oxana::Worker>::timeout::MissingInherentHook>::r#timeout)]
    |
 36 - #[oxana::worker(registry = None, timeout = Self::r#timeout)]
 36 + #[oxana::worker(registry = None, timeout = oxana::Worker::r#timeout)]

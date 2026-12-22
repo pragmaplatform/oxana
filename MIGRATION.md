@@ -23,6 +23,14 @@ impl SendEmailWorker {
 
 If `app` is an `Arc<AppContext>`, build the runtime with `storage.runtime_with_ctx(oxana::Ctx::from_arc(app.clone()))`. The workers receive `Ctx<AppContext>` and share the original allocation. For an owned `AppContext`, keep using `storage.runtime(app)`.
 
+## One job type per worker
+
+Change `impl Worker<J> for W` to `impl Worker for W` and add `type Job = J;`. The worker macro infers this type from the handler. For a batch parameter hidden behind a type alias, specify `job = J` in the attribute. A public worker exposes its job type, so make the job equally visible or narrow the worker's visibility. If one worker handled several payload types, give each payload its own worker.
+
+In generic code, use `W::Job` or constrain the type with `W: Worker<Job = J>`. Drop the job argument from `.worker::<W, J>()` and `WorkerConfig::new::<W, J>()`. Registration requires `W::Job` to implement `oxana::Job` and `serde::de::DeserializeOwned`.
+
+Rename manual `run_batch` implementations to `process_batch`. Macro handlers already use this name. Calling the handler directly preserves its success value. The runtime calls the trait method and discards that value.
+
 ## Runtime settings
 
 Remove `.shutdown_on_ctrl_c()` to keep the default listener. It handles SIGINT and SIGTERM on Unix and Ctrl+C on Windows. To listen only for Ctrl+C, use `.shutdown_on(tokio::signal::ctrl_c())`. A custom shutdown future replaces the default listener.
@@ -106,7 +114,7 @@ Use `JobState::for_test(&meta)` when the test only needs state. Each constructor
 
 ## Registration and metadata
 
-Use `.worker::<SendEmailWorker, SendEmailJob>()` for ordinary registration. Workers automatically accept the current Rust type names of both the worker and the job. If you move a job to another module or change its persisted name, list the old names on the job.
+Use `.worker::<SendEmailWorker>()` for ordinary registration. Workers automatically accept the current Rust type names of both the worker and the job. If you move a job to another module or change its persisted name, list the old names on the job.
 
 ```rust
 #[derive(serde::Serialize, serde::Deserialize, oxana::Job)]
@@ -121,12 +129,20 @@ Manual `Job` implementations can override `aliases()`. Canonical names take prec
 Replace manual `WorkerConfig` literals and factory pointers with a typed config when you need an alias for a specific registration.
 
 ```rust
-let worker = oxana::WorkerConfig::new::<SendEmailWorker, SendEmailJob>()
+let worker = oxana::WorkerConfig::new::<SendEmailWorker>()
     .legacy_name("old_module::SendEmailWorker");
 let runtime = storage.runtime(app).worker_with(worker);
 ```
 
-Both registration paths derive batch, on-demand, and cron behavior from the worker and job. Remove any `Worker::to_config` implementation and use the worker's `cron_schedule` and `cron_queue_config` hooks.
+Both registration paths derive batch, on-demand, and cron behavior from the worker and job. Remove any `Worker::to_config` implementation. For manual cron workers, replace `cron_schedule()` and `cron_queue_config()` with one method on the `Worker` impl.
+
+```rust
+fn cron() -> Option<oxana::CronConfig> {
+    Some(oxana::CronConfig::new::<ReportQueue>("*/5 * * * * *"))
+}
+```
+
+The `cron(schedule = "...", queue = ReportQueue)` macro option is unchanged. Registration still requires a valid schedule, a static queue, and a job that deserializes from `{}`.
 
 You can remove a direct `serde_json` dependency if you added it solely for the on-demand job or dynamic queue derives.
 
@@ -238,7 +254,7 @@ let config = oxanus::Config::<AppContext, AppError>::new(&storage)
 let runtime = storage
     .runtime(AppContext { db, mailer })
     .queue::<EmailQueue>()
-    .worker::<SendEmailWorker, SendEmailJob>();
+    .worker::<SendEmailWorker>();
 ```
 
 For the unreleased API, follow [Registration and metadata](#registration-and-metadata) above.
@@ -336,7 +352,7 @@ struct SendEmailJob {
 
 let runtime = storage
     .runtime(ctx)
-    .worker::<SendEmailWorker, SendEmailJob>();
+    .worker::<SendEmailWorker>();
 ```
 
 Manual `Job` implementations should remove `worker_name()`:
@@ -420,7 +436,7 @@ impl ImportUsersWorker {
 }
 ```
 
-For manual worker implementations, implement `process` for single-job workers or `run_batch` for all-at-once batch workers:
+Manual workers implement `process` for single jobs or `process_batch` for batches. This example handles one job at a time.
 
 ```rust
 impl oxana::FromContext<AppContext> for SendEmailWorker {
@@ -429,12 +445,13 @@ impl oxana::FromContext<AppContext> for SendEmailWorker {
     }
 }
 
-impl oxana::Worker<SendEmailJob> for SendEmailWorker {
+impl oxana::Worker for SendEmailWorker {
+    type Job = SendEmailJob;
     type Error = AppError;
 
     async fn process(
         &self,
-        _job: SendEmailJob,
+        _job: Self::Job,
         _ctx: &oxana::JobContext,
     ) -> Result<(), Self::Error> {
         Ok(())

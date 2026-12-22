@@ -4,7 +4,7 @@ use std::str::FromStr;
 use crate::error::OxanaError;
 use crate::job_envelope::JobEnvelope;
 use crate::worker::{BoundBatchJob, BoundJob, BoxedProcessable, FromContext, Job, Worker};
-use crate::{QueueConfig, WorkerBatchConfig};
+use crate::{CronConfig, QueueConfig, WorkerBatchConfig};
 
 type JobFactory<DT> =
     fn(serde_json::Value, &crate::Ctx<DT>) -> Result<BoxedProcessable, OxanaError>;
@@ -56,19 +56,18 @@ impl<DT: 'static> WorkerConfig<DT> {
     ///
     /// Cron workers require a valid schedule, a static queue, and a job that
     /// can deserialize from an empty JSON object.
-    pub fn new<W, A>() -> Self
+    pub fn new<W>() -> Self
     where
-        W: Worker<A> + FromContext<DT> + 'static,
-        A: Job + serde::de::DeserializeOwned + 'static,
+        W: Worker + FromContext<DT> + 'static,
+        W::Job: Job + serde::de::DeserializeOwned,
     {
-        let name = A::name().to_owned();
-        let cron = W::cron_schedule().map(|schedule| {
-            let queue = W::cron_queue_config().expect("Cron worker must define cron_queue_config");
+        let name = W::Job::name().to_owned();
+        let cron = W::cron().map(|CronConfig { schedule, queue }| {
             let queue_key = queue.static_key().expect(
                 "Cron workers must use static queues. Dynamic queues are not supported for cron workers.",
             );
             assert!(
-                serde_json::from_value::<A>(serde_json::json!({})).is_ok(),
+                serde_json::from_value::<W::Job>(serde_json::json!({})).is_ok(),
                 "{name}: Cron job args must be deserializable from empty JSON `{{}}`. \
                  Use `#[serde(default)]` on all fields or define the args struct with no fields."
             );
@@ -77,14 +76,14 @@ impl<DT: 'static> WorkerConfig<DT> {
             let cron = CronJob {
                 schedule,
                 queue_key,
-                resurrect: A::should_resurrect(),
-                envelope_factory: cron_envelope_factory::<A>,
+                resurrect: W::Job::should_resurrect(),
+                envelope_factory: cron_envelope_factory::<W::Job>,
             };
             Box::new((queue, cron))
         });
-        let legacy_names = [std::any::type_name::<W>(), std::any::type_name::<A>()]
+        let legacy_names = [std::any::type_name::<W>(), std::any::type_name::<W::Job>()]
             .into_iter()
-            .chain(A::aliases().iter().copied())
+            .chain(W::Job::aliases().iter().copied())
             .filter(|alias| *alias != name)
             .map(str::to_owned)
             .collect();
@@ -92,13 +91,15 @@ impl<DT: 'static> WorkerConfig<DT> {
             name,
             legacy_names,
             factories: WorkerFactories {
-                factory: job_factory::<W, A, DT>,
-                batch_factory: job_batch_factory::<W, A, DT>,
+                factory: job_factory::<W, DT>,
+                batch_factory: job_batch_factory::<W, DT>,
                 batch_config: W::batch_config(),
             },
-            on_demand: A::on_demand_args_template().map(|args_template| OnDemandJobRegistration {
-                args_template,
-                enqueue_factory: job_envelope_factory::<A>,
+            on_demand: W::Job::on_demand_args_template().map(|args_template| {
+                OnDemandJobRegistration {
+                    args_template,
+                    enqueue_factory: job_envelope_factory::<W::Job>,
+                }
             }),
             cron,
         }
@@ -148,27 +149,27 @@ impl CronJob {
     }
 }
 
-fn job_factory<W, A, DT>(
+fn job_factory<W, DT>(
     value: serde_json::Value,
     ctx: &crate::Ctx<DT>,
 ) -> Result<BoxedProcessable, OxanaError>
 where
-    W: Worker<A> + FromContext<DT> + 'static,
-    A: Job + serde::de::DeserializeOwned + Send + 'static,
+    W: Worker + FromContext<DT> + 'static,
+    W::Job: Job + serde::de::DeserializeOwned,
     DT: 'static,
 {
-    let job: A = serde_json::from_value(value)?;
+    let job: W::Job = serde_json::from_value(value)?;
     let worker = W::from_context(ctx);
     Ok(Box::new(BoundJob { worker, job }))
 }
 
-pub(crate) fn job_batch_factory<W, A, DT>(
+pub(crate) fn job_batch_factory<W, DT>(
     values: Vec<serde_json::Value>,
     ctx: &crate::Ctx<DT>,
 ) -> Result<BatchBuild, OxanaError>
 where
-    W: Worker<A> + FromContext<DT> + 'static,
-    A: Job + serde::de::DeserializeOwned + Send + 'static,
+    W: Worker + FromContext<DT> + 'static,
+    W::Job: Job + serde::de::DeserializeOwned,
     DT: 'static,
 {
     let mut jobs = Vec::with_capacity(values.len());

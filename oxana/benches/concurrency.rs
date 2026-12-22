@@ -105,7 +105,7 @@ async fn execute(
     let runtime = storage
         .runtime(ctx)
         .queue_with_concurrency::<QueueOne>(concurrency)
-        .worker::<WorkerNoop, WorkerNoopJob>()
+        .worker::<WorkerNoop>()
         .exit_when_processed(jobs_count);
 
     let stats = runtime.run().await?;

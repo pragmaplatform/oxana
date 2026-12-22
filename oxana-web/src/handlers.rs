@@ -1293,10 +1293,11 @@ mod tests {
         }
     }
 
-    impl oxana::Worker<OnDemandJob> for OnDemandWorker {
+    impl oxana::Worker for OnDemandWorker {
+        type Job = OnDemandJob;
         type Error = WorkerError;
 
-        async fn run_batch(
+        async fn process_batch(
             &self,
             _jobs: Vec<oxana::BatchItem<OnDemandJob>>,
         ) -> Result<(), Self::Error> {
@@ -1313,7 +1314,7 @@ mod tests {
             .runtime(())
             .queue::<StaticQueue>()
             .queue::<DynamicQueue>()
-            .worker::<OnDemandWorker, OnDemandJob>()
+            .worker::<OnDemandWorker>()
             .catalog()
     }
 

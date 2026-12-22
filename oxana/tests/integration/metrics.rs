@@ -37,10 +37,11 @@ impl oxana::FromContext<()> for MetricSuccessWorker {
     }
 }
 
-impl oxana::Worker<MetricSuccessJob> for MetricSuccessWorker {
+impl oxana::Worker for MetricSuccessWorker {
+    type Job = MetricSuccessJob;
     type Error = WorkerError;
 
-    async fn run_batch(
+    async fn process_batch(
         &self,
         jobs: Vec<oxana::BatchItem<MetricSuccessJob>>,
     ) -> Result<(), WorkerError> {
@@ -64,10 +65,11 @@ impl oxana::FromContext<()> for MetricFailWorker {
     }
 }
 
-impl oxana::Worker<MetricFailJob> for MetricFailWorker {
+impl oxana::Worker for MetricFailWorker {
+    type Job = MetricFailJob;
     type Error = WorkerError;
 
-    async fn run_batch(
+    async fn process_batch(
         &self,
         _jobs: Vec<oxana::BatchItem<MetricFailJob>>,
     ) -> Result<(), WorkerError> {
@@ -107,10 +109,11 @@ impl oxana::FromContext<()> for MetricBatchWorker {
     }
 }
 
-impl oxana::Worker<MetricBatchJob> for MetricBatchWorker {
+impl oxana::Worker for MetricBatchWorker {
+    type Job = MetricBatchJob;
     type Error = WorkerError;
 
-    async fn run_batch(
+    async fn process_batch(
         &self,
         jobs: Vec<oxana::BatchItem<MetricBatchJob>>,
     ) -> Result<(), WorkerError> {
@@ -124,10 +127,11 @@ impl oxana::Worker<MetricBatchJob> for MetricBatchWorker {
     }
 }
 
-impl oxana::Worker<MetricPanicJob> for MetricPanicWorker {
+impl oxana::Worker for MetricPanicWorker {
+    type Job = MetricPanicJob;
     type Error = WorkerError;
 
-    async fn run_batch(
+    async fn process_batch(
         &self,
         _jobs: Vec<oxana::BatchItem<MetricPanicJob>>,
     ) -> Result<(), WorkerError> {
@@ -150,9 +154,9 @@ async fn test_job_metrics_record_job_counts_execution_counts_and_ttls() -> TestR
         .runtime(ctx)
         .queue::<MetricsQueueOne>()
         .queue::<MetricsQueueTwo>()
-        .worker::<MetricSuccessWorker, MetricSuccessJob>()
-        .worker::<MetricFailWorker, MetricFailJob>()
-        .worker::<MetricPanicWorker, MetricPanicJob>()
+        .worker::<MetricSuccessWorker>()
+        .worker::<MetricFailWorker>()
+        .worker::<MetricPanicWorker>()
         .exit_when_processed(4);
 
     storage
@@ -274,7 +278,7 @@ async fn test_batch_metrics_record_one_execution_time_for_the_batch() -> TestRes
     let runtime = storage
         .runtime(ctx)
         .queue::<MetricsQueueOne>()
-        .worker::<MetricBatchWorker, MetricBatchJob>()
+        .worker::<MetricBatchWorker>()
         .exit_when_processed(2);
 
     storage
