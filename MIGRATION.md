@@ -18,7 +18,7 @@ impl SendEmailWorker {
 - Omit `ctx = state` for the default field name `ctx`. The handle dereferences to the application state. Cloning the handle shares the state, so `AppContext` no longer needs `Clone`. Use `Ctx::from_arc` to share an existing allocation.
 - Stateless workers can use `struct W;` or `struct W {}` without `context`. For custom construction, set `from_context = false` and implement `FromContext<AppContext>` with `fn from_context(ctx: &oxana::Ctx<AppContext>) -> Self`.
 - Add a trailing `&oxana::JobContext` to `process` only when needed. In `process_batch`, use each `BatchItem.ctx` for that job’s state and cancellation.
-- The macro infers the job and error types. Result aliases work, and the runtime ignores successful values. For a dynamic timeout use `timeout = Self::timeout` with `fn timeout(&self) -> Option<std::time::Duration>`.
+- The macro infers the job and error types. The runtime ignores successful values. For a dynamic timeout use `timeout = Self::timeout` with `fn timeout(&self) -> Option<std::time::Duration>`.
 - Remove `async_trait` from manual `Worker` impls. Keep the trait's job context argument and return a `Send` future.
 
 If `app` is an `Arc<AppContext>`, build the runtime with `storage.runtime_with_ctx(oxana::Ctx::from_arc(app.clone()))`. The workers receive `Ctx<AppContext>` and share the original allocation. For an owned `AppContext`, keep using `storage.runtime(app)`.
@@ -30,6 +30,23 @@ Change `impl Worker<J> for W` to `impl Worker for W` and add `type Job = J;`. Th
 In generic code, use `W::Job` or constrain the type with `W: Worker<Job = J>`. Drop the job argument from `.worker::<W, J>()` and `WorkerConfig::new::<W, J>()`. Registration requires `W::Job` to implement `oxana::Job` and `serde::de::DeserializeOwned`.
 
 Rename manual `run_batch` implementations to `process_batch`. Macro handlers already use this name. Calling the handler directly preserves its success value. The runtime calls the trait method and discards that value.
+
+### Result aliases that reference the worker's job
+
+The macro infers the error type for ordinary result aliases. If a `process` or `process_batch` return type depends on `<Self as oxana::Worker>::Job`, inference can cause a trait resolution cycle (E0275). Set `error` explicitly to break the cycle.
+
+```rust
+type Outcome<W> = std::io::Result<<W as oxana::Worker>::Job>;
+
+struct EchoWorker;
+
+#[oxana::worker(error = std::io::Error, registry = None)]
+impl EchoWorker {
+    async fn process(&self, job: SendEmailJob) -> Outcome<Self> {
+        Ok(job)
+    }
+}
+```
 
 ## Runtime settings
 
@@ -142,7 +159,11 @@ fn cron() -> Option<oxana::CronConfig> {
 }
 ```
 
-The `cron(schedule = "...", queue = ReportQueue)` macro option is unchanged. Registration still requires a valid schedule, a static queue, and a job that deserializes from `{}`.
+The `cron(schedule = "...", queue = ReportQueue)` syntax is unchanged. Registration still requires a valid schedule, a static queue, and a job that deserializes from `{}`.
+
+**Check the queue key and concurrency** if `ReportQueue` defines its own inherent `to_config()` method. The cron macro previously called that method. It now uses `<ReportQueue as oxana::Queue>::to_config()`, just like `.queue::<ReportQueue>()`. If the configurations differ, cron jobs can silently move to another queue or run with different concurrency.
+
+Put shared settings on the `Queue` derive or trait implementation. If cron jobs need their own settings, define a separate static queue type and select it with `cron(schedule = "*/5 * * * * *", queue = CronReportQueue)`.
 
 You can remove a direct `serde_json` dependency if you added it solely for the on-demand job or dynamic queue derives.
 
