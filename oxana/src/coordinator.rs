@@ -774,7 +774,7 @@ mod tests {
     use crate::runtime::Runtime;
     use crate::semaphores_map::QueueControlsMap;
     use crate::test_helper::{random_string, redis_pool};
-    use crate::worker_registry::{self, BatchBuild, InvalidBatchJob, WorkerConfigKind};
+    use crate::worker_registry::{self, BatchBuild, InvalidBatchJob};
     use crate::{Job, JobEnvelope, Storage, Worker, WorkerConfig};
     use deadpool_redis::redis::AsyncCommands;
     use serde::{Deserialize, Serialize};
@@ -902,9 +902,12 @@ mod tests {
         ));
 
         let result = load_pending_job(runtime, event).await;
-        let Err(crate::OxanaError::DeadpoolRedisError(error)) = result else {
+        let Err(crate::OxanaError::Redis(error)) = result else {
             panic!("expected the cleanup Redis error");
         };
+        let error = error
+            .downcast::<deadpool_redis::redis::RedisError>()
+            .unwrap();
         assert!(
             error
                 .into_server_errors()
@@ -945,19 +948,10 @@ mod tests {
         let queue = random_string();
         let mut config = Config::<()>::new();
         if matches!(dispatch, InvalidDispatch::BatchItems) {
-            config.register_worker_with(WorkerConfig {
-                name: UnsortedInvalidJob::name().to_string(),
-                legacy_names: Vec::new(),
-                factory: worker_registry::job_factory::<
-                    UnsortedInvalidWorker,
-                    UnsortedInvalidJob,
-                    (),
-                >,
-                batch_factory: unsorted_invalid_batch_factory,
-                batch_config: Some(crate::WorkerBatchConfig::new(2, Duration::from_millis(100))),
-                on_demand: None,
-                kind: WorkerConfigKind::Normal,
-            });
+            config.register_worker_with(
+                WorkerConfig::new::<UnsortedInvalidWorker, UnsortedInvalidJob>()
+                    .with_test_batch_factory(2, unsorted_invalid_batch_factory),
+            );
         }
         let count = if matches!(dispatch, InvalidDispatch::Single) {
             1
@@ -996,10 +990,7 @@ mod tests {
                 process_pending_batch(runtime, Ctx::new(()), tx, pending).await
             }
         };
-        assert!(matches!(
-            result,
-            Err(crate::OxanaError::DeadpoolRedisPoolError(_))
-        ));
+        assert!(matches!(result, Err(crate::OxanaError::Pool(_))));
         assert_eq!(controls.busy_count().await, 0);
         let retained: usize = redis.llen(processing.first().unwrap()).await?;
         assert_eq!(retained, count);
@@ -1014,18 +1005,10 @@ mod tests {
             .build_from_pool(pool)?;
         let queue = random_string();
         let mut config = Config::new();
-        config.register_worker_with(WorkerConfig {
-            name: UnsortedInvalidJob::name().to_string(),
-            legacy_names: Vec::new(),
-            factory: worker_registry::job_factory::<UnsortedInvalidWorker, UnsortedInvalidJob, ()>,
-            batch_factory: unsorted_invalid_batch_factory,
-            batch_config: Some(crate::WorkerBatchConfig::new(
-                2,
-                std::time::Duration::from_millis(100),
-            )),
-            on_demand: None,
-            kind: WorkerConfigKind::Normal,
-        });
+        config.register_worker_with(
+            WorkerConfig::new::<UnsortedInvalidWorker, UnsortedInvalidJob>()
+                .with_test_batch_factory(2, unsorted_invalid_batch_factory),
+        );
 
         let envelopes = vec![
             JobEnvelope::new(queue.clone(), UnsortedInvalidJob)?,
@@ -1119,37 +1102,30 @@ mod tests {
             observed: Arc::new(Mutex::new(Vec::new())),
         };
         let mut config = Config::new();
-        config.register_worker_with(WorkerConfig {
-            name: PermitCheckJob::name().to_string(),
-            legacy_names: Vec::new(),
-            factory: worker_registry::job_factory::<
-                PermitCheckWorker,
-                PermitCheckJob,
-                PermitCheckContext,
-            >,
-            batch_factory: |values, ctx| {
-                let mut batch = worker_registry::job_batch_factory::<
-                    PermitCheckWorker,
-                    PermitCheckJob,
-                    PermitCheckContext,
-                >(values, ctx)?;
-                batch.invalid.reverse();
-                batch.invalid.extend([
-                    InvalidBatchJob {
-                        index: 1,
-                        error: "duplicate index".to_string(),
-                    },
-                    InvalidBatchJob {
-                        index: usize::MAX,
-                        error: "out-of-range index".to_string(),
-                    },
-                ]);
-                Ok(batch)
-            },
-            batch_config: Some(crate::WorkerBatchConfig::new(4, Duration::from_millis(100))),
-            on_demand: None,
-            kind: WorkerConfigKind::Normal,
-        });
+        config.register_worker_with(
+            WorkerConfig::new::<PermitCheckWorker, PermitCheckJob>().with_test_batch_factory(
+                4,
+                |values, ctx| {
+                    let mut batch = worker_registry::job_batch_factory::<
+                        PermitCheckWorker,
+                        PermitCheckJob,
+                        PermitCheckContext,
+                    >(values, ctx)?;
+                    batch.invalid.reverse();
+                    batch.invalid.extend([
+                        InvalidBatchJob {
+                            index: 1,
+                            error: "duplicate index".to_string(),
+                        },
+                        InvalidBatchJob {
+                            index: usize::MAX,
+                            error: "out-of-range index".to_string(),
+                        },
+                    ]);
+                    Ok(batch)
+                },
+            ),
+        );
 
         let control = controls
             .get_or_create(queue.clone(), QueueRuntimeConfig::new(4))

@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 use testresult::TestResult;
 
 use crate::shared::*;
@@ -28,8 +29,8 @@ impl oxana::Worker<WorkerFailJob> for WorkerFail {
         ))
     }
 
-    fn retry_delay(&self, _job: &WorkerFailJob, _retries: u32) -> u64 {
-        0
+    fn retry_delay(&self, _job: &WorkerFailJob, _retries: u32) -> Duration {
+        Duration::ZERO
     }
     fn max_retries(&self, _job: &WorkerFailJob) -> u32 {
         0

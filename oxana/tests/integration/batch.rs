@@ -69,7 +69,7 @@ struct RetryBatchWorker;
 #[oxana::worker(
     registry = None,
     max_retries = 1,
-    retry_delay = 0,
+    retry_delay_secs = 0,
     batch_size = 2,
     batch_timeout_ms = 100,
 )]
@@ -495,19 +495,6 @@ fn invalid_batch_envelope(values_key: String, calls_key: String) -> oxana::JobEn
                 "calls_key": calls_key
             }),
         },
-        meta: oxana::JobMeta {
-            id,
-            on_demand: None,
-            retries: 0,
-            unique: false,
-            on_conflict: None,
-            created_at: now,
-            scheduled_at: now,
-            started_at: None,
-            state: None,
-            resurrect: true,
-            error: None,
-            throttle_cost: None,
-        },
+        meta: oxana::JobMeta::new(id, now),
     }
 }

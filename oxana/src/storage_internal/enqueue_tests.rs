@@ -886,7 +886,7 @@ async fn ordinary_enqueue_failure_leaves_no_orphan() -> TestResult {
         .await?;
     assert!(storage.enqueue(job.clone()).await.is_err());
     assert!(storage.get_job(&job.id).await?.is_none());
-    assert!(storage.enqueue_in(job, u64::MAX).await.is_err());
+    assert!(storage.enqueue_in(job, Duration::MAX).await.is_err());
     Ok(())
 }
 
@@ -900,9 +900,12 @@ async fn ordinary_enqueue_preserves_server_errors_when_all_writes_fail() -> Test
         .set(storage.namespace_queue(&job.queue), "wrong type")
         .await?;
 
-    let Err(OxanaError::DeadpoolRedisError(error)) = storage.enqueue(job).await else {
+    let Err(OxanaError::Redis(error)) = storage.enqueue(job).await else {
         panic!("expected a Redis error");
     };
+    let error = error
+        .downcast::<deadpool_redis::redis::RedisError>()
+        .unwrap();
     let errors = error
         .into_server_errors()
         .expect("expected the original pipeline errors");
@@ -934,7 +937,12 @@ async fn ordinary_pipeline_cleans_up_only_rejected_writes() -> TestResult {
     let mut through_proxy = storage.clone();
     through_proxy.pool = proxy.pool.clone();
     let job = JobEnvelope::new(random_string(), EnqueueJob)?;
-    assert!(through_proxy.enqueue_in(job, 60).await.is_err());
+    assert!(
+        through_proxy
+            .enqueue_in(job, Duration::from_secs(60))
+            .await
+            .is_err()
+    );
     assert!(proxy.injected());
     assert_eq!(storage.scheduled_count().await?, 0);
     Ok(())

@@ -150,7 +150,7 @@ async fn pop_queue_message_w_throttle(
     fallback_wait: Duration,
 ) -> Result<Option<JobId>, PopError> {
     let pool = storage.pool();
-    let throttler = Throttler::new(pool, queue_key, throttle.limit, throttle.window_ms);
+    let throttler = Throttler::new(pool, queue_key, throttle.limit, throttle.window_ms());
 
     let mut state = throttler.state().await.map_err(PopError::BeforeClaim)?;
 
@@ -228,7 +228,7 @@ mod tests {
             super::StorageInternal::new(proxy.pool.clone(), Some(storage.namespace().into()));
         let throttle = super::QueueThrottle {
             limit: 1,
-            window_ms: 60000,
+            window: Duration::from_secs(60),
         };
         let pop =
             super::pop_queue_message_w_throttle(&other, &queue, &throttle, Duration::from_secs(1));
@@ -278,7 +278,7 @@ mod tests {
         let _: () = redis.lpush(&ready, "missing").await?;
         let throttle = super::QueueThrottle {
             limit: 1,
-            window_ms: 60000,
+            window: Duration::from_secs(60),
         };
         let job = super::pop_queue_message_w_throttle(&storage, &queue, &throttle, Duration::ZERO)
             .await

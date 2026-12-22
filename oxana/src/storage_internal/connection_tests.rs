@@ -28,7 +28,11 @@ async fn transition(
                 .await
         }
         Transition::Success => storage.finish_with_success(job).await,
-        Transition::Retry => storage.retry_in(job.id.clone(), 60, "failed".into()).await,
+        Transition::Retry => {
+            storage
+                .retry_in(job.id.clone(), Duration::from_secs(60), "failed".into())
+                .await
+        }
         Transition::Dead => storage.kill(job, "failed".into()).await,
     }
 }
@@ -153,10 +157,13 @@ async fn claimed_connection_exhausts_default_and_scaled_pool_wait_budgets() -> T
         let result = storage.claimed_connection("start").await;
         let elapsed = started.elapsed();
         tokio::time::resume();
+        let Err(OxanaError::Pool(error)) = result else {
+            panic!("expected pool error");
+        };
         assert!(matches!(
-            result,
-            Err(OxanaError::DeadpoolRedisPoolError(
-                deadpool_redis::PoolError::Timeout(deadpool_redis::TimeoutType::Wait)
+            error.downcast_ref::<deadpool_redis::PoolError>(),
+            Some(deadpool_redis::PoolError::Timeout(
+                deadpool_redis::TimeoutType::Wait
             ))
         ));
         assert!(elapsed >= budget);
@@ -172,11 +179,12 @@ async fn claimed_connection_does_not_retry_closed_pool() -> TestResult {
     let storage = StorageInternal::new(pool.clone(), Some(random_string()));
     pool.close();
     let result = storage.claimed_connection("start").now_or_never().unwrap();
+    let Err(OxanaError::Pool(error)) = result else {
+        panic!("expected pool error");
+    };
     assert!(matches!(
-        result,
-        Err(OxanaError::DeadpoolRedisPoolError(
-            deadpool_redis::PoolError::Closed
-        ))
+        error.downcast_ref::<deadpool_redis::PoolError>(),
+        Some(deadpool_redis::PoolError::Closed)
     ));
     Ok(())
 }
@@ -198,7 +206,15 @@ async fn claimed_connection_bounds_the_first_acquisition_without_pool_timeouts()
     let started = tokio::time::Instant::now();
     let result =
         tokio::time::timeout(Duration::from_secs(3), storage.claimed_connection("start")).await;
-    assert!(matches!(result, Ok(Err(OxanaError::DeadpoolRedisError(error))) if error.is_timeout()));
+    let Ok(Err(OxanaError::Redis(error))) = result else {
+        panic!("expected Redis error");
+    };
+    assert!(
+        error
+            .downcast_ref::<redis::RedisError>()
+            .unwrap()
+            .is_timeout()
+    );
     assert!(
         (Duration::from_secs(2)..=Duration::from_secs(2) + Duration::from_millis(1))
             .contains(&started.elapsed())
@@ -223,7 +239,15 @@ async fn custom_retry_window_limits_the_first_acquisition() -> TestResult {
     tokio::time::pause();
     let started = tokio::time::Instant::now();
     let result = storage.claimed_connection("start").await;
-    assert!(matches!(result, Err(OxanaError::DeadpoolRedisError(error)) if error.is_timeout()));
+    let Err(OxanaError::Redis(error)) = result else {
+        panic!("expected Redis error");
+    };
+    assert!(
+        error
+            .downcast_ref::<redis::RedisError>()
+            .unwrap()
+            .is_timeout()
+    );
     assert!(
         (Duration::from_millis(150)..=Duration::from_millis(150) + Duration::from_millis(1))
             .contains(&started.elapsed())
@@ -417,6 +441,6 @@ async fn claimed_start_does_not_retry_command_errors() -> TestResult {
         storage.set_started_at_batch(std::slice::from_mut(&mut job)),
     )
     .await?;
-    assert!(matches!(result, Err(OxanaError::DeadpoolRedisError(_))));
+    assert!(matches!(result, Err(OxanaError::Redis(_))));
     Ok(())
 }

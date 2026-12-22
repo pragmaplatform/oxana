@@ -11,7 +11,7 @@ pub struct WorkerTerminal;
 
 impl oxana::Job for WorkerTerminalJob {}
 
-#[oxana::worker(registry = None, retry_delay = 0, max_retries = 5)]
+#[oxana::worker(registry = None, retry_delay_secs = 0, max_retries = 5)]
 impl WorkerTerminal {
     async fn process(
         &self,
@@ -95,8 +95,8 @@ impl oxana::Worker<WorkerWrappedTerminalJob> for WorkerWrappedTerminal {
         )))
     }
 
-    fn retry_delay(&self, _job: &WorkerWrappedTerminalJob, _retries: u32) -> u64 {
-        0
+    fn retry_delay(&self, _job: &WorkerWrappedTerminalJob, _retries: u32) -> Duration {
+        Duration::ZERO
     }
 
     fn max_retries(&self, _job: &WorkerWrappedTerminalJob) -> u32 {

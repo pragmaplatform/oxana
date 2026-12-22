@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use deadpool_redis::redis::AsyncCommands;
 use oxana::{JobConflictStrategy, OxanaError, Storage};
@@ -83,7 +84,9 @@ async fn replace_reports_some_for_ready_and_scheduled_jobs() -> TestResult {
             conflict: JobConflictStrategy::Replace,
         };
         let id = if scheduled {
-            storage.enqueue_in(QueueOne, job.clone(), 60).await?
+            storage
+                .enqueue_in(QueueOne, job.clone(), Duration::from_secs(60))
+                .await?
         } else {
             storage
                 .try_enqueue(QueueOne, job.clone())
@@ -202,9 +205,12 @@ async fn redis_failure_is_an_error_for_ordinary_and_unique_jobs() -> TestResult 
             .await,
     ];
     for outcome in outcomes {
-        let Err(OxanaError::DeadpoolRedisError(error)) = outcome else {
+        let Err(OxanaError::Redis(error)) = outcome else {
             panic!("expected Redis error, got {outcome:?}");
         };
+        let error = error
+            .downcast::<deadpool_redis::redis::RedisError>()
+            .unwrap();
         let errors = error
             .into_server_errors()
             .expect("Redis command errors should be preserved, including pipeline errors");

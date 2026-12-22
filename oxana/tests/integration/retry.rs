@@ -45,8 +45,8 @@ impl oxana::Worker<WorkerRedisSetWithRetryJob> for WorkerRedisSetWithRetry {
         Ok(())
     }
 
-    fn retry_delay(&self, _job: &WorkerRedisSetWithRetryJob, _retries: u32) -> u64 {
-        0
+    fn retry_delay(&self, _job: &WorkerRedisSetWithRetryJob, _retries: u32) -> Duration {
+        Duration::ZERO
     }
     fn max_retries(&self, _job: &WorkerRedisSetWithRetryJob) -> u32 {
         1
@@ -140,8 +140,8 @@ impl oxana::Worker<WorkerStateResumeDefaultJob> for WorkerStateResumeDefault {
         Ok(())
     }
 
-    fn retry_delay(&self, _job: &WorkerStateResumeDefaultJob, _retries: u32) -> u64 {
-        0
+    fn retry_delay(&self, _job: &WorkerStateResumeDefaultJob, _retries: u32) -> Duration {
+        Duration::ZERO
     }
 
     fn max_retries(&self, _job: &WorkerStateResumeDefaultJob) -> u32 {
@@ -192,8 +192,8 @@ impl oxana::Worker<WorkerStateNoResumeJob> for WorkerStateNoResume {
         Ok(())
     }
 
-    fn retry_delay(&self, _job: &WorkerStateNoResumeJob, _retries: u32) -> u64 {
-        0
+    fn retry_delay(&self, _job: &WorkerStateNoResumeJob, _retries: u32) -> Duration {
+        Duration::ZERO
     }
 
     fn max_retries(&self, _job: &WorkerStateNoResumeJob) -> u32 {
@@ -219,7 +219,6 @@ async fn record_state_retry_attempt(
             let seen_state = ctx
                 .state
                 .get::<i64>()
-                .await
                 .map_err(|e| WorkerError::Generic(e.to_string()))?;
             seen_state.map_or_else(|| "none".to_string(), |value| value.to_string())
         }
@@ -365,13 +364,11 @@ impl oxana::Worker<WorkerAlwaysFailJob> for WorkerAlwaysFail {
         &self,
         _jobs: Vec<oxana::BatchItem<WorkerAlwaysFailJob>>,
     ) -> Result<(), Self::Error> {
-        // Goes through `From<E: Error> for BoxError`, mirroring `?` in
-        // derive-based workers with the default error type.
         Err(WorkerError::Generic("always fails".to_string()).into())
     }
 
-    fn retry_delay(&self, _job: &WorkerAlwaysFailJob, _retries: u32) -> u64 {
-        0
+    fn retry_delay(&self, _job: &WorkerAlwaysFailJob, _retries: u32) -> Duration {
+        Duration::ZERO
     }
 
     fn max_retries(&self, _job: &WorkerAlwaysFailJob) -> u32 {
@@ -398,13 +395,11 @@ pub async fn test_retry_delay_override_receives_downcastable_error() -> TestResu
         .queue::<QueueOne>()
         .worker::<WorkerAlwaysFail, WorkerAlwaysFailJob>()
         .retry_delay_override(|error, _retries, _default_delay| {
-            // The override must see the concrete error type after the
-            // BoxError unwrap, not a doubly-boxed opaque error.
             SAW_TYPED_ERROR.store(
                 error.downcast_ref::<WorkerError>().is_some(),
                 Ordering::SeqCst,
             );
-            Some(0)
+            Some(Duration::ZERO)
         })
         .dequeue_timeout(Duration::from_millis(50))
         .exit_when_processed(2);
@@ -436,13 +431,18 @@ pub async fn test_retry_uses_custom_error_formatter() -> TestResult {
         .runtime(ctx)
         .queue::<QueueOne>()
         .worker::<WorkerAlwaysFail, WorkerAlwaysFailJob>()
-        .retry_delay_override(|_error, _retries, _default_delay| Some(60))
+        .retry_delay_override(|_error, _retries, default_delay| {
+            assert_eq!(default_delay, Duration::ZERO);
+            Some(Duration::from_millis(60_125))
+        })
         .error_formatter(|error| format!("diagnostic:\n{error:?}"))
         .dequeue_timeout(Duration::from_millis(50))
         .exit_when_processed(1);
 
     storage.enqueue(QueueOne, WorkerAlwaysFailJob {}).await?;
+    let before = chrono::Utc::now().timestamp_micros();
     runtime.run().await?;
+    let after = chrono::Utc::now().timestamp_micros();
 
     let retries = storage
         .list_retries(&oxana::QueueListOpts {
@@ -450,6 +450,7 @@ pub async fn test_retry_uses_custom_error_formatter() -> TestResult {
             offset: 0,
         })
         .await?;
+    assert!((before..=after).contains(&(retries[0].meta.scheduled_at - 60_125_000)));
     assert_eq!(
         retries[0].meta.error.as_deref(),
         Some("diagnostic:\nGeneric(\"always fails\")")

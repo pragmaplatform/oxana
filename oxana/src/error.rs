@@ -21,18 +21,42 @@ pub enum OxanaError {
     TryFromIntError(#[from] std::num::TryFromIntError),
     #[error("Std IO error: {0}")]
     StdIoError(#[from] std::io::Error),
-    #[error("Deadpool Redis error: {0}")]
-    DeadpoolRedisError(#[from] deadpool_redis::redis::RedisError),
-    #[error("Deadpool Redis pool error: {0}")]
-    DeadpoolRedisPoolError(#[from] deadpool_redis::PoolError),
-    #[error("Deadpool Redis create pool error: {0}")]
-    DeadpoolRedisCreatePoolError(#[from] deadpool_redis::CreatePoolError),
-    #[error("Deadpool Redis config error: {0}")]
-    DeadpoolRedisConfigError(#[from] deadpool_redis::ConfigError),
-    #[error("Deadpool Redis build error: {0}")]
-    DeadpoolRedisBuildError(#[from] deadpool_redis::BuildError),
+    #[error("Redis error: {0}")]
+    Redis(#[source] crate::BoxError),
+    #[error("Pool error: {0}")]
+    Pool(#[source] crate::BoxError),
     #[error("Config error: {0}")]
     ConfigError(String),
     #[error("Job state json error: {0}")]
     JobStateJsonError(serde_json::Error),
+}
+
+impl From<deadpool_redis::redis::RedisError> for OxanaError {
+    fn from(error: deadpool_redis::redis::RedisError) -> Self {
+        Self::Redis(Box::new(error))
+    }
+}
+
+impl From<deadpool_redis::PoolError> for OxanaError {
+    fn from(error: deadpool_redis::PoolError) -> Self {
+        Self::Pool(Box::new(error))
+    }
+}
+
+impl From<deadpool_redis::CreatePoolError> for OxanaError {
+    fn from(error: deadpool_redis::CreatePoolError) -> Self {
+        Self::Pool(Box::new(error))
+    }
+}
+
+impl From<deadpool_redis::ConfigError> for OxanaError {
+    fn from(error: deadpool_redis::ConfigError) -> Self {
+        Self::Pool(Box::new(error))
+    }
+}
+
+impl From<deadpool_redis::BuildError> for OxanaError {
+    fn from(error: deadpool_redis::BuildError) -> Self {
+        Self::Pool(Box::new(error))
+    }
 }

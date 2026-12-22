@@ -288,7 +288,7 @@ impl StorageInternal {
     async fn connection_from_pool(
         pool: &deadpool_redis::Pool,
     ) -> Result<deadpool_redis::Connection, OxanaError> {
-        pool.get().await.map_err(OxanaError::DeadpoolRedisPoolError)
+        pool.get().await.map_err(OxanaError::from)
     }
 
     /// Retry acquisition only, before sending a claimed-job transition. Once a
@@ -318,9 +318,7 @@ impl StorageInternal {
         let mut result = tokio::time::timeout_at(deadline, self.pool.get())
             .await
             .map_err(|elapsed| {
-                OxanaError::DeadpoolRedisError(
-                    std::io::Error::new(std::io::ErrorKind::TimedOut, elapsed).into(),
-                )
+                redis::RedisError::from(std::io::Error::new(std::io::ErrorKind::TimedOut, elapsed))
             })?;
         let mut backoff = config.initial_backoff;
         loop {
@@ -882,12 +880,12 @@ impl StorageInternal {
     pub async fn enqueue_in(
         &self,
         envelope: JobEnvelope,
-        delay_s: u64,
+        delay: Duration,
     ) -> Result<JobId, OxanaError> {
-        if delay_s == 0 {
+        if delay.is_zero() {
             self.enqueue(envelope).await
         } else {
-            let time = chrono::TimeDelta::from_std(Duration::from_secs(delay_s))
+            let time = chrono::TimeDelta::from_std(delay)
                 .ok()
                 .and_then(|delay| chrono::Utc::now().checked_add_signed(delay))
                 .ok_or_else(|| OxanaError::ConfigError("Job delay is out of range".into()))?;
@@ -926,11 +924,11 @@ impl StorageInternal {
     pub async fn retry_in(
         &self,
         job_id: JobId,
-        delay_s: u64,
+        delay: Duration,
         error: String,
     ) -> Result<(), OxanaError> {
         let now = chrono::Utc::now().timestamp_micros();
-        let delay_us = i64::try_from(delay_s.saturating_mul(1_000_000)).unwrap_or(i64::MAX);
+        let delay_us = i64::try_from(delay.as_micros()).unwrap_or(i64::MAX);
         self.finish_claimed(&job_id, &self.keys.retry, "retry", |envelope| {
             let mut envelope = envelope.with_retries_incremented(error.clone());
             envelope.meta.scheduled_at = now.saturating_add(delay_us);
@@ -2425,16 +2423,13 @@ impl StorageInternal {
         Ok(())
     }
 
-    pub async fn cron_job_loop<F>(
+    pub async fn cron_job_loop(
         &self,
         cancel_token: CancellationToken,
         settings: crate::config::RuntimeSettings,
         cron_job: CronJob,
-        mut envelope_factory: F,
-    ) -> Result<(), OxanaError>
-    where
-        F: FnMut(i64) -> Result<(JobEnvelope, bool), OxanaError> + Send,
-    {
+        name: &str,
+    ) -> Result<(), OxanaError> {
         // Clamp instead of panicking: out-of-range offsets overflow both
         // chrono::Duration and the DateTime addition.
         let initial_offset = chrono::Duration::from_std(settings.cron_initial_offset)
@@ -2477,7 +2472,7 @@ impl StorageInternal {
             }
 
             let scheduled_at = next.timestamp_micros();
-            let (envelope, declared_unique) = envelope_factory(scheduled_at)?;
+            let (envelope, declared_unique) = cron_job.envelope(name, scheduled_at)?;
 
             let should_enqueue = if declared_unique {
                 let mut observed_existing_job = false;
@@ -2802,11 +2797,17 @@ impl StorageInternal {
 }
 
 fn transient_payload_read_error(error: &OxanaError) -> bool {
-    let error = match error {
-        OxanaError::DeadpoolRedisPoolError(deadpool_redis::PoolError::Timeout(_)) => return true,
-        OxanaError::DeadpoolRedisError(error)
-        | OxanaError::DeadpoolRedisPoolError(deadpool_redis::PoolError::Backend(error)) => error,
-        _ => return false,
+    let redis_error = match error {
+        OxanaError::Redis(source) => source.downcast_ref::<redis::RedisError>(),
+        OxanaError::Pool(source) => match source.downcast_ref::<deadpool_redis::PoolError>() {
+            Some(deadpool_redis::PoolError::Timeout(_)) => return true,
+            Some(deadpool_redis::PoolError::Backend(error)) => Some(error),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(error) = redis_error else {
+        return false;
     };
     error.is_io_error()
         || matches!(
@@ -2856,7 +2857,9 @@ mod tests {
             let result = if terminal {
                 storage.kill(&job, "failed".into()).await
             } else {
-                storage.retry_in(job.id.clone(), 0, "failed".into()).await
+                storage
+                    .retry_in(job.id.clone(), Duration::ZERO, "failed".into())
+                    .await
             };
             assert!(result.is_err());
             assert_eq!(storage.get_job(&job.id).await?.unwrap().meta.retries, 0);
@@ -3095,13 +3098,12 @@ mod tests {
         settings.cron_tick_interval = Duration::from_secs(3600);
         settings.cron_lookahead = Duration::ZERO;
         let cron = CronJob {
+            envelope_factory: |_, _, _, _| panic!("unexpected enqueue"),
             schedule: "* * * * * *".parse()?,
             queue_key: random_string(),
             resurrect: true,
         };
-        let scheduler = storage.cron_job_loop(cancel.clone(), settings, cron, |_| {
-            panic!("unexpected enqueue")
-        });
+        let scheduler = storage.cron_job_loop(cancel.clone(), settings, cron, "test");
         tokio::pin!(scheduler);
         assert!(
             tokio::time::timeout(Duration::from_millis(30), &mut scheduler)
@@ -4620,10 +4622,18 @@ mod tests {
         assert_eq!(storage.dequeue(&queue).await?, Some(envelope1.id.clone()));
         assert_eq!(storage.dequeue(&queue).await?, Some(envelope2.id.clone()));
         storage
-            .retry_in(envelope1.id.clone(), 3_600, "first failed".to_string())
+            .retry_in(
+                envelope1.id.clone(),
+                Duration::from_secs(3_600),
+                "first failed".to_string(),
+            )
             .await?;
         storage
-            .retry_in(envelope2.id.clone(), 3_600, "second failed".to_string())
+            .retry_in(
+                envelope2.id.clone(),
+                Duration::from_secs(3_600),
+                "second failed".to_string(),
+            )
             .await?;
 
         assert_eq!(storage.retries_count().await?, 2);
@@ -4791,13 +4801,9 @@ mod tests {
                 throttle_cost: None,
             },
         };
-        let delay_s = rand::rng().random_range(1..3600);
-        let delay = chrono::Duration::seconds(delay_s)
-            .num_microseconds()
-            .unwrap();
-
+        let delay = Duration::from_micros(750_123);
         let before = chrono::Utc::now().timestamp_micros();
-        let returned_id = storage.enqueue_in(envelope, delay_s as u64).await?;
+        let returned_id = storage.enqueue_in(envelope, delay).await?;
         let after = chrono::Utc::now().timestamp_micros();
         assert_eq!(returned_id, id);
         assert_eq!(storage.enqueued_count(&queue).await?, 0);
@@ -4808,8 +4814,8 @@ mod tests {
         assert_eq!(job.job.name, "MyWorker");
         assert_eq!(job.job.args, serde_json::json!({"key": "value"}));
 
-        assert!(job.meta.scheduled_at >= (before + delay));
-        assert!(job.meta.scheduled_at <= (after + delay));
+        let delay_us = i64::try_from(delay.as_micros())?;
+        assert!((before..=after).contains(&(job.meta.scheduled_at - delay_us)));
         assert_eq!(job.meta.retries, 0);
         assert!(job.meta.error.is_none());
 

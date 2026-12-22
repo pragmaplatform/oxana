@@ -12,9 +12,10 @@ use crate::config::RuntimeSettings;
 
 /// The cause of a failed worker execution.
 ///
-/// Returned errors retain their original concrete type. A reporter can use
-/// [`Error::downcast_ref`] before passing the error to a type-specific
-/// integration such as `sentry-anyhow`.
+/// A reporter can use `error.downcast_ref::<MyError>()` to inspect the
+/// concrete error inside [`crate::BoxError`]. For workers returning
+/// `anyhow::Result`, enable the `anyhow` feature to preserve downcasts
+/// to the underlying error when Oxana boxes it.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub enum WorkerFailure<'a> {

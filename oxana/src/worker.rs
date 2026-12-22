@@ -1,6 +1,5 @@
-use crate::{
-    QueueConfig, WorkerConfigKind, context::JobContext, job_envelope::JobConflictStrategy,
-};
+use crate::{QueueConfig, context::JobContext, job_envelope::JobConflictStrategy};
+use std::time::Duration;
 
 #[derive(Debug, Clone)]
 pub struct WorkerBatchConfig {
@@ -91,17 +90,17 @@ impl<T, E> HandlerOutput for Result<T, E> {
 }
 
 #[doc(hidden)]
-pub fn discard_ok<E, O: HandlerOutput<Error: Into<E>>>(
+pub fn discard_ok<E: 'static, O: HandlerOutput<Error: Into<E> + 'static>>(
     future: impl Future<Output = O>,
 ) -> impl Future<Output = Result<(), E>> {
-    futures::FutureExt::map(future, |output| output.discard_ok().map_err(Into::into))
+    futures::FutureExt::map(future, |output| output.discard_ok().map_err(convert_error))
 }
 
 /// Executes a job or a batch. Use `#[oxana::worker]` on an inherent impl
 /// to generate this trait and [`FromContext`] from an async handler.
 /// Manual implementations can use native async methods with `Send` futures.
 pub trait Worker<Args: Send + 'static>: Send + Sync {
-    type Error: IntoWorkerError + Send + Sync + 'static;
+    type Error: Into<BoxError> + Send + Sync + 'static;
 
     fn process<'a>(
         &'a self,
@@ -139,16 +138,10 @@ pub trait Worker<Args: Send + 'static>: Send + Sync {
         2
     }
 
-    fn retry_delay(&self, _job: &Args, retries: u32) -> u64 {
-        // 0 -> 25 seconds
-        // 1 -> 125 seconds
-        // 2 -> 625 seconds
-        // 3 -> 3125 seconds
-        // 4 -> 15625 seconds
-        // 5 -> 78125 seconds
-        // 6 -> 390625 seconds
-        // 7 -> 1953125 seconds
-        5_u64.saturating_pow(retries.saturating_add(2))
+    /// Delay before retrying a failed attempt. The default starts at 25 seconds
+    /// and increases fivefold with each retry.
+    fn retry_delay(&self, _job: &Args, retries: u32) -> Duration {
+        Duration::from_secs(5_u64.saturating_pow(retries.saturating_add(2)))
     }
 
     /// 6 part cron schedule: "* * * * * *"
@@ -172,26 +165,6 @@ pub trait Worker<Args: Send + 'static>: Send + Sync {
     {
         None
     }
-
-    fn to_config() -> WorkerConfigKind
-    where
-        Self: Sized,
-        Args: Job,
-    {
-        if let Some(schedule) = Self::cron_schedule() {
-            let queue_config = Self::cron_queue_config()
-                .expect("Cron worker must define cron_queue_config (use #[oxana::worker(cron(schedule = \"...\", queue = MyQueue))])");
-            let queue_key = queue_config.static_key().expect(
-                "Cron workers must use static queues. Dynamic queues are not supported for cron workers.",
-            );
-            return WorkerConfigKind::Cron {
-                schedule,
-                queue_key,
-                resurrect: Args::should_resurrect(),
-            };
-        }
-        WorkerConfigKind::Normal
-    }
 }
 
 /// Constructs a worker from the runtime's shared application state.
@@ -201,62 +174,51 @@ pub trait FromContext<T> {
 
 #[async_trait::async_trait]
 pub trait Processable: Send {
-    async fn process(self: Box<Self>, contexts: Vec<JobContext>) -> Result<(), WorkerError>;
+    async fn process(self: Box<Self>, contexts: Vec<JobContext>) -> Result<(), BoxError>;
     fn len(&self) -> usize;
     fn job_name(&self) -> &'static str;
     fn worker_name(&self) -> &'static str;
     fn timeout(&self) -> Option<std::time::Duration>;
     fn max_retries(&self, index: usize) -> u32;
-    fn retry_delay(&self, index: usize, retries: u32) -> u64;
+    fn retry_delay(&self, index: usize, retries: u32) -> Duration;
     fn should_resume(&self) -> bool {
         true
     }
 }
 
-pub(crate) type WorkerError = Box<dyn std::error::Error + Send + Sync + 'static>;
 pub type BoxedProcessable = Box<dyn Processable>;
 
 /// Type-erased error for workers that can return multiple error types.
 ///
-/// Note that `BoxError` intentionally does not implement [`std::error::Error`]:
-/// doing so would conflict with the blanket `From<E: Error>` impl (via the
-/// reflexive `From<BoxError>`), which is what lets `?` convert any error type
-/// in worker code.
-#[derive(Debug)]
-pub struct BoxError(WorkerError);
+/// Enable the `anyhow` feature to preserve downcasts when Oxana converts
+/// an `anyhow::Error` to this type. This drops the backtrace captured by anyhow.
+pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 
-impl std::fmt::Display for BoxError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
+// Both the macro's explicit error conversion and the runtime's final erasure
+// can be the point where an anyhow::Error becomes a BoxError.
+fn convert_error<E: Into<T> + 'static, T: 'static>(error: E) -> T {
+    #[cfg(feature = "anyhow")]
+    {
+        use std::any::Any;
+
+        // The standard anyhow conversion hides top-level control errors behind
+        // anyhow's vtable. Use Option slots to move between the concrete types
+        // without unsafe casts or an extra heap allocation.
+        let mut input = Some(error);
+        let mut output = None::<T>;
+        if let Some(target) = (&mut output as &mut dyn Any).downcast_mut::<Option<BoxError>>()
+            && let Some(source) =
+                (&mut input as &mut dyn Any).downcast_mut::<Option<anyhow::Error>>()
+        {
+            *target = source
+                .take()
+                .map(anyhow::Error::reallocate_into_boxed_dyn_error_without_backtrace);
+            return output.expect("converted anyhow error");
+        }
+        input.expect("input error was not converted").into()
     }
-}
-
-impl<E> From<E> for BoxError
-where
-    E: std::error::Error + Send + Sync + 'static,
-{
-    fn from(error: E) -> Self {
-        Self(Box::new(error))
-    }
-}
-
-pub trait IntoWorkerError {
-    fn into_worker_error(self) -> WorkerError;
-}
-
-impl<E> IntoWorkerError for E
-where
-    E: std::error::Error + Send + Sync + 'static,
-{
-    fn into_worker_error(self) -> WorkerError {
-        Box::new(self)
-    }
-}
-
-impl IntoWorkerError for BoxError {
-    fn into_worker_error(self) -> WorkerError {
-        self.0
-    }
+    #[cfg(not(feature = "anyhow"))]
+    error.into()
 }
 
 pub(crate) struct BoundJob<W, A> {
@@ -275,7 +237,7 @@ where
     W: Worker<A> + Send + Sync + 'static,
     A: Job + Send + 'static,
 {
-    async fn process(self: Box<Self>, contexts: Vec<JobContext>) -> Result<(), WorkerError> {
+    async fn process(self: Box<Self>, contexts: Vec<JobContext>) -> Result<(), BoxError> {
         assert_eq!(contexts.len(), 1, "single job must have one context");
         let ctx = contexts
             .into_iter()
@@ -284,7 +246,7 @@ where
         self.worker
             .process(self.job, &ctx)
             .await
-            .map_err(IntoWorkerError::into_worker_error)
+            .map_err(convert_error)
     }
 
     fn len(&self) -> usize {
@@ -308,7 +270,7 @@ where
         self.worker.max_retries(&self.job)
     }
 
-    fn retry_delay(&self, index: usize, retries: u32) -> u64 {
+    fn retry_delay(&self, index: usize, retries: u32) -> Duration {
         assert_eq!(index, 0, "single job index must be zero");
         self.worker.retry_delay(&self.job, retries)
     }
@@ -324,7 +286,7 @@ where
     W: Worker<A> + Send + Sync + 'static,
     A: Job + Send + 'static,
 {
-    async fn process(self: Box<Self>, contexts: Vec<JobContext>) -> Result<(), WorkerError> {
+    async fn process(self: Box<Self>, contexts: Vec<JobContext>) -> Result<(), BoxError> {
         assert_eq!(
             self.jobs.len(),
             contexts.len(),
@@ -336,10 +298,7 @@ where
             .zip(contexts)
             .map(|(job, ctx)| BatchItem { job, ctx })
             .collect();
-        self.worker
-            .run_batch(items)
-            .await
-            .map_err(IntoWorkerError::into_worker_error)
+        self.worker.run_batch(items).await.map_err(convert_error)
     }
 
     fn len(&self) -> usize {
@@ -363,7 +322,7 @@ where
         self.worker.max_retries(job)
     }
 
-    fn retry_delay(&self, index: usize, retries: u32) -> u64 {
+    fn retry_delay(&self, index: usize, retries: u32) -> Duration {
         let job = self.jobs.get(index).expect("batch job index out of bounds");
         self.worker.retry_delay(job, retries)
     }
@@ -400,9 +359,15 @@ mod processable_tests {
 
     #[test]
     fn default_retry_delay_saturates_instead_of_wrapping() {
-        assert_eq!(LogWorker.retry_delay(&LogJob, 0), 25);
-        assert_eq!(LogWorker.retry_delay(&LogJob, 26), u64::MAX);
-        assert_eq!(LogWorker.retry_delay(&LogJob, u32::MAX), u64::MAX);
+        assert_eq!(LogWorker.retry_delay(&LogJob, 0), Duration::from_secs(25));
+        assert_eq!(
+            LogWorker.retry_delay(&LogJob, 26),
+            Duration::from_secs(u64::MAX)
+        );
+        assert_eq!(
+            LogWorker.retry_delay(&LogJob, u32::MAX),
+            Duration::from_secs(u64::MAX)
+        );
     }
 
     #[test]
@@ -423,7 +388,7 @@ mod processable_tests {
 #[cfg(feature = "macros")]
 #[cfg(test)]
 mod tests {
-    use super::{Job, JobConflictStrategy};
+    use super::{Duration, Job, JobConflictStrategy};
     use crate::{self as oxana, JobEnvelope};
     use serde::{Deserialize, Serialize};
     use std::io::Error as WorkerError;
@@ -517,7 +482,7 @@ mod tests {
             registry = ComponentRegistryFmt,
             error = std::fmt::Error,
             max_retries = 3,
-            retry_delay = 10,
+            retry_delay_secs = 10,
             timeout = Self::timeout,
         )]
         impl TestWorkerCustomError {
@@ -553,7 +518,7 @@ mod tests {
                 &TestWorkerCustomErrorJob {},
                 1
             ),
-            10
+            Duration::from_secs(10)
         );
         assert_eq!(
             TestWorkerCustomErrorJob {}.on_conflict(),
@@ -671,8 +636,8 @@ mod tests {
                 Ok(())
             }
 
-            fn retry_delay(&self, _job: &TestWorkerCustomUniqueIdJob, retries: u32) -> u64 {
-                retries as u64 * 2
+            fn retry_delay(&self, _job: &TestWorkerCustomUniqueIdJob, retries: u32) -> Duration {
+                Duration::from_secs(u64::from(retries) * 2)
             }
 
             fn max_retries(&self, _job: &TestWorkerCustomUniqueIdJob) -> u32 {
@@ -705,11 +670,11 @@ mod tests {
         let worker = TestWorkerCustomUniqueId;
         assert_eq!(
             oxana::Worker::<TestWorkerCustomUniqueIdJob>::retry_delay(&worker, &job2, 1),
-            2
+            Duration::from_secs(2)
         );
         assert_eq!(
             oxana::Worker::<TestWorkerCustomUniqueIdJob>::retry_delay(&worker, &job2, 2),
-            4
+            Duration::from_secs(4)
         );
         assert_eq!(
             oxana::Worker::<TestWorkerCustomUniqueIdJob>::max_retries(&worker, &job2),
@@ -819,6 +784,75 @@ mod tests {
 
     #[derive(Serialize, oxana::Job)]
     struct MacroJob;
+
+    #[tokio::test]
+    async fn boxed_errors_propagate_without_an_extra_box() {
+        struct Boxed;
+
+        #[oxana::worker(registry = None, retry_delay_ms = 125)]
+        impl Boxed {
+            async fn process(&self, _: MacroJob) -> Result<(), oxana::BoxError> {
+                let failed: Result<(), Box<dyn std::error::Error + Send + Sync>> =
+                    Err(oxana::Terminal("stop".into()).into());
+                failed?;
+                Ok(())
+            }
+        }
+
+        assert_eq!(
+            oxana::Worker::retry_delay(&Boxed, &MacroJob, 0),
+            Duration::from_millis(125)
+        );
+        let error = Boxed.process(MacroJob).await.unwrap_err();
+        assert!(error.is::<oxana::Terminal>());
+    }
+
+    #[cfg(feature = "anyhow")]
+    #[tokio::test]
+    async fn anyhow_preserves_single_and_batch_job_controls() {
+        use super::{BoundBatchJob, BoundJob, Processable};
+        use crate::job_control::{JobControl, job_control};
+
+        struct Stop;
+        #[oxana::worker(registry = None)]
+        impl Stop {
+            async fn process(&self, _: MacroJob) -> anyhow::Result<()> {
+                Err(oxana::Terminal("stop".into()).into())
+            }
+        }
+        struct Later;
+        #[oxana::worker(registry = None, error = oxana::BoxError, batch_size = 2, batch_timeout_ms = 50)]
+        impl Later {
+            async fn process_batch(
+                &self,
+                _: Vec<oxana::BatchItem<MacroJob>>,
+            ) -> anyhow::Result<()> {
+                Err(oxana::Snooze(Duration::from_millis(75)).into())
+            }
+        }
+
+        let single = Box::new(BoundJob {
+            worker: Stop,
+            job: MacroJob,
+        });
+        let error = single
+            .process(vec![job_context(MacroJob)])
+            .await
+            .unwrap_err();
+        assert_eq!(job_control(error.as_ref()), Some(JobControl::Terminal));
+        let batch = Box::new(BoundBatchJob {
+            worker: Later,
+            jobs: vec![MacroJob],
+        });
+        let error = batch
+            .process(vec![job_context(MacroJob)])
+            .await
+            .unwrap_err();
+        assert_eq!(
+            job_control(error.as_ref()),
+            Some(JobControl::Snooze(Duration::from_millis(75)))
+        );
+    }
 
     #[tokio::test]
     async fn braced_worker_accepts_result_alias_without_job_context() {

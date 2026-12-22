@@ -41,7 +41,7 @@ use crate::prometheus::PrometheusMetrics;
 ///     storage.enqueue(MyQueue, MyJob { data: "hello" }).await?;
 ///
 ///     // Schedule a job for later
-///     storage.enqueue_in(MyQueue, MyJob { data: "delayed" }, 300).await?;
+///     storage.enqueue_in(MyQueue, MyJob { data: "delayed" }, std::time::Duration::from_secs(300)).await?;
 ///
 ///     Ok(())
 /// }
@@ -139,7 +139,7 @@ impl Storage {
         queue: impl Queue,
         job: T,
     ) -> Result<JobId, OxanaError> {
-        self.enqueue_in(queue, job, 0).await
+        self.enqueue_in(queue, job, Duration::ZERO).await
     }
 
     /// Enqueues a job for immediate processing and reports whether it was written.
@@ -232,7 +232,7 @@ impl Storage {
     ///
     /// * `queue` - The queue to enqueue the job to
     /// * `job` - The job to enqueue (must implement [`Job`])
-    /// * `delay` - The delay in seconds before the job should be processed
+    /// * `delay` - The delay before the job should be processed
     ///
     /// # Returns
     ///
@@ -245,7 +245,7 @@ impl Storage {
     ///
     /// async fn example(storage: &Storage) -> Result<(), oxana::OxanaError> {
     ///     // Schedule a job to run in 5 minutes
-    ///     let job_id = storage.enqueue_in(MyQueue, MyJob { data: "delayed" }, 300).await?;
+    ///     let job_id = storage.enqueue_in(MyQueue, MyJob { data: "delayed" }, std::time::Duration::from_secs(300)).await?;
     ///     Ok(())
     /// }
     /// ```
@@ -253,17 +253,13 @@ impl Storage {
         &self,
         queue: impl Queue,
         job: T,
-        delay: u64,
+        delay: Duration,
     ) -> Result<JobId, OxanaError> {
         let envelope = JobEnvelope::new(queue.key().clone(), job)?;
 
         tracing::trace!("Enqueuing job: {:?}", envelope);
 
-        if delay > 0 {
-            self.internal.enqueue_in(envelope, delay).await
-        } else {
-            self.internal.enqueue(envelope).await
-        }
+        self.internal.enqueue_in(envelope, delay).await
     }
 
     /// Schedules a job to run at a specific time.

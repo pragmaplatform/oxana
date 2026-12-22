@@ -357,7 +357,7 @@ where
             runtime.cancel_token.clone(),
             runtime.settings.clone(),
             cron_job,
-            |scheduled_at| runtime.registry.cron_envelope(&job_name, scheduled_at),
+            &job_name,
         )
         .await?;
 
@@ -378,6 +378,7 @@ mod tests {
         config.registry.schedules.insert(
             "expired".into(),
             CronJob {
+                envelope_factory: |_, _, _, _| panic!("unexpected enqueue"),
                 schedule: "0 0 0 1 1 * 2001".parse()?,
                 queue_key: "expired".into(),
                 resurrect: true,

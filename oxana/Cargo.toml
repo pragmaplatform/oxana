@@ -24,6 +24,7 @@ registry = ["inventory", "oxana-macros?/registry"]
 prometheus = ["prometheus-client"]
 
 [dependencies]
+anyhow = { version = "1.0.102", optional = true }
 async-trait = "0.1"
 chrono = { version = "^0.4", features = ["serde"] }
 cron = "^0.17"

@@ -549,9 +549,12 @@ async fn bounded_shutdown<const BATCH: bool>(trigger: ShutdownTrigger) -> TestRe
             assert_eq!(error.to_string(), "expected value at line 1 column 1");
         }
         ShutdownTrigger::BackgroundFailure => {
-            let Err(oxana::OxanaError::DeadpoolRedisError(error)) = result else {
+            let Err(oxana::OxanaError::Redis(error)) = result else {
                 panic!("expected the initiating Redis error, got {result:?}");
             };
+            let error = error
+                .downcast::<deadpool_redis::redis::RedisError>()
+                .unwrap();
             assert_eq!(error.code(), Some("WRONGTYPE"));
         }
     }
@@ -928,20 +931,7 @@ fn legacy_worker_named_envelope(queue: &str) -> oxana::JobEnvelope {
             name: std::any::type_name::<WorkerNoop>().to_string(),
             args: serde_json::json!({}),
         },
-        meta: oxana::JobMeta {
-            id,
-            on_demand: None,
-            retries: 0,
-            unique: false,
-            on_conflict: None,
-            created_at: now,
-            scheduled_at: now,
-            started_at: None,
-            state: None,
-            resurrect: true,
-            error: None,
-            throttle_cost: None,
-        },
+        meta: oxana::JobMeta::new(id, now),
     }
 }
 

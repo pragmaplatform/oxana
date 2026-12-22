@@ -83,6 +83,8 @@ pub fn derive_job(input: TokenStream) -> TokenStream {
 /// the field or `from_context = false` to implement `FromContext` yourself.
 ///
 /// Handlers return `Result<T, E>` or an alias. The runtime discards `T`.
+/// Set a fixed delay with `retry_delay_secs` or `retry_delay_ms`, or supply
+/// a function returning `Duration` via `retry_delay = Self::delay`.
 /// Batch workers implement `process_batch` and set `batch_size` and
 /// `batch_timeout_ms`. Only `process` takes an optional trailing `&oxana::JobContext`.
 /// Batch handlers access each job's context through `BatchItem.ctx`.

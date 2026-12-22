@@ -1,0 +1,17 @@
+error: use retry_delay_secs or retry_delay_ms for a literal delay, or retry_delay for a function path at retry_delay
+ --> tests/ui/retry_delay_units.rs:5:48
+  |
+5 | #[oxana::worker(registry = None, retry_delay = 5)]
+  |                                                ^
+
+error: use only one of retry_delay_secs, retry_delay_ms or retry_delay
+  --> tests/ui/retry_delay_units.rs:11:6
+   |
+11 | impl Conflict {
+   |      ^^^^^^^^
+
+error: use only one of retry_delay_secs, retry_delay_ms or retry_delay
+  --> tests/ui/retry_delay_units.rs:16:6
+   |
+16 | impl HookConflict {
+   |      ^^^^^^^^^^^^

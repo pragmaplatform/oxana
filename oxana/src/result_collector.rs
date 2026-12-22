@@ -13,6 +13,7 @@ const STATS_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 const QUEUE_LENGTH_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Default, Debug)]
+#[non_exhaustive]
 pub struct Stats {
     pub processed: u64,
     pub succeeded: u64,

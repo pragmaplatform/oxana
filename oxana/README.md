@@ -206,7 +206,7 @@ Combine execution options in one attribute, for example `#[oxana::worker(max_ret
 | `#[oxana(resurrect = false)]` - disable crash resurrection for this job type | `#[oxana::worker(from_context = false)]` - supply your own `FromContext` implementation |
 | `#[oxana(resume = false)]` - reset prior-attempt job state on retry | `#[oxana::worker(registry = MyRegistry)]` - choose component registry |
 | `#[oxana(throttle_cost = 2)]` - set per-job throttle cost | `#[oxana::worker(max_retries = 3)]` - set maximum retry attempts |
-| `#[oxana(on_demand)]` - expose the job in the web dashboard for manual enqueueing | `#[oxana::worker(retry_delay = 5)]` - set retry delay in seconds |
+| `#[oxana(on_demand)]` - expose the job in the web dashboard for manual enqueueing | `#[oxana::worker(retry_delay_secs = 5)]` or `retry_delay_ms = 500` - set a fixed retry delay |
 |  | `#[oxana::worker(timeout_ms = 5000)]` - limit each job or batch execution to five seconds |
 |  | `#[oxana::worker(cron(schedule = "*/5 * * * * *", queue = MyQueue))]` - schedule periodic jobs |
 |  | `#[oxana::worker(batch_size = 100, batch_timeout_ms = 500)]` - process jobs in batches |
@@ -215,6 +215,8 @@ Cron jobs require a static queue and a job type that deserializes from `{}`.
 They may define a `unique_id` to prevent overlapping occurrences. Their conflict strategy
 must be `Skip`; `on_conflict = Replace` is rejected because replacing an in-flight occurrence can
 corrupt the following occurrence.
+
+For a dynamic delay, set `retry_delay = Self::delay` and implement `fn delay(&self, job: &MyJob, retries: u32) -> std::time::Duration`. The global `retry_delay_override` callback receives the error, retry count, and default duration. Return `Some(duration)` to override it or `None` to keep it.
 
 For job hooks, `Self::...` resolves to the job type. For worker hooks, `Self::...` resolves to the worker type.
 
@@ -295,7 +297,7 @@ Build it with `Storage::from_env()` or `Storage::builder().build_from_env()`, wh
 Set `REDIS_STATS_URL` to store counters and metrics in a separate Redis instance; when it is not set, stats use `REDIS_URL`.
 Call `storage.runtime(ctx)` to create a typed worker runtime, register queues and workers on that runtime, then call `runtime.run().await`.
 
-Use `enqueue` for immediate work, `enqueue_in` or `enqueue_at` for delayed work, and `enqueue_list` for bulk enqueueing. For unique jobs, `try_enqueue` returns `Some(job_id)` when inserted or replaced and `None` when skipped. Once a worker claims a job, even `Replace` skips the duplicate. Storage failures return an error.
+Use `enqueue` for immediate work, `enqueue_in(queue, job, Duration::from_millis(500))` or `enqueue_at` for delayed work, and `enqueue_list` for bulk enqueueing. For unique jobs, `try_enqueue` returns `Some(job_id)` when inserted or replaced and `None` when skipped. Once a worker claims a job, even `Replace` skips the duplicate. Storage failures return an error.
 
 The runtime periodically removes ready jobs older than seven days, measured from the later of creation and scheduled time. It skips claimed jobs and jobs awaiting a scheduled run or retry.
 Dead jobs have a separate retention limit of 1,000 per namespace by default.
@@ -345,8 +347,10 @@ Use `#[oxana::worker(context = App, ctx = state)]` to name the field `state`. Fo
 
 In `process`, add `ctx: &oxana::JobContext` after the job argument when you need job metadata or persistent state. In `process_batch`, use each `BatchItem.ctx` for that job's state and cancellation.
 
-Workers can persist job state with `ctx.state.update(...)` and read the state loaded
-at the start of the attempt with `ctx.state.get::<T>()`. This is useful for resumable jobs
+Use `ctx.state.get::<T>()?` to read the snapshot taken at the start of the attempt.
+It does no I/O and stays unchanged after `ctx.state.update(value).await?`.
+Read the latest state from Redis with `ctx.state.load::<T>().await?` or
+`ctx.state.progress().await?`. This is useful for resumable jobs
 that need to continue from the last completed item after a retry. Jobs resume
 state by default; use `#[oxana(resume = false)]` to clear prior-attempt state
 before each retry.
@@ -436,7 +440,9 @@ At the deadline, unfinished asynchronous tasks are cancelled and interrupted job
 
 ### Error and Panic Reporting
 
-Library operations return `OxanaError`. The worker macro infers `E` from `Result<T, E>`, including aliases such as `std::io::Result<()>`. Use `error = oxana::BoxError` to convert compatible handler errors through `Into`. The runtime discards successful values. Direct calls to the handler retain them. Custom error types must satisfy `IntoWorkerError + Send + Sync + 'static`; types implementing `std::error::Error + Send + Sync + 'static` meet that requirement automatically.
+Library operations return `OxanaError`. The worker macro infers `E` from `Result<T, E>`, including aliases such as `std::io::Result<()>`. Use `error = oxana::BoxError` to convert compatible handler errors through `Into`. The runtime discards successful values. Direct calls to the handler retain them. Worker errors must satisfy `Into<oxana::BoxError> + Send + Sync + 'static`. The `BoxError` alias is `Box<dyn std::error::Error + Send + Sync + 'static>`.
+
+Workers can return `anyhow::Result<()>`. Enable Oxana's `anyhow` feature for `Terminal`, `Snooze`, and concrete error downcasts. Oxana then preserves the original error type when boxing an `anyhow::Error`, dropping the backtrace captured by anyhow.
 
 Worker errors use their `Debug` representation by default so error types that capture backtraces
 can include them in the dashboard. Applications can override the stored representation when needed:

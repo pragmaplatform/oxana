@@ -92,7 +92,7 @@ fn parse_concurrency_value(expr_lit: &ExprLit) -> darling::Result<usize> {
 
 #[derive(Debug, FromMeta)]
 struct ThrottleArgs {
-    window_ms: i64,
+    window_ms: u64,
     limit: u64,
 }
 
@@ -164,7 +164,7 @@ pub fn expand_derive_queue(input: DeriveInput) -> TokenStream {
     let throttle = match args.throttle {
         Some(ThrottleArgs { window_ms, limit }) => quote! {
             .throttle(oxana::QueueThrottle {
-                window_ms: #window_ms,
+                window: ::std::time::Duration::from_millis(#window_ms),
                 limit: #limit,
             })
         },

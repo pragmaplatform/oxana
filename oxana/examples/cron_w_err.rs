@@ -19,7 +19,7 @@ struct TestWorker;
 #[oxana::worker(
     registry = None,
     max_retries = 3,
-    retry_delay = 0,
+    retry_delay_secs = 0,
     cron(schedule = "*/10 * * * * *", queue = QueueOne),
 )]
 impl TestWorker {

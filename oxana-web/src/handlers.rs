@@ -354,17 +354,7 @@ fn queue_detail_queue_stats(
     let dynamic_queue = parent.queues.iter().find(|q| q.suffix == suffix)?;
 
     Some(queue_stats_with_live_enqueued(
-        oxana::QueueStats {
-            key: queue_key.to_string(),
-            enqueued: dynamic_queue.enqueued,
-            processed: dynamic_queue.processed,
-            succeeded: dynamic_queue.succeeded,
-            panicked: dynamic_queue.panicked,
-            failed: dynamic_queue.failed,
-            latency_s: dynamic_queue.latency_s,
-            rate: dynamic_queue.rate,
-            queues: Vec::new(),
-        },
+        dynamic_queue.as_queue_stats(queue_key),
         live_enqueued,
     ))
 }
@@ -1103,19 +1093,11 @@ fn immediate_envelope(
         id: id.clone(),
         queue,
         job: oxana::JobData { name, args },
-        meta: oxana::JobMeta {
-            id,
-            on_demand: None,
-            retries: 0,
-            unique: false,
-            on_conflict: None,
-            created_at: now,
-            scheduled_at: now,
-            started_at: None,
-            state,
-            resurrect,
-            error: None,
-            throttle_cost: None,
+        meta: {
+            let mut meta = oxana::JobMeta::new(id, now);
+            meta.state = state;
+            meta.resurrect = resurrect;
+            meta
         },
     }
 }
@@ -1404,38 +1386,16 @@ mod tests {
     }
 
     fn queue_with_eta(key: &str, eta_s: Option<f64>) -> oxana::QueueStats {
-        oxana::QueueStats {
-            key: key.to_string(),
-            enqueued: 0,
-            processed: 0,
-            succeeded: 0,
-            panicked: 0,
-            failed: 0,
-            latency_s: 0.0,
-            rate: oxana::QueueRateStats {
-                eta_s,
-                ..oxana::QueueRateStats::default()
-            },
-            queues: Vec::new(),
-        }
+        let mut stats = oxana::QueueStats::default();
+        stats.key = key.to_owned();
+        stats.rate.eta_s = eta_s;
+        stats
     }
 
     fn stats_with_queues(queues: Vec<oxana::QueueStats>) -> oxana::Stats {
-        oxana::Stats {
-            global: oxana::StatsGlobal {
-                jobs: 0,
-                enqueued: 0,
-                processed: 0,
-                failed: 0,
-                dead: 0,
-                scheduled: 0,
-                retries: 0,
-                latency_s_max: 0.0,
-            },
-            processes: Vec::new(),
-            processing: Vec::new(),
-            queues,
-        }
+        let mut stats = oxana::Stats::default();
+        stats.queues = queues;
+        stats
     }
 
     fn queue_info(key: &str, dynamic: bool) -> oxana::QueueInfo {
@@ -1491,16 +1451,14 @@ mod tests {
     fn queue_detail_queue_stats_uses_live_enqueued_for_dynamic_child_queue() {
         let mut parent = queue_with_eta("tenant", None);
         parent.enqueued = 42;
-        parent.queues.push(oxana::DynamicQueueStats {
-            suffix: "acme".to_string(),
-            enqueued: 42,
-            processed: 11,
-            succeeded: 10,
-            panicked: 0,
-            failed: 1,
-            latency_s: 3.5,
-            rate: oxana::QueueRateStats::default(),
-        });
+        let mut child = oxana::DynamicQueueStats::default();
+        child.suffix = "acme".to_owned();
+        child.enqueued = 42;
+        child.processed = 11;
+        child.succeeded = 10;
+        child.failed = 1;
+        child.latency_s = 3.5;
+        parent.queues.push(child);
         let stats = stats_with_queues(vec![parent]);
 
         let detail_stats = queue_detail_queue_stats(&stats, "tenant#acme", 3)

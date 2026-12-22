@@ -222,10 +222,13 @@ async fn sustained_create_timeout_preserves_claims_and_stops_runtime() -> TestRe
     tokio::time::timeout(Duration::from_secs(4), runtime.tasks.wait()).await?;
     assert!(start.elapsed() >= Duration::from_secs(2));
     assert!(runtime.cancel_token.is_cancelled());
+    let Some(OxanaError::Pool(error)) = runtime.take_shutdown_error() else {
+        panic!("expected pool error");
+    };
     assert!(matches!(
-        runtime.take_shutdown_error(),
-        Some(OxanaError::DeadpoolRedisPoolError(
-            deadpool_redis::PoolError::Timeout(deadpool_redis::TimeoutType::Create)
+        error.downcast_ref::<deadpool_redis::PoolError>(),
+        Some(deadpool_redis::PoolError::Timeout(
+            deadpool_redis::TimeoutType::Create
         ))
     ));
     assert_eq!(calls.load(Ordering::SeqCst), 0);
@@ -357,10 +360,13 @@ async fn stops_after_first_transition_connection_failure(panics: bool) -> TestRe
         tokio::time::timeout(Duration::from_secs(4), runtime.tasks.wait()).await?;
         assert!(start.elapsed() >= Duration::from_secs(2));
         assert!(runtime.cancel_token.is_cancelled());
+        let Some(OxanaError::Pool(error)) = runtime.take_shutdown_error() else {
+            panic!("expected pool error");
+        };
         assert!(matches!(
-            runtime.take_shutdown_error(),
-            Some(OxanaError::DeadpoolRedisPoolError(
-                deadpool_redis::PoolError::Timeout(deadpool_redis::TimeoutType::Create)
+            error.downcast_ref::<deadpool_redis::PoolError>(),
+            Some(deadpool_redis::PoolError::Timeout(
+                deadpool_redis::TimeoutType::Create
             ))
         ));
         assert_eq!(controls.busy_count().await, 0);

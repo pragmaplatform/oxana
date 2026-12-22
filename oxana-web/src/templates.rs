@@ -309,21 +309,7 @@ mod tests {
         QueuesTemplate {
             base_path: "/admin".to_string(),
             active_tab: "/queues",
-            stats: oxana::Stats {
-                global: oxana::StatsGlobal {
-                    jobs: 0,
-                    enqueued: 0,
-                    processed: 0,
-                    failed: 0,
-                    dead: 0,
-                    scheduled: 0,
-                    retries: 0,
-                    latency_s_max: 0.0,
-                },
-                processes: Vec::new(),
-                processing: Vec::new(),
-                queues: Vec::new(),
-            },
+            stats: oxana::Stats::default(),
             queue_configs: HashMap::new(),
             queue_lengths,
             sort: "key".to_string(),
@@ -332,17 +318,9 @@ mod tests {
     }
 
     fn queue_stats(key: &str) -> oxana::QueueStats {
-        oxana::QueueStats {
-            key: key.to_string(),
-            enqueued: 0,
-            processed: 0,
-            succeeded: 0,
-            panicked: 0,
-            failed: 0,
-            latency_s: 0.0,
-            rate: oxana::QueueRateStats::default(),
-            queues: Vec::new(),
-        }
+        let mut stats = oxana::QueueStats::default();
+        stats.key = key.to_owned();
+        stats
     }
 
     #[test]
@@ -455,16 +433,10 @@ mod tests {
             queues: Vec::new(),
         });
         let mut parent = queue_stats("tenant?region=10%");
-        parent.queues.push(oxana::DynamicQueueStats {
-            suffix: "a/b #1".to_string(),
-            enqueued: 1,
-            processed: 0,
-            succeeded: 0,
-            panicked: 0,
-            failed: 0,
-            latency_s: 0.0,
-            rate: oxana::QueueRateStats::default(),
-        });
+        let mut child = oxana::DynamicQueueStats::default();
+        child.suffix = "a/b #1".to_owned();
+        child.enqueued = 1;
+        parent.queues.push(child);
         template.stats.queues = vec![queue_stats("in/out"), parent];
         let overview = super::DashboardTemplate {
             base_path: template.base_path.clone(),
@@ -1189,20 +1161,7 @@ mod job_card_tests {
                 name: "crate::ImportGame".to_string(),
                 args,
             },
-            meta: oxana::JobMeta {
-                id: id.to_string(),
-                on_demand: None,
-                retries: 0,
-                unique: false,
-                on_conflict: None,
-                created_at: 1_000_000,
-                scheduled_at: 1_000_000,
-                started_at: None,
-                state: None,
-                resurrect: true,
-                error: None,
-                throttle_cost: None,
-            },
+            meta: oxana::JobMeta::new(id.to_owned(), 1_000_000),
         }
     }
 
