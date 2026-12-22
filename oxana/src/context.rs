@@ -10,6 +10,16 @@ pub struct JobContext {
 }
 
 impl JobContext {
+    /// Builds an isolated attempt for testing a handler without Redis.
+    /// Seed `meta.state` before construction to simulate a resumed job.
+    /// Clones share local updates and keep the same initial snapshot.
+    pub fn for_test(meta: JobMeta) -> Self {
+        Self {
+            state: JobState::for_test(&meta),
+            meta,
+        }
+    }
+
     /// Whether a heartbeat has observed a cancellation request for this job.
     pub fn is_cancelled(&self) -> bool {
         self.state.cancellation.is_cancelled()

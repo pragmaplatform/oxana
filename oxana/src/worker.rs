@@ -33,6 +33,15 @@ pub trait Job: Send + serde::Serialize {
         std::any::type_name::<Self>()
     }
 
+    /// Previous persisted names accepted during worker lookup. New jobs
+    /// always use [`Job::name`]. The job and worker type names are automatic.
+    fn aliases() -> &'static [&'static str]
+    where
+        Self: Sized,
+    {
+        &[]
+    }
+
     fn unique_id(&self) -> Option<String> {
         None
     }
@@ -71,6 +80,17 @@ pub trait Job: Send + serde::Serialize {
 pub struct BatchItem<Args> {
     pub job: Args,
     pub ctx: JobContext,
+}
+
+// A function signature gives Rust a receiver lifetime for return types
+// with elided lifetime arguments, including borrowed result aliases.
+#[doc(hidden)]
+pub trait HandlerSignature {
+    type Output;
+}
+
+impl<A, O> HandlerSignature for fn(A) -> O {
+    type Output = O;
 }
 
 // Resolve aliases through Rust's type system while keeping the inherent
@@ -770,16 +790,7 @@ mod tests {
     fn job_context(job: impl Job + 'static) -> oxana::JobContext {
         let envelope =
             JobEnvelope::new("default".to_owned(), job).expect("test job should serialize");
-        oxana::JobContext {
-            meta: envelope.meta.clone(),
-            state: crate::JobState::new(
-                oxana::Storage::builder()
-                    .build_from_redis_url("redis://127.0.0.1/0")
-                    .expect("test storage should build"),
-                envelope.id,
-                &envelope.meta,
-            ),
-        }
+        oxana::JobContext::for_test(envelope.meta)
     }
 
     #[derive(Serialize, oxana::Job)]

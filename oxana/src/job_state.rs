@@ -7,9 +7,18 @@ use crate::{JobId, OxanaError, Storage};
 #[derive(Clone)]
 pub struct JobState {
     pub(crate) cancellation: Arc<CancellationToken>,
-    storage: Storage,
-    job_id: JobId,
+    store: StateStore,
     value: Option<serde_json::Value>,
+}
+
+#[derive(Clone)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Keep the existing inline Storage on the production path"
+)]
+enum StateStore {
+    Redis { storage: Storage, job_id: JobId },
+    Local(Arc<tokio::sync::Mutex<Option<serde_json::Value>>>),
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -163,20 +172,32 @@ impl JobState {
             cancellation: storage
                 .internal
                 .cancellation_token(&job_id, meta.created_at),
-            storage,
-            job_id,
+            store: StateStore::Redis { storage, job_id },
+            value: meta.state.clone(),
+        }
+    }
+
+    /// Creates isolated state for a unit test. Updates are visible to clones
+    /// via [`Self::load`] and [`Self::progress`] without connecting to Redis.
+    pub fn for_test(meta: &crate::JobMeta) -> Self {
+        Self {
+            cancellation: Arc::new(CancellationToken::new()),
+            store: StateStore::Local(Arc::new(tokio::sync::Mutex::new(meta.state.clone()))),
             value: meta.state.clone(),
         }
     }
 
     pub async fn update(&self, state: impl Serialize) -> Result<(), OxanaError> {
-        self.storage
-            .internal
-            .update_state(
-                &self.job_id,
-                serde_json::to_value(state).map_err(OxanaError::JobStateJsonError)?,
-            )
-            .await
+        let value = serde_json::to_value(state).map_err(OxanaError::JobStateJsonError)?;
+        match &self.store {
+            StateStore::Redis { storage, job_id } => {
+                storage.internal.update_state(job_id, value).await
+            }
+            StateStore::Local(current) => {
+                *current.lock().await = Some(value);
+                Ok(())
+            }
+        }
     }
 
     pub async fn update_progress(
@@ -194,10 +215,14 @@ impl JobState {
     /// Reads the current state from Redis, including updates from this attempt.
     /// Returns `None` if the job is missing or has no saved state.
     pub async fn load<S: DeserializeOwned>(&self) -> Result<Option<S>, OxanaError> {
-        self.storage
-            .get_job(&self.job_id)
-            .await?
-            .and_then(|job| job.meta.state)
+        let current = match &self.store {
+            StateStore::Redis { storage, job_id } => storage
+                .get_job(job_id)
+                .await?
+                .and_then(|job| job.meta.state),
+            StateStore::Local(current) => current.lock().await.clone(),
+        };
+        current
             .map(serde_json::from_value)
             .transpose()
             .map_err(OxanaError::JobStateJsonError)

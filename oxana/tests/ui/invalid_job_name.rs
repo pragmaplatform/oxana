@@ -15,3 +15,11 @@ struct NonString;
 struct MissingValue;
 
 fn main() {}
+
+#[derive(serde::Serialize, oxana::Job)]
+#[oxana(aliases("old", " "))]
+struct BlankAlias;
+
+#[derive(serde::Serialize, oxana::Job)]
+#[oxana(aliases(42))]
+struct NonStringAlias;

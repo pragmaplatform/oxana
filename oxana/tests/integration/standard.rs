@@ -962,3 +962,64 @@ pub async fn test_legacy_worker_named_envelope_is_processed() -> TestResult {
 
     Ok(())
 }
+
+#[tokio::test]
+async fn renamed_jobs_reach_the_shared_app_under_all_previous_names() -> TestResult {
+    use oxana::Job;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(serde::Serialize, serde::Deserialize, oxana::Job)]
+    #[oxana(
+        name = "email.send",
+        aliases("old::SendEmail", "mail.send"),
+        unique_id = "{id}"
+    )]
+    struct Email {
+        id: u64,
+    }
+
+    struct Mailer {
+        ctx: oxana::Ctx<AtomicUsize>,
+    }
+
+    #[oxana::worker(context = AtomicUsize, registry = None)]
+    impl Mailer {
+        async fn process(&self, _: Email) -> std::io::Result<()> {
+            self.ctx.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    let storage = oxana::Storage::builder()
+        .namespace(random_string())
+        .build_from_pool(setup())?;
+    let count = Arc::new(AtomicUsize::new(0));
+    let runtime = storage
+        .runtime_with_ctx(oxana::Ctx::from_arc(Arc::clone(&count)))
+        .queue::<QueueOne>()
+        .worker::<Mailer, Email>();
+    let catalog = runtime.catalog();
+    assert_eq!(catalog.workers.len(), 1);
+    assert_eq!(catalog.workers[0].name, Email::name());
+
+    let id = storage.enqueue(QueueOne, Email { id: 1 }).await?;
+    assert_eq!(id, "email.send/1");
+    let canonical = storage.get_job(&id).await?.unwrap();
+    assert_eq!(canonical.job.name, "email.send");
+    for name in [
+        std::any::type_name::<Email>(),
+        std::any::type_name::<Mailer>(),
+        "old::SendEmail",
+        "mail.send",
+    ] {
+        let mut old = canonical.clone();
+        old.job.name = name.to_owned();
+        old.id = format!("{name}/1");
+        old.meta.id.clone_from(&old.id);
+        storage.enqueue_envelope(old).await?;
+    }
+    let stats = runtime.drain(QueueOne).await?;
+    assert_eq!(stats.succeeded, 5);
+    assert_eq!(count.load(Ordering::SeqCst), 5);
+    Ok(())
+}

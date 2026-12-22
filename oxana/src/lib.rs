@@ -143,5 +143,11 @@ pub use crate::worker_registry::WorkerConfig;
 #[cfg(feature = "registry")]
 pub use registry::*;
 
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::worker::HandlerSignature;
+    pub use serde_json;
+}
+
 #[cfg(feature = "macros")]
 pub use oxana_macros::{Job, Queue, Registry, worker};
