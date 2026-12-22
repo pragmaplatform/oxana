@@ -54,8 +54,8 @@ impl BatchNoop {
 
 async fn batch(store: &Storage) {
     let jobs = (0..BATCH).map(|_| NoopJob { sent_ns: 0 });
-    let ids = store.enqueue_list(BenchQueue, jobs).await.unwrap();
-    assert_eq!(ids.len(), BATCH);
+    let outcomes = store.enqueue_list(BenchQueue, jobs).await.unwrap();
+    assert_eq!(outcomes.len(), BATCH);
 }
 
 async fn trial(

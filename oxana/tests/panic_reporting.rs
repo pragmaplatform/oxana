@@ -69,7 +69,7 @@ async fn verify_recovery<const BATCH: usize>() -> TestResult {
                 .runtime(())
                 .queue::<PanicQueue>()
                 .worker::<PanicWorker<BATCH>, PanicJob>()
-                .dequeue_timeout(Duration::from_millis(50))
+                .idle_poll_interval(Duration::from_millis(50))
                 .exit_when_processed((BATCH * if retry { 2 } else { 1 }) as u64);
             if custom {
                 let reports = Arc::clone(&reports);
@@ -88,7 +88,12 @@ async fn verify_recovery<const BATCH: usize>() -> TestResult {
             }
             let mut job_ids = Vec::new();
             for _ in 0..BATCH {
-                job_ids.push(storage.enqueue(PanicQueue, PanicJob { retry }).await?);
+                job_ids.push(
+                    storage
+                        .enqueue(PanicQueue, PanicJob { retry })
+                        .await?
+                        .into_id(),
+                );
             }
             let stats = tokio::time::timeout(Duration::from_secs(15), runtime.run()).await??;
             assert_eq!(stats.panicked, BATCH as u64);

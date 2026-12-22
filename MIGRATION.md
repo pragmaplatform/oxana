@@ -23,6 +23,39 @@ impl SendEmailWorker {
 
 If `app` is an `Arc<AppContext>`, build the runtime with `storage.runtime_with_ctx(oxana::Ctx::from_arc(app.clone()))`. The workers receive `Ctx<AppContext>` and share the original allocation. For an owned `AppContext`, keep using `storage.runtime(app)`.
 
+## Runtime settings
+
+Remove `.shutdown_on_ctrl_c()` to keep the default listener. It handles SIGINT and SIGTERM on Unix and Ctrl+C on Windows. To listen only for Ctrl+C, use `.shutdown_on(tokio::signal::ctrl_c())`. A custom shutdown future replaces the default listener.
+
+| Previous method | New method | When the dispatcher waits |
+| --- | --- | --- |
+| `dequeue_timeout` | `idle_poll_interval` | After polling an empty unthrottled queue |
+| `dispatcher_idle_sleep` | `redis_error_backoff` | After a tolerated Redis failure |
+
+Both settings still default to one second and require a nonzero duration. The high-throughput preset sets the idle poll interval to 100 ms.
+
+## Queue keys
+
+Change manual `Queue::key(&self)` implementations to return `Result<String, oxana::OxanaError>`. Wrap the existing key in `Ok(...)` and propagate serialization errors with `?`. Callers now use `queue.key()?`. Static queues can use the default implementation. Derived dynamic queues return `OxanaError::JsonError` on serialization failure. Successful keys keep their existing Redis encoding.
+
+For monitoring, pass a typed queue or its exact key without the Redis namespace, for example `storage.enqueued_count("tenant#42").await?`. This also works for `latency_ms`, `list_queue_jobs`, `queue_config`, `reset_queue_config`, and `wipe_queue`. Use `storage.queue_configs(&["tenant#42", "tenant#43"]).await?` for multiple keys. An empty slice needs a type, such as `&[] as &[&str]`. A string lookup of `queue_config` returns the stored values. A typed lookup still applies the configured concurrency. When changing state or concurrency by key, supply the matching `QueueConfig` to `set_queue_state_by_key` or `set_queue_concurrency_by_key`.
+
+## Enqueue results
+
+Use `storage.enqueue(queue, job).await?.into_id()` to keep the previous ID-only behavior. The same change applies to `enqueue_in`, `enqueue_at`, and `enqueue_envelope`. Replace `try_enqueue()` with a match on the outcome.
+
+```rust
+use oxana::EnqueueOutcome;
+
+match storage.enqueue(queue, job).await? {
+    EnqueueOutcome::Enqueued(id) => println!("Inserted {id}"),
+    EnqueueOutcome::Replaced(id) => println!("Replaced {id}"),
+    EnqueueOutcome::Skipped(id) => println!("Kept existing job {id}"),
+}
+```
+
+A claimed unique job yields `Skipped` even with `Replace`. The ID identifies the existing job. Serialization and storage errors still return `Err`. For `enqueue_list`, each input has its own outcome in input order, including repeated IDs. To collect just the IDs, use `outcomes.into_iter().map(EnqueueOutcome::into_id).collect::<Vec<_>>()`.
+
 ## Delays and throttling
 
 Use `std::time::Duration` in Rust code. Persisted job timestamps and Redis keys keep their existing formats.
@@ -187,7 +220,6 @@ let storage = oxana::Storage::from_env()?;
 let runtime = storage
     .runtime(AppContext { db, mailer })
     .register::<ComponentRegistry>()
-    .shutdown_on_ctrl_c()
     .exit_when_processed(1);
 
 storage.enqueue(EmailQueue, SendEmailJob { user_id }).await?;
@@ -218,7 +250,7 @@ Configuration methods that used to live on `Config` now live on the runtime buil
 | Oxanus 1.1.1 | Oxana 2.0 |
 | --- | --- |
 | `with_graceful_shutdown(fut)` | `shutdown_on(fut)` |
-| `with_graceful_shutdown(tokio::signal::ctrl_c())` | `shutdown_on_ctrl_c()` |
+| `with_graceful_shutdown(tokio::signal::ctrl_c())` | Use the default shutdown listener |
 | `with_retry_delay_override(...)` | `retry_delay_override(...)` |
 | `exit_when_processed(n)` | `exit_when_processed(n)` |
 | `has_registered_queue` / `has_registered_worker` / `has_registered_worker_type` / `has_registered_cron_worker` / `has_registered_cron_worker_type` | inspect `runtime.catalog()` (`queues`, `workers`, `cron_workers`) |
@@ -239,7 +271,7 @@ let runtime = storage
 Available runtime knobs include `heartbeat_interval`, `dead_process_threshold`,
 `resurrect_scan_interval`, `redis_failure_tolerance`, `retry_poll_interval`,
 `schedule_poll_interval`, `cron_initial_offset`, `cron_lookahead`,
-`cron_tick_interval`, `dequeue_timeout`, `dispatcher_idle_sleep`,
+`cron_tick_interval`, `idle_poll_interval`, `redis_error_backoff`,
 `throttled_queue_fallback_wait`, and `shutdown_timeout`.
 
 The retry-delay override now receives a type-erased worker error:
@@ -442,8 +474,8 @@ Manual dynamic queues must implement `key()`:
 
 ```rust
 impl oxana::Queue for TenantQueue {
-    fn key(&self) -> String {
-        format!("tenant#{}", self.tenant_id)
+    fn key(&self) -> Result<String, oxana::OxanaError> {
+        Ok(format!("tenant#{}", self.tenant_id))
     }
 
     fn to_config() -> oxana::QueueConfig {
@@ -500,8 +532,7 @@ let app = your_app_router().nest("/oxanus", oxanus_router);
 let storage = oxana::Storage::from_env()?;
 let runtime = storage
     .runtime(ctx)
-    .register::<ComponentRegistry>()
-    .shutdown_on_ctrl_c();
+    .register::<ComponentRegistry>();
 
 let catalog = runtime.catalog();
 let oxana_state = oxana_web::OxanaWebState::new(

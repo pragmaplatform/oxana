@@ -6,11 +6,11 @@ use testresult::TestResult;
 struct QueueDynamic(i32);
 
 impl oxana::Queue for QueueDynamic {
-    fn key(&self) -> String {
-        format!(
+    fn key(&self) -> Result<String, oxana::OxanaError> {
+        Ok(format!(
             "dynamic#{}",
-            oxana::value_to_queue_key(serde_json::to_value(self).unwrap_or_default())
-        )
+            oxana::value_to_queue_key(serde_json::to_value(self)?)
+        ))
     }
 
     fn to_config() -> oxana::QueueConfig {
@@ -74,8 +74,8 @@ async fn idle_discovery_does_not_delay_shutdown() -> TestResult {
 struct LegacyTeam;
 
 impl oxana::Queue for LegacyTeam {
-    fn key(&self) -> String {
-        "team-west".into()
+    fn key(&self) -> Result<String, oxana::OxanaError> {
+        Ok("team-west".into())
     }
 
     fn to_config() -> oxana::QueueConfig {
@@ -111,8 +111,8 @@ async fn legacy_hyphenated_queue_still_runs() -> TestResult {
 struct West;
 
 impl oxana::Queue for West {
-    fn key(&self) -> String {
-        "team-west-1".into()
+    fn key(&self) -> Result<String, oxana::OxanaError> {
+        Ok("team-west-1".into())
     }
 
     fn to_config() -> oxana::QueueConfig {
@@ -146,5 +146,105 @@ async fn dynamic_watcher_respects_excluded_static_child_and_nested_family() -> T
     assert_eq!(storage.enqueued_count(LegacyTeam).await?, 0);
     assert_eq!(storage.enqueued_count(Billing).await?, 1);
     assert_eq!(storage.enqueued_count(West).await?, 1);
+    Ok(())
+}
+
+#[cfg(feature = "macros")]
+#[tokio::test]
+async fn failed_key_serialization_never_uses_an_empty_suffix() -> TestResult {
+    use oxana::{OxanaError, Queue};
+
+    #[derive(oxana::Queue)]
+    #[oxana(prefix = "broken", registry = None)]
+    struct BrokenQueue(u64);
+
+    impl Serialize for BrokenQueue {
+        fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom(format!(
+                "invalid tenant {}",
+                self.0
+            )))
+        }
+    }
+
+    let storage = oxana::Storage::builder()
+        .namespace(random_string())
+        .build_from_pool(setup())?;
+    let queue = || BrokenQueue(42);
+    let errors = [
+        queue().key().unwrap_err(),
+        storage
+            .enqueue(queue(), WorkerNoopJob {})
+            .await
+            .unwrap_err(),
+        storage
+            .enqueue_list(queue(), [WorkerNoopJob {}])
+            .await
+            .unwrap_err(),
+        storage
+            .enqueue_at(queue(), WorkerNoopJob {}, chrono::Utc::now())
+            .await
+            .unwrap_err(),
+        storage.enqueued_count(queue()).await.unwrap_err(),
+        storage.pause_queue(queue()).await.unwrap_err(),
+        storage.runtime(()).drain(queue()).await.unwrap_err(),
+    ];
+    for error in errors {
+        assert!(matches!(error, OxanaError::JsonError(e) if e.to_string() == "invalid tenant 42"));
+    }
+    assert_eq!(storage.jobs_count().await?, 0);
+    assert_eq!(storage.enqueued_count("broken#").await?, 0);
+    assert!(storage.queue_config("broken#").await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn exact_monitoring_keys_address_the_same_queue_as_typed_queues() -> TestResult {
+    use oxana::{Queue, QueueListOpts};
+
+    let storage = oxana::Storage::builder()
+        .namespace(random_string())
+        .build_from_pool(setup())?;
+    let key = "dynamic#42";
+    assert_eq!(QueueDynamic(42).key()?, key);
+    let id = storage
+        .enqueue(QueueDynamic(42), WorkerNoopJob {})
+        .await?
+        .into_id();
+    storage.enqueue(QueueDynamic(43), WorkerNoopJob {}).await?;
+    assert_eq!(storage.enqueued_count(key).await?, 1);
+    assert!(storage.latency_ms(key).await? >= 0.0);
+    let jobs = storage
+        .list_queue_jobs(
+            key,
+            &QueueListOpts {
+                offset: 0,
+                count: 10,
+            },
+        )
+        .await?;
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].id, id);
+
+    storage.pause_queue(QueueDynamic(42)).await?;
+    let stored = storage.queue_config(key).await?.unwrap();
+    assert_eq!(stored.state, oxana::QueueState::Paused);
+    assert_eq!(stored.concurrency, None);
+    let configs = storage.queue_configs(&[key, "dynamic#43"]).await?;
+    assert_eq!(configs.len(), 1);
+    assert_eq!(configs.get(key), Some(&stored));
+    assert_eq!(
+        storage
+            .queue_config(QueueDynamic(42))
+            .await?
+            .unwrap()
+            .concurrency,
+        Some(1)
+    );
+    storage.reset_queue_config(key).await?;
+    assert!(storage.queue_config(QueueDynamic(42)).await?.is_none());
+    storage.wipe_queue(key).await?;
+    assert_eq!(storage.enqueued_count(QueueDynamic(42)).await?, 0);
+    assert_eq!(storage.enqueued_count("dynamic#43").await?, 1);
     Ok(())
 }

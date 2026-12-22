@@ -3,7 +3,7 @@ use axum::{
     extract::{Extension, Path, Query},
     response::{IntoResponse, Redirect, Response},
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::OxanaWebState;
@@ -142,7 +142,7 @@ pub(crate) async fn enqueue_cron_job(
     Form(form): Form<CronEnqueueJobForm>,
 ) -> Result<Redirect, OxanaWebError> {
     let envelope = cron_envelope_from_form(&state.catalog, &form)?;
-    let job_id = state.storage.enqueue_envelope(envelope).await?;
+    let job_id = state.storage.enqueue_envelope(envelope).await?.into_id();
 
     Ok(cron_enqueued_redirect(&state.base_path, &job_id))
 }
@@ -299,10 +299,7 @@ pub(crate) async fn queue_detail(
 
     let stats = state.storage.stats().await?;
     let queue_config = queue_runtime_config_for(&state, &queue_key).await?;
-    let live_enqueued = state
-        .storage
-        .enqueued_count(RawQueue::fixed(queue_key.clone()))
-        .await?;
+    let live_enqueued = state.storage.enqueued_count(queue_key.as_str()).await?;
     let page_number = JobPage::clamp_number(params.page, live_enqueued);
     let opts = JobPage::list_opts(page_number);
     let queue_stats = queue_detail_queue_stats(&stats, &queue_key, live_enqueued);
@@ -316,7 +313,7 @@ pub(crate) async fn queue_detail(
 
     let jobs = state
         .storage
-        .list_queue_jobs(RawQueue::fixed(queue_key.clone()), &opts)
+        .list_queue_jobs(queue_key.as_str(), &opts)
         .await?;
 
     Ok(QueueDetailTemplate {
@@ -406,10 +403,7 @@ pub(crate) async fn wipe_queue(
     Extension(state): Extension<OxanaWebState>,
     Path(queue_key): Path<String>,
 ) -> Result<Redirect, OxanaWebError> {
-    state
-        .storage
-        .wipe_queue(RawQueue::fixed(queue_key.clone()))
-        .await?;
+    state.storage.wipe_queue(queue_key.as_str()).await?;
 
     Ok(queue_redirect(&state.base_path, &queue_key))
 }
@@ -446,8 +440,9 @@ pub(crate) async fn set_queue_concurrency(
 
     state
         .storage
-        .set_queue_concurrency(
-            RawQueue::from_catalog(&state.catalog, &queue_key),
+        .set_queue_concurrency_by_key(
+            &queue_key,
+            &queue_config_from_catalog(&state.catalog, &queue_key),
             form.concurrency,
         )
         .await?;
@@ -519,69 +514,20 @@ fn child_redirect(base_path: &str, path: &str) -> Redirect {
 
 // --- Helpers ---
 
-#[derive(Serialize)]
-struct RawQueue {
-    key: String,
-    #[serde(skip_serializing)]
-    base_key: String,
-    #[serde(skip_serializing)]
-    dynamic: bool,
-    #[serde(skip_serializing)]
-    concurrency: oxana::QueueConcurrency,
-}
-
-impl RawQueue {
-    fn fixed(key: String) -> Self {
-        Self {
-            base_key: key.clone(),
-            key,
-            dynamic: false,
-            concurrency: oxana::QueueConcurrency::Fixed(1),
-        }
-    }
-
-    fn from_catalog(catalog: &oxana::Catalog, key: &str) -> Self {
-        let base_key = base_queue_key(key);
-        let queue_info = catalog.queues.iter().find(|queue| queue.key == base_key);
-        let concurrency = queue_info.map_or(oxana::QueueConcurrency::Fixed(1), |queue| {
-            if queue.dynamic_concurrency {
-                oxana::QueueConcurrency::Dynamic {
-                    default: queue.concurrency,
-                }
-            } else {
-                oxana::QueueConcurrency::Fixed(queue.concurrency)
-            }
-        });
-
-        Self {
-            key: key.to_string(),
-            base_key: base_key.to_string(),
-            dynamic: queue_info.is_some_and(|queue| queue.dynamic),
-            concurrency,
-        }
-    }
-}
-
-impl oxana::Queue for RawQueue {
-    fn key(&self) -> String {
-        self.key.clone()
-    }
-
-    fn to_config() -> oxana::QueueConfig {
-        oxana::QueueConfig::as_static("")
-    }
-
-    fn config(&self) -> oxana::QueueConfig {
-        let config = if self.dynamic {
-            oxana::QueueConfig::as_dynamic(self.base_key.clone())
-        } else {
-            oxana::QueueConfig::as_static(self.key.clone())
-        };
-
-        match self.concurrency {
-            oxana::QueueConcurrency::Fixed(concurrency) => config.concurrency(concurrency),
-            oxana::QueueConcurrency::Dynamic { default } => config.dynamic_concurrency(default),
-        }
+fn queue_config_from_catalog(catalog: &oxana::Catalog, key: &str) -> oxana::QueueConfig {
+    let base_key = base_queue_key(key);
+    let Some(queue) = catalog.queues.iter().find(|queue| queue.key == base_key) else {
+        return oxana::QueueConfig::as_static(key);
+    };
+    let config = if queue.dynamic {
+        oxana::QueueConfig::as_dynamic(base_key)
+    } else {
+        oxana::QueueConfig::as_static(key)
+    };
+    if queue.dynamic_concurrency {
+        config.dynamic_concurrency(queue.concurrency)
+    } else {
+        config.concurrency(queue.concurrency)
     }
 }
 
@@ -839,12 +785,12 @@ async fn queue_runtime_config_for(
     ))
 }
 
-fn queue_runtime_config_keys(queue_key: &str) -> Vec<String> {
+fn queue_runtime_config_keys(queue_key: &str) -> Vec<&str> {
     let base_key = base_queue_key(queue_key);
     if base_key == queue_key {
-        vec![base_key.to_string()]
+        vec![base_key]
     } else {
-        vec![base_key.to_string(), queue_key.to_string()]
+        vec![base_key, queue_key]
     }
 }
 
@@ -877,8 +823,9 @@ async fn set_queue_state(
 ) -> Result<(), oxana::OxanaError> {
     state
         .storage
-        .set_queue_state(
-            RawQueue::from_catalog(&state.catalog, queue_key),
+        .set_queue_state_by_key(
+            queue_key,
+            &queue_config_from_catalog(&state.catalog, queue_key),
             queue_state,
         )
         .await
@@ -1241,10 +1188,10 @@ fn build_on_demand_queue_views(queues: &[oxana::QueueInfo]) -> Vec<OnDemandQueue
 #[cfg(test)]
 mod tests {
     use super::{
-        CronEnqueueJobForm, OnDemandEnqueueJobForm, RawQueue, build_on_demand_queue_views,
+        CronEnqueueJobForm, OnDemandEnqueueJobForm, build_on_demand_queue_views,
         cron_enqueued_redirect, cron_envelope_from_form, enqueue_on_demand_job,
         is_dynamic_parent_queue, on_demand_envelope_from_form, queue_concurrency_status_from_map,
-        queue_detail_queue_stats, queue_runtime_config_from_map,
+        queue_config_from_catalog, queue_detail_queue_stats, queue_runtime_config_from_map,
         queue_runtime_config_view_from_map, sort_queues, sorted_worker_metrics,
     };
     use crate::OxanaWebState;
@@ -1253,7 +1200,6 @@ mod tests {
     use axum::extract::Extension;
     use axum::http::{StatusCode, header};
     use axum::response::IntoResponse;
-    use oxana::Queue as _;
     use serde::{Deserialize, Serialize};
     use std::collections::HashMap;
     use std::io::Error as WorkerError;
@@ -1319,11 +1265,11 @@ mod tests {
     }
 
     impl oxana::Queue for DynamicQueue {
-        fn key(&self) -> String {
-            format!(
+        fn key(&self) -> Result<String, oxana::OxanaError> {
+            Ok(format!(
                 "tenant#{}",
-                oxana::value_to_queue_key(serde_json::to_value(self).unwrap_or_default())
-            )
+                oxana::value_to_queue_key(serde_json::to_value(self)?)
+            ))
         }
 
         fn to_config() -> oxana::QueueConfig {
@@ -1474,7 +1420,7 @@ mod tests {
     }
 
     #[test]
-    fn raw_queue_from_catalog_preserves_dynamic_concurrency_mode() {
+    fn queue_config_from_catalog_preserves_dynamic_concurrency_mode() {
         let mut dynamic_queue = queue_info("tenant", true);
         dynamic_queue.concurrency = 7;
         dynamic_queue.dynamic_concurrency = true;
@@ -1485,14 +1431,13 @@ mod tests {
             on_demand_jobs: Vec::new(),
         };
 
-        let queue = RawQueue::from_catalog(&catalog, "tenant#acme");
-        assert_eq!(queue.key(), "tenant#acme");
+        let queue = queue_config_from_catalog(&catalog, "tenant#acme");
         assert_eq!(
-            queue.config().concurrency,
+            queue.concurrency,
             oxana::QueueConcurrency::Dynamic { default: 7 }
         );
         assert!(matches!(
-            queue.config().kind,
+            queue.kind,
             oxana::QueueKind::Dynamic { ref prefix, .. } if prefix == "tenant"
         ));
     }
@@ -1988,7 +1933,8 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .unwrap()
+            .into_id();
         let created_at = storage.get_job(&id).await.unwrap().unwrap().meta.created_at;
         let state = OxanaWebState::new(storage.clone(), on_demand_catalog(), String::new());
         for (queue, timestamp, remains) in [

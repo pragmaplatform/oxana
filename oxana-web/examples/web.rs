@@ -184,8 +184,8 @@ struct ProgressQueue;
 struct TenantQueueBase;
 
 impl oxana::Queue for TenantQueueBase {
-    fn key(&self) -> String {
-        "tenant".to_string()
+    fn key(&self) -> Result<String, oxana::OxanaError> {
+        Ok("tenant".to_string())
     }
 
     fn to_config() -> oxana::QueueConfig {
@@ -203,19 +203,10 @@ struct TenantQueue {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let storage = oxana::Storage::builder().build_from_env()?;
     let worker_ctx = WorkerContext {};
-    let runtime = storage
-        .runtime(worker_ctx)
-        .register::<ComponentRegistry>()
-        .shutdown_on_ctrl_c();
+    let runtime = storage.runtime(worker_ctx).register::<ComponentRegistry>();
     let catalog = runtime.catalog();
 
     seed_sample_jobs(&storage).await?;
-
-    let mut worker = tokio::spawn(async move {
-        if let Err(err) = runtime.run().await {
-            eprintln!("Oxana worker exited with error: {err}");
-        }
-    });
 
     let base_path = "/oxana";
     let oxana_state = oxana_web::OxanaWebState::new(storage, catalog, base_path.to_string());
@@ -225,33 +216,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await?;
     println!("Oxana web UI available at http://localhost:3000{base_path}");
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
-
-    if !worker.is_finished() {
-        match tokio::time::timeout(std::time::Duration::from_secs(2), &mut worker).await {
-            Ok(Ok(())) => {}
-            Ok(Err(err)) if err.is_cancelled() => {}
-            Ok(Err(err)) => return Err(Box::new(err) as Box<dyn std::error::Error>),
-            Err(_) => {
-                worker.abort();
-                match worker.await {
-                    Ok(()) => {}
-                    Err(err) if err.is_cancelled() => {}
-                    Err(err) => return Err(Box::new(err) as Box<dyn std::error::Error>),
-                }
+        // The runtime listens for both SIGINT and SIGTERM on Unix. Shut down
+        // the dashboard when it finishes draining or encounters an error.
+        .with_graceful_shutdown(async move {
+            if let Err(err) = runtime.run().await {
+                eprintln!("Oxana worker exited with error: {err}");
             }
-        }
-    }
-
+        })
+        .await?;
     Ok(())
-}
-
-async fn shutdown_signal() {
-    if let Err(err) = tokio::signal::ctrl_c().await {
-        eprintln!("Failed to listen for Ctrl-C: {err}");
-    }
-    println!("Shutting down Oxana web example");
 }
 
 async fn seed_sample_jobs(storage: &oxana::Storage) -> Result<(), oxana::OxanaError> {

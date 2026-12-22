@@ -21,7 +21,7 @@ Retries and crash recovery can run a job more than once, so handlers should be i
 | Scheduling | Enqueue now, after a delay, or at a specific time. Run cron jobs on static queues and expose jobs for on-demand runs. |
 | Queues | Use static queues or discover dynamic subqueues. Select or exclude queues per runtime, pause or resume them, and set fixed or adjustable concurrency. |
 | Monitoring | Mount the `oxana-web` dashboard in Axum or use the separate `oxana-mcp` server for read-only access with a bearer token. |
-| Deduplication | Skip or replace duplicates by unique ID. `try_enqueue` reports skips. Cron jobs require `Skip`. |
+| Deduplication | Skip or replace duplicates by unique ID. Each enqueue reports its outcome. Cron jobs require `Skip`. |
 | Job management | Look up, list, or delete jobs. Retry pending failures, revive dead jobs, and clear queues. |
 | Metrics | Track queue length, latency, rates, drain estimates, and worker timing histograms. Query up to 24 hours of history or export Prometheus metrics. |
 | Throttling | Set a limit and time window per queue, with optional per-job costs. |
@@ -276,7 +276,7 @@ Queues can be:
 - **Static**: Defined at compile time with a fixed key
 - **Dynamic**: Created at runtime with each instance being a separate queue (requires struct fields)
 
-For custom dynamic queues, return `prefix#instance` from `Queue::key()`. Oxana also discovers legacy `prefix-instance` keys without a `#`. Exact static registrations take precedence, followed by the longest matching dynamic prefix.
+For custom dynamic queues, implement `Queue::key(&self) -> Result<String, oxana::OxanaError>` and return a key of the form `prefix#instance`. Derived queues propagate serialization errors. Oxana also discovers legacy `prefix-instance` keys without a `#`. Exact static registrations take precedence, followed by the longest matching dynamic prefix.
 
 Queue attributes:
 
@@ -299,7 +299,11 @@ Build it with `Storage::from_env()` or `Storage::builder().build_from_env()`, wh
 Set `REDIS_STATS_URL` to store counters and metrics in a separate Redis instance; when it is not set, stats use `REDIS_URL`.
 Call `storage.runtime(ctx)` to create a typed worker runtime, register queues and workers on that runtime, then call `runtime.run().await`.
 
-Use `enqueue` for immediate work, `enqueue_in(queue, job, Duration::from_millis(500))` or `enqueue_at` for delayed work, and `enqueue_list` for bulk enqueueing. For unique jobs, `try_enqueue` returns `Some(job_id)` when inserted or replaced and `None` when skipped. Once a worker claims a job, even `Replace` skips the duplicate. Storage failures return an error.
+Use `enqueue` for immediate work, `enqueue_in(queue, job, Duration::from_millis(500))` or `enqueue_at` for delayed work, and `enqueue_list` for bulk enqueueing.
+
+Each attempt returns `EnqueueOutcome::Enqueued(id)`, `Replaced(id)`, or `Skipped(id)`. Call `.into_id()` when you only need the ID. Bulk results follow input order. Once a worker claims a job, even `Replace` skips the duplicate. Storage failures return an error.
+
+Monitor a typed queue or pass its exact key to `enqueued_count`, `latency_ms`, `list_queue_jobs`, or `queue_config`, for example `storage.enqueued_count("tenant#42").await?`. With a string key, `queue_config` returns the stored values. A typed queue also applies its configured concurrency.
 
 The runtime periodically removes ready jobs older than seven days, measured from the later of creation and scheduled time. It skips claimed jobs and jobs awaiting a scheduled run or retry.
 Dead jobs have a separate retention limit of 1,000 per namespace by default.
@@ -397,7 +401,7 @@ let runtime = storage
 
 The preset polls empty queues every 100 ms (about 30 Redis commands/s per idle unthrottled queue per process) and gradually increases fetches to 32 jobs as capacity allows. Throttled queues still claim singly. Larger fetches can give one process more of a burst and hold more payloads in memory.
 
-Shutdown drains running handlers. Unstarted claims can wait for recovery after a deploy or crash. **With `resurrect = false`, even unstarted claims can be discarded.** In that case prefer single claims. For faster pickup alone, use `.dequeue_timeout(std::time::Duration::from_millis(100))`. For larger fetches alone, use `.prefetch_limit(32)`. Either setter can also follow `.high_throughput()` to override that setting.
+Shutdown drains running handlers. Unstarted claims can wait for recovery after a deploy or crash. **With `resurrect = false`, even unstarted claims can be discarded.** In that case prefer single claims. For faster pickup alone, use `.idle_poll_interval(std::time::Duration::from_millis(100))`. For larger fetches alone, use `.prefetch_limit(32)`. Either setter can also follow `.high_throughput()` to override that setting. Use `.redis_error_backoff(duration)` to control the wait after a tolerated Redis failure.
 
 #### Queue Selection
 

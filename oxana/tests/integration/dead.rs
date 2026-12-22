@@ -113,7 +113,7 @@ async fn dead_retention_can_preserve_more_than_one_thousand_payloads() -> TestRe
             .build_from_pool(setup())?;
         let mut ids = std::collections::HashSet::new();
         for _ in 0..1001 {
-            ids.insert(storage.enqueue(QueueOne, WorkerFailJob {}).await?);
+            ids.insert(storage.enqueue(QueueOne, WorkerFailJob {}).await?.into_id());
         }
         let stats = tokio::time::timeout(
             std::time::Duration::from_secs(20),
@@ -121,7 +121,7 @@ async fn dead_retention_can_preserve_more_than_one_thousand_payloads() -> TestRe
                 .runtime(())
                 .queue_with_concurrency::<QueueOne>(20)
                 .worker::<WorkerFail, WorkerFailJob>()
-                .dequeue_timeout(std::time::Duration::from_millis(10))
+                .idle_poll_interval(std::time::Duration::from_millis(10))
                 .exit_when_processed(1001)
                 .run(),
         )
@@ -168,7 +168,7 @@ async fn drain_with_dead_job_limit(
         .build_from_pool(setup())?;
     let mut ids = std::collections::HashSet::new();
     for _ in 0..count {
-        ids.insert(storage.enqueue(QueueOne, WorkerFailJob {}).await?);
+        ids.insert(storage.enqueue(QueueOne, WorkerFailJob {}).await?.into_id());
     }
     let stats = storage
         .runtime(())

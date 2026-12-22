@@ -50,9 +50,9 @@ async fn cancellation_wakes_the_worker_and_releases_the_unique_claim() -> TestRe
         .queue::<QueueOne>()
         .worker::<WaitForCancellation, Cancellable>()
         .heartbeat_interval(Duration::from_millis(20))
-        .dequeue_timeout(Duration::from_millis(10))
+        .idle_poll_interval(Duration::from_millis(10))
         .exit_when_processed(1);
-    let id = storage.enqueue(QueueOne, Cancellable).await?;
+    let id = storage.enqueue(QueueOne, Cancellable).await?.into_id();
     assert!(!storage.cancel_job(&id).await?);
     let cancel = async {
         started.notified().await;
@@ -72,6 +72,9 @@ async fn cancellation_wakes_the_worker_and_releases_the_unique_claim() -> TestRe
     let mut redis = pool.get().await?;
     let claims: Vec<String> = redis.keys(format!("{namespace}:processing:*")).await?;
     assert!(claims.is_empty());
-    assert_eq!(storage.try_enqueue(QueueOne, Cancellable).await?, Some(id));
+    assert_eq!(
+        storage.enqueue(QueueOne, Cancellable).await?,
+        oxana::EnqueueOutcome::Enqueued(id)
+    );
     Ok(())
 }

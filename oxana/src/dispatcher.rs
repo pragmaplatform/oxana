@@ -53,7 +53,7 @@ where
                 &config.storage.internal,
                 &queue_config,
                 &queue_key,
-                config.settings.dequeue_timeout,
+                config.settings.idle_poll_interval,
                 config.settings.throttled_queue_fallback_wait,
                 permits.len(),
             ) => result,
@@ -70,7 +70,7 @@ where
             .track_redis_result(result, config.settings.redis_failure_tolerance)?
         else {
             drop(permits);
-            sleep(config.settings.dispatcher_idle_sleep).await;
+            sleep(config.settings.redis_error_backoff).await;
             continue;
         };
         // Grow only on a full fetch. Sparse queues should not issue a large
@@ -115,7 +115,7 @@ async fn pop_queue_messages(
     storage: &StorageInternal,
     queue_config: &QueueConfig,
     queue_key: &str,
-    timeout: Duration,
+    idle_poll_interval: Duration,
     throttled_queue_fallback_wait: Duration,
     limit: usize,
 ) -> Result<Vec<(JobId, Option<crate::JobEnvelope>)>, PopError> {
@@ -138,7 +138,7 @@ async fn pop_queue_messages(
     }
     let job_id = claim_job(storage, queue_key).await?;
     if job_id.is_none() {
-        sleep(timeout).await;
+        sleep(idle_poll_interval).await;
     }
     Ok(job_id.into_iter().map(|id| (id, None)).collect())
 }
@@ -324,7 +324,7 @@ mod tests {
         let envelope = crate::JobEnvelope::new(queue.clone(), TestJob)?;
         storage.internal.enqueue(envelope.clone()).await?;
         let mut settings = RuntimeSettings::new();
-        settings.dispatcher_idle_sleep = Duration::from_millis(10);
+        settings.redis_error_backoff = Duration::from_millis(10);
         let runtime = Arc::new(Runtime::new(storage.clone(), Config::<()>::new(), settings));
         let controls = QueueControlsMap::new();
         let control = controls

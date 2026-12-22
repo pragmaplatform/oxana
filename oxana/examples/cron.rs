@@ -37,10 +37,7 @@ pub async fn main() -> Result<(), oxana::OxanaError> {
 
     let ctx = WorkerContext {};
     let storage = oxana::Storage::builder().build_from_env()?;
-    let runtime = storage
-        .runtime(ctx)
-        .register::<ComponentRegistry>()
-        .shutdown_on_ctrl_c();
+    let runtime = storage.runtime(ctx).register::<ComponentRegistry>();
 
     runtime.run().await?;
 

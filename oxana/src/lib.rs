@@ -126,8 +126,8 @@ pub use crate::job_state::{JobProgress, JobProgressIterator, JobState};
 pub use crate::metrics::*;
 pub use crate::pool_retry_config::PoolRetryConfig;
 pub use crate::queue::{
-    Queue, QueueConcurrency, QueueConfig, QueueKind, QueueRuntimeConfig, QueueState, QueueThrottle,
-    value_to_queue_key,
+    Queue, QueueConcurrency, QueueConfig, QueueKey, QueueKind, QueueRuntimeConfig, QueueState,
+    QueueThrottle, value_to_queue_key,
 };
 pub use crate::result_collector::Stats as RunStats;
 pub use crate::runtime::RuntimeBuilder;

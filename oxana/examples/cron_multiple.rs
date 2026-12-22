@@ -37,33 +37,16 @@ pub async fn main() -> Result<(), oxana::OxanaError> {
 
     let storage = oxana::Storage::builder().build_from_env()?;
 
-    let (tx, _rx) = tokio::sync::broadcast::channel::<()>(1);
-
     let mut handles = Vec::new();
-
     for _ in 0..4 {
-        let storage = storage.clone();
-        let mut rx = tx.subscribe();
-
-        handles.push(tokio::spawn(async move {
-            let ctx = WorkerContext {};
-            let runtime = storage
-                .runtime(ctx)
-                .register::<ComponentRegistry>()
-                .shutdown_on(async move {
-                    rx.recv().await.ok();
-                    Ok(())
-                });
-
-            runtime.run().await
-        }));
+        let runtime = storage
+            .runtime(WorkerContext {})
+            .register::<ComponentRegistry>();
+        handles.push(tokio::spawn(runtime.run()));
     }
 
-    tokio::signal::ctrl_c().await.ok();
-    tx.send(()).ok();
-
     for handle in handles {
-        handle.await.ok();
+        handle.await??;
     }
 
     Ok(())

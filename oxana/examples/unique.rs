@@ -41,9 +41,13 @@ pub async fn main() -> Result<(), oxana::OxanaError> {
     let storage = oxana::Storage::builder().build_from_env()?;
     let runtime = storage.runtime(ctx).register::<ComponentRegistry>();
 
-    storage.enqueue(QueueOne, TwoSecJob { id: 1 }).await?;
-    storage.enqueue(QueueOne, TwoSecJob { id: 1 }).await?;
-    storage.enqueue(QueueOne, TwoSecJob { id: 2 }).await?;
+    for id in [1, 1, 2] {
+        match storage.enqueue(QueueOne, TwoSecJob { id }).await? {
+            oxana::EnqueueOutcome::Enqueued(id) => println!("Enqueued {id}"),
+            oxana::EnqueueOutcome::Replaced(id) => println!("Replaced {id}"),
+            oxana::EnqueueOutcome::Skipped(id) => println!("Skipped duplicate {id}"),
+        }
+    }
 
     runtime.run().await?;
 

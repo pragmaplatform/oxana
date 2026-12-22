@@ -155,15 +155,6 @@ where
         self
     }
 
-    /// Sets Ctrl-C as the shutdown trigger.
-    ///
-    /// Note that this replaces the default signal listener, which also handles
-    /// SIGTERM on Unix. Keep the default if you deploy behind an orchestrator
-    /// that stops processes with SIGTERM.
-    pub fn shutdown_on_ctrl_c(self) -> Self {
-        self.shutdown_on(tokio::signal::ctrl_c())
-    }
-
     /// Sets one deadline for draining workers, joining background tasks, and
     /// removing the process registration during shutdown, shared by all queues.
     ///
@@ -399,7 +390,7 @@ where
 
     /// Tunes busy, unthrottled queues for short jobs. Sets the empty poll delay
     /// to 100 ms and the prefetch limit to 32. Override either afterwards with
-    /// [`Self::dequeue_timeout`] or [`Self::prefetch_limit`].
+    /// [`Self::idle_poll_interval`] or [`Self::prefetch_limit`].
     ///
     /// - Each idle unthrottled queue (including each dynamic child) polls about
     ///   10 times/s per process, up from 1. With the default pool's UNWATCH
@@ -412,7 +403,7 @@ where
     /// - With `resurrect = false`, even unstarted claims can be discarded after
     ///   a crash or graceful shutdown. Prefer single claims for these jobs.
     pub fn high_throughput(self) -> Self {
-        self.dequeue_timeout(Duration::from_millis(100))
+        self.idle_poll_interval(Duration::from_millis(100))
             .prefetch_limit(MAX_PREFETCH)
     }
 
@@ -439,9 +430,10 @@ where
     ///
     /// # Panics
     ///
-    /// Panics if the timeout is zero.
-    pub fn dequeue_timeout(mut self, timeout: Duration) -> Self {
-        self.settings.dequeue_timeout = require_non_zero_duration("dequeue_timeout", timeout);
+    /// Panics if the interval is zero.
+    pub fn idle_poll_interval(mut self, interval: Duration) -> Self {
+        self.settings.idle_poll_interval =
+            require_non_zero_duration("idle_poll_interval", interval);
         self
     }
 
@@ -450,10 +442,10 @@ where
     ///
     /// # Panics
     ///
-    /// Panics if the sleep is zero.
-    pub fn dispatcher_idle_sleep(mut self, sleep: Duration) -> Self {
-        self.settings.dispatcher_idle_sleep =
-            require_non_zero_duration("dispatcher_idle_sleep", sleep);
+    /// Panics if the backoff is zero.
+    pub fn redis_error_backoff(mut self, backoff: Duration) -> Self {
+        self.settings.redis_error_backoff =
+            require_non_zero_duration("redis_error_backoff", backoff);
         self
     }
 

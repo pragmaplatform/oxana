@@ -6,6 +6,9 @@ All notable changes to this project will be documented in this file.
 
 ### Breaking changes
 
+- Remove `RuntimeBuilder::shutdown_on_ctrl_c()`. The default listener handles both SIGTERM and SIGINT on Unix and Ctrl+C on Windows. Rename `dequeue_timeout` to `idle_poll_interval` and `dispatcher_idle_sleep` to `redis_error_backoff`.
+- Change `Queue::key()` to return `Result<String, OxanaError>`. Dynamic queue serialization failures now propagate to callers. Existing Redis keys keep their encoding.
+- Return `EnqueueOutcome::Enqueued(id)`, `Replaced(id)`, or `Skipped(id)` from enqueue operations. Bulk calls report one outcome per input in order. Replace `try_enqueue()` with `enqueue()` and use `.into_id()` when only the ID matters.
 - Replace the worker derive with `#[oxana::worker]` on the inherent impl. Single-job handlers accept an optional `&JobContext`. Batch handlers use `BatchItem.ctx`. Both support result aliases, non-unit success values and per-attempt limits with `timeout = Self::timeout`.
 - Share application state through `oxana::Ctx<T>` without requiring `T: Clone`. Use `ctx = <field>` to rename the default `ctx` field or `from_context = false` to supply a custom constructor.
 - Manual worker constructors now borrow `&Ctx<T>`. Remove `#[async_trait]` from manual `Worker` implementations and return `Send` futures.
@@ -17,6 +20,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Pass an exact `&str` queue key to `enqueued_count`, `latency_ms`, `list_queue_jobs`, `queue_config`, `reset_queue_config`, and `wipe_queue`. `queue_configs` accepts slices of borrowed or owned keys. Dashboard controls can use `set_queue_state_by_key` and `set_queue_concurrency_by_key` with the registered queue configuration.
 - Read current job state from Redis with `JobState::load().await`. The `progress()` method uses this live read.
 - Workers can return `anyhow::Result`. Enable Oxana's optional `anyhow` feature to preserve downcasting for `Terminal` and `Snooze` when Oxana boxes the error. This conversion discards the backtrace captured by anyhow.
 - Pass an existing `Ctx<T>` to `Storage::runtime_with_ctx` to share an application's `Arc<T>` with workers.

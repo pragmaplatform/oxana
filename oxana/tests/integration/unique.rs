@@ -1,4 +1,5 @@
 use deadpool_redis::redis::AsyncCommands;
+use oxana::EnqueueOutcome::{Enqueued, Replaced, Skipped};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use testresult::TestResult;
@@ -147,8 +148,9 @@ pub async fn test_enqueue_at_unique_skip_preserves_original_schedule() -> TestRe
             },
             first_at,
         )
-        .await?;
-    let skipped_id = storage
+        .await?
+        .into_id();
+    let skipped = storage
         .enqueue_at(
             QueueOne,
             WorkerUniqueSkipJob {
@@ -161,9 +163,10 @@ pub async fn test_enqueue_at_unique_skip_preserves_original_schedule() -> TestRe
         .await?;
     let between_id = storage
         .enqueue_at(QueueOne, WorkerNoopJob {}, between_at)
-        .await?;
+        .await?
+        .into_id();
 
-    assert_eq!(skipped_id, first_id);
+    assert_eq!(skipped, Skipped(first_id.clone()));
     let scheduled = storage
         .list_scheduled(&oxana::QueueListOpts {
             count: 10,
@@ -199,8 +202,9 @@ pub async fn test_enqueue_at_unique_replace_uses_new_schedule() -> TestResult {
             },
             first_at,
         )
-        .await?;
-    let replaced_id = storage
+        .await?
+        .into_id();
+    let replaced = storage
         .enqueue_at(
             QueueOne,
             WorkerUniqueReplaceJob {
@@ -213,9 +217,10 @@ pub async fn test_enqueue_at_unique_replace_uses_new_schedule() -> TestResult {
         .await?;
     let between_id = storage
         .enqueue_at(QueueOne, WorkerNoopJob {}, between_at)
-        .await?;
+        .await?
+        .into_id();
 
-    assert_eq!(replaced_id, first_id);
+    assert_eq!(replaced, Replaced(first_id.clone()));
     let scheduled = storage
         .list_scheduled(&oxana::QueueListOpts {
             count: 10,
@@ -342,7 +347,7 @@ pub async fn test_enqueue_list_unique_skip_deduplicates_within_batch() -> TestRe
         .exit_when_processed(1);
     let key = random_string();
 
-    let job_ids = storage
+    let outcomes = storage
         .enqueue_list(
             QueueOne,
             vec![
@@ -360,8 +365,10 @@ pub async fn test_enqueue_list_unique_skip_deduplicates_within_batch() -> TestRe
         )
         .await?;
 
-    assert_eq!(job_ids.len(), 2);
-    assert_eq!(job_ids[0], job_ids[1]);
+    assert_eq!(outcomes.len(), 2);
+    assert!(
+        matches!((&outcomes[0], &outcomes[1]), (Enqueued(first), Skipped(next)) if first == next)
+    );
     assert_eq!(storage.enqueued_count(QueueOne).await?, 1);
 
     runtime.run().await?;
@@ -405,10 +412,12 @@ pub async fn test_enqueue_list_unique_skip_deduplicates_across_chunks() -> TestR
         })
         .collect::<Vec<_>>();
 
-    let job_ids = storage.enqueue_list(QueueOne, jobs).await?;
+    let outcomes = storage.enqueue_list(QueueOne, jobs).await?;
 
-    assert_eq!(job_ids.len(), 101);
-    assert_eq!(job_ids[99], job_ids[100]);
+    assert_eq!(outcomes.len(), 101);
+    assert!(
+        matches!((&outcomes[99], &outcomes[100]), (Enqueued(first), Skipped(next)) if first == next)
+    );
     assert_eq!(storage.enqueued_count(QueueOne).await?, 100);
 
     runtime.run().await?;
@@ -440,7 +449,7 @@ pub async fn test_enqueue_list_unique_replace_deduplicates_within_batch() -> Tes
         .exit_when_processed(1);
     let key = random_string();
 
-    let job_ids = storage
+    let outcomes = storage
         .enqueue_list(
             QueueOne,
             vec![
@@ -458,8 +467,10 @@ pub async fn test_enqueue_list_unique_replace_deduplicates_within_batch() -> Tes
         )
         .await?;
 
-    assert_eq!(job_ids.len(), 2);
-    assert_eq!(job_ids[0], job_ids[1]);
+    assert_eq!(outcomes.len(), 2);
+    assert!(
+        matches!((&outcomes[0], &outcomes[1]), (Enqueued(first), Replaced(next)) if first == next)
+    );
     assert_eq!(storage.enqueued_count(QueueOne).await?, 1);
 
     runtime.run().await?;
@@ -503,10 +514,12 @@ pub async fn test_enqueue_list_unique_replace_deduplicates_across_chunks() -> Te
         })
         .collect::<Vec<_>>();
 
-    let job_ids = storage.enqueue_list(QueueOne, jobs).await?;
+    let outcomes = storage.enqueue_list(QueueOne, jobs).await?;
 
-    assert_eq!(job_ids.len(), 101);
-    assert_eq!(job_ids[99], job_ids[100]);
+    assert_eq!(outcomes.len(), 101);
+    assert!(
+        matches!((&outcomes[99], &outcomes[100]), (Enqueued(first), Replaced(next)) if first == next)
+    );
     assert_eq!(storage.enqueued_count(QueueOne).await?, 100);
 
     runtime.run().await?;
@@ -538,7 +551,8 @@ pub async fn test_unique_replace_clears_stale_retry_entry() -> TestResult {
 
     let job_id = storage
         .enqueue(QueueOne, WorkerUniqueReplaceRetryJob { id: 1, marker: 1 })
-        .await?;
+        .await?
+        .into_id();
 
     runtime.run().await?;
 
@@ -677,7 +691,8 @@ pub async fn test_delete_unique_job_accepts_job_id_or_job() -> TestResult {
                 value: 1,
             },
         )
-        .await?;
+        .await?
+        .into_id();
     assert_eq!(storage.enqueued_count(QueueOne).await?, 1);
     storage.delete_unique_job(&first_job_id).await?;
     assert!(storage.get_job(&first_job_id).await?.is_none());
@@ -692,7 +707,8 @@ pub async fn test_delete_unique_job_accepts_job_id_or_job() -> TestResult {
                 value: 2,
             },
         )
-        .await?;
+        .await?
+        .into_id();
     let second_job = WorkerUniqueSkipJob {
         id: 2,
         key: random_string(),
@@ -711,7 +727,8 @@ pub async fn test_delete_unique_job_accepts_job_id_or_job() -> TestResult {
                 value: 4,
             },
         )
-        .await?;
+        .await?
+        .into_id();
     assert_eq!(re_enqueued_job_id, second_job_id);
     assert_eq!(storage.enqueued_count(QueueOne).await?, 1);
 
@@ -735,7 +752,8 @@ pub async fn test_delete_unique_job_removes_scheduled_membership() -> TestResult
             },
             Duration::from_secs(60),
         )
-        .await?;
+        .await?
+        .into_id();
     assert_eq!(storage.scheduled_count().await?, 1);
 
     storage.delete_unique_job(&job_id).await?;
@@ -753,7 +771,8 @@ pub async fn test_delete_unique_job_removes_scheduled_membership() -> TestResult
             },
             Duration::from_secs(60),
         )
-        .await?;
+        .await?
+        .into_id();
     assert_eq!(re_enqueued_job_id, job_id);
     assert_eq!(storage.scheduled_count().await?, 1);
 
@@ -777,7 +796,8 @@ pub async fn test_delete_unique_job_removes_retry_membership() -> TestResult {
 
     let job_id = storage
         .enqueue(QueueOne, WorkerUniqueReplaceRetryJob { id: 1, marker: 1 })
-        .await?;
+        .await?
+        .into_id();
     runtime.run().await?;
     assert_eq!(storage.retries_count().await?, 1);
 
@@ -788,7 +808,8 @@ pub async fn test_delete_unique_job_removes_retry_membership() -> TestResult {
 
     let re_enqueued_job_id = storage
         .enqueue(QueueOne, WorkerUniqueReplaceRetryJob { id: 1, marker: 2 })
-        .await?;
+        .await?
+        .into_id();
     assert_eq!(re_enqueued_job_id, job_id);
     assert_eq!(storage.enqueued_count(QueueOne).await?, 1);
 

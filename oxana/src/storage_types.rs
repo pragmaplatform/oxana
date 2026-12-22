@@ -1,7 +1,29 @@
 use serde::{Deserialize, Serialize};
 
 use crate::worker_registry::JobEnvelopeFactory;
-use crate::{JobEnvelope, OxanaError};
+use crate::{JobEnvelope, JobId, OxanaError};
+
+/// What happened during one enqueue attempt. A worker may already have
+/// processed the job by the time the caller receives the outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnqueueOutcome {
+    /// A new job was inserted.
+    Enqueued(JobId),
+    /// An existing pending job was replaced.
+    Replaced(JobId),
+    /// A unique job already existed and was left untouched. Claimed jobs
+    /// are skipped even when their conflict strategy is Replace.
+    Skipped(JobId),
+}
+
+impl EnqueueOutcome {
+    /// Returns the job ID, including the existing ID for skipped jobs.
+    pub fn into_id(self) -> JobId {
+        match self {
+            Self::Enqueued(id) | Self::Replaced(id) | Self::Skipped(id) => id,
+        }
+    }
+}
 
 /// Options for listing jobs in a queue.
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -196,7 +196,7 @@ pub fn expand_derive_queue(input: DeriveInput) -> TokenStream {
 
     let key_impl = if is_dynamic {
         quote! {
-            let value = oxana::__private::serde_json::to_value(self).unwrap_or_default();
+            let value = oxana::__private::serde_json::to_value(self)?;
             format!("{}#{}", #key, oxana::value_to_queue_key(value))
         }
     } else {
@@ -208,8 +208,8 @@ pub fn expand_derive_queue(input: DeriveInput) -> TokenStream {
     quote! {
         #[automatically_derived]
         impl oxana::Queue for #struct_ident {
-            fn key(&self) -> String {
-                #key_impl
+            fn key(&self) -> ::std::result::Result<String, oxana::OxanaError> {
+                ::std::result::Result::Ok({ #key_impl })
             }
 
             fn to_config() -> oxana::QueueConfig {

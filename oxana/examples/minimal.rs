@@ -47,7 +47,6 @@ pub async fn main() -> Result<(), oxana::OxanaError> {
     let runtime = storage
         .runtime(ctx)
         .register::<ComponentRegistry>()
-        .shutdown_on_ctrl_c()
         .exit_when_processed(1);
 
     storage.enqueue(QueueOne, TestJob { sleep_s: 10 }).await?;
