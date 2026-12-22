@@ -1,6 +1,6 @@
 [package]
 name = "oxana-mcp"
-version = "2.9.2"
+version = "3.0.0-beta.1"
 edition = "2024"
 rust-version.workspace = true
 license = "MIT"
