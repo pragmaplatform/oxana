@@ -17,7 +17,7 @@ impl SendEmailWorker {
 
 - Omit `ctx = state` for the default field name `ctx`. The handle dereferences to the application state. Cloning the handle shares the state, so `AppContext` no longer needs `Clone`. Use `Ctx::from_arc` to share an existing allocation.
 - Stateless workers can use `struct W;` or `struct W {}` without `context`. For custom construction, set `from_context = false` and implement `FromContext<AppContext>` with `fn from_context(ctx: &oxana::Ctx<AppContext>) -> Self`. Update manual factories to borrow the handle too.
-- Add a trailing `&oxana::JobContext` only when needed. Batch handlers receive a context in each `BatchItem`. An optional trailing context uses the first item and skips empty batches.
+- Add a trailing `&oxana::JobContext` to `process` only when needed. In `process_batch`, use each `BatchItem.ctx` for that job’s state and cancellation.
 - The macro infers the job and error types. Result aliases work, and the runtime ignores successful values. For a dynamic timeout use `timeout = Self::timeout` with `fn timeout(&self) -> Option<std::time::Duration>`.
 - Remove `async_trait` from manual `Worker` impls. Keep the trait's job context argument and return a `Send` future.
 

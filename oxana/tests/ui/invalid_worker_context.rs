@@ -16,4 +16,17 @@ impl OwnedContext {
     }
 }
 
+struct BatchContext;
+
+#[oxana::worker(registry = None, batch_size = 2, batch_timeout_ms = 50)]
+impl BatchContext {
+    async fn process_batch(
+        &self,
+        _: Vec<oxana::BatchItem<()>>,
+        ctx: &oxana::JobContext,
+    ) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn main() {}

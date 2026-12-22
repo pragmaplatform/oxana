@@ -343,7 +343,7 @@ For a stateless worker, declare a unit or empty braced struct and use `#[oxana::
 
 Use `#[oxana::worker(context = App, ctx = state)]` to name the field `state`. For additional fields, set `from_context = false` and implement `FromContext<App>` yourself. Its constructor receives `&oxana::Ctx<App>`. To construct a handle from an existing `Arc<App>`, use `Ctx::from_arc(arc)`. Cloning a handle shares the same allocation. Debug formatting omits the application state.
 
-Add `ctx: &oxana::JobContext` after the job argument when you need job metadata or persistent state. In `process_batch`, use each `BatchItem.ctx` for that job's state and cancellation. An optional trailing `&JobContext` refers to the first item. With this argument, empty batches succeed without calling the handler.
+In `process`, add `ctx: &oxana::JobContext` after the job argument when you need job metadata or persistent state. In `process_batch`, use each `BatchItem.ctx` for that job's state and cancellation.
 
 Workers can persist job state with `ctx.state.update(...)` and read the state loaded
 at the start of the attempt with `ctx.state.get::<T>()`. This is useful for resumable jobs
@@ -436,7 +436,7 @@ At the deadline, unfinished asynchronous tasks are cancelled and interrupted job
 
 ### Error and Panic Reporting
 
-Library operations return `OxanaError`. The worker macro infers `E` from `Result<T, E>`, including aliases such as `std::io::Result<()>`. The runtime discards successful values. Direct calls to the handler retain them. Custom error types must satisfy `IntoWorkerError + Send + Sync + 'static`; types implementing `std::error::Error + Send + Sync + 'static` meet that requirement automatically.
+Library operations return `OxanaError`. The worker macro infers `E` from `Result<T, E>`, including aliases such as `std::io::Result<()>`. Use `error = oxana::BoxError` to convert compatible handler errors through `Into`. The runtime discards successful values. Direct calls to the handler retain them. Custom error types must satisfy `IntoWorkerError + Send + Sync + 'static`; types implementing `std::error::Error + Send + Sync + 'static` meet that requirement automatically.
 
 Worker errors use their `Debug` representation by default so error types that capture backtraces
 can include them in the dashboard. Applications can override the stored representation when needed:

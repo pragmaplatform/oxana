@@ -1,8 +1,9 @@
 use darling::{Error, FromMeta, ast::NestedMeta};
 use proc_macro_error2::abort;
 use proc_macro2::TokenStream;
-use quote::{quote, quote_spanned};
+use quote::quote;
 use syn::spanned::Spanned;
+use syn::visit_mut::{self, VisitMut};
 use syn::{Expr, FnArg, Ident, ImplItem, ItemImpl, Meta, Pat, Path, ReturnType, Type, parse_quote};
 
 #[derive(Debug, FromMeta)]
@@ -111,10 +112,6 @@ pub fn expand_worker(attr: TokenStream, mut input: ItemImpl) -> TokenStream {
     }
     let method = handler.unwrap_or_else(|| abort!(struct_ident, "missing async fn {}", hook));
     let (param, output, takes_ctx) = box_handler(method);
-    let type_error = match &args.error {
-        Some(error) => quote!(#error),
-        None => quote_spanned!(output.span()=> <#output as oxana::HandlerOutput>::Error),
-    };
     let type_args = match &args.job {
         Some(path) => quote!(#path),
         None if batch_config.is_some() => {
@@ -164,7 +161,7 @@ pub fn expand_worker(attr: TokenStream, mut input: ItemImpl) -> TokenStream {
     let worker_impl = expand_worker_impl(
         struct_ident,
         &type_args,
-        &type_error,
+        &output,
         &args,
         batch_config,
         takes_ctx,
@@ -188,23 +185,59 @@ pub fn expand_worker(attr: TokenStream, mut input: ItemImpl) -> TokenStream {
     }
 }
 
-fn box_handler(method: &mut syn::ImplItemFn) -> (Type, Type, bool) {
+// The error bound lives outside the method, where Rust cannot elide
+// lifetimes in borrowed success types like io::Result<&str>.
+struct BindOutputLifetime<'a>(&'a syn::Lifetime);
+
+impl VisitMut for BindOutputLifetime<'_> {
+    // Function types have their own elision rules.
+    fn visit_type_fn_ptr_mut(&mut self, _: &mut syn::TypeFnPtr) {}
+    fn visit_parenthesized_generic_arguments_mut(
+        &mut self,
+        _: &mut syn::ParenthesizedGenericArguments,
+    ) {
+    }
+
+    fn visit_type_reference_mut(&mut self, ty: &mut syn::TypeReference) {
+        ty.lifetime.get_or_insert_with(|| self.0.clone());
+        visit_mut::visit_type_reference_mut(self, ty);
+    }
+
+    fn visit_lifetime_mut(&mut self, lifetime: &mut syn::Lifetime) {
+        if lifetime.ident == "_" {
+            *lifetime = self.0.clone();
+        }
+    }
+}
+
+fn box_handler(method: &mut syn::ImplItemFn) -> (Type, TokenStream, bool) {
     let sig = &mut method.sig;
-    if sig.asyncness.take().is_none() || !sig.generics.params.is_empty() {
-        abort!(sig.ident, "expected a non-generic async handler");
+    if sig.asyncness.take().is_none() {
+        abort!(sig.ident, "expected an async handler");
     }
     let ReturnType::Type(_, output) = &sig.output else {
         abort!(sig.ident, "expected a Result return type");
     };
-    let output = (**output).clone();
+    let mut output = (**output).clone();
     let mut inputs = sig.inputs.iter_mut();
     let Some(FnArg::Receiver(receiver)) = inputs.next() else {
         abort!(sig.ident, "expected &self");
     };
-    if !matches!(receiver.kind, syn::ReceiverKind::Reference(_, None, None)) {
+    let syn::ReceiverKind::Reference(_, lifetime, None) = &mut receiver.kind else {
         abort!(receiver, "expected &self");
+    };
+    let lifetime = lifetime.get_or_insert_with(|| parse_quote!('__oxana_worker));
+    if sig.generics.params.is_empty() {
+        sig.generics.params.push(parse_quote!(#lifetime));
+    } else if sig.generics.params.len() != 1
+        || !sig
+            .generics
+            .lifetimes()
+            .any(|p| p.lifetime == *lifetime && p.bounds.is_empty())
+    {
+        abort!(sig.generics, "only the &self lifetime may be generic");
     }
-    *receiver = parse_quote!(&'__oxana_worker self);
+    BindOutputLifetime(lifetime).visit_type_mut(&mut output);
     let Some(FnArg::Typed(job)) = inputs.next() else {
         abort!(sig.ident, "expected a job argument");
     };
@@ -220,10 +253,16 @@ fn box_handler(method: &mut syn::ImplItemFn) -> (Type, Type, bool) {
     let name = &binding.ident;
     let mutable = binding.mutability.take();
     let takes_ctx = if let Some(FnArg::Typed(ctx)) = inputs.next() {
+        if sig.ident == "process_batch" {
+            abort!(
+                ctx,
+                "use each BatchItem.ctx instead of a batch-wide JobContext"
+            );
+        }
         let Type::Reference(reference) = &mut *ctx.ty else {
             abort!(ctx.ty, "expected &JobContext");
         };
-        reference.lifetime = Some(parse_quote!('__oxana_worker));
+        reference.lifetime = Some(lifetime.clone());
         true
     } else {
         false
@@ -231,10 +270,9 @@ fn box_handler(method: &mut syn::ImplItemFn) -> (Type, Type, bool) {
     if let Some(extra) = inputs.next() {
         abort!(extra, "unexpected worker argument");
     }
-    sig.generics.params.push(parse_quote!('__oxana_worker));
     sig.output = parse_quote!(
         -> ::std::pin::Pin<::std::boxed::Box<
-            dyn ::std::future::Future<Output = #output> + ::std::marker::Send + '__oxana_worker
+            dyn ::std::future::Future<Output = #output> + ::std::marker::Send + #lifetime
         >>
     );
     let body = &method.block.stmts;
@@ -242,10 +280,15 @@ fn box_handler(method: &mut syn::ImplItemFn) -> (Type, Type, bool) {
     method.block = syn::parse_quote_spanned!(sig.ident.span()=> {
         ::std::boxed::Box::pin(async move {
             let #mutable #name = #name;
+            // Give the async block the declared return type for coercions
+            // such as Ok(&self.string) to Result<&str, _>, including early returns.
+            if let ::std::option::Option::Some(result) = ::std::option::Option::<#output>::None {
+                return result;
+            }
             #(#body)*
         })
     });
-    ((*job.ty).clone(), output, takes_ctx)
+    ((*job.ty).clone(), quote!(for<#lifetime> #output), takes_ctx)
 }
 
 fn type_argument<'a>(ty: &'a Type, name: &str, index: usize) -> Option<&'a Type> {
@@ -266,7 +309,7 @@ fn type_argument<'a>(ty: &'a Type, name: &str, index: usize) -> Option<&'a Type>
 fn expand_worker_impl(
     struct_ident: &Ident,
     type_args: &TokenStream,
-    type_error: &TokenStream,
+    output: &TokenStream,
     args: &OxanaArgs,
     batch_config: Option<TokenStream>,
     takes_ctx: bool,
@@ -284,7 +327,10 @@ fn expand_worker_impl(
     let timeout = match (args.timeout_ms, &args.timeout) {
         (Some(_), Some(_)) => abort!(struct_ident, "use either timeout_ms or timeout"),
         (Some(ms), None) => Some(quote!(Some(::std::time::Duration::from_millis(#ms)))),
-        (None, Some(func)) => Some(quote!(#func(self))),
+        (None, Some(func)) => {
+            let func = crate::hook(func, "timeout");
+            Some(quote!(#func(self)))
+        }
         (None, None) => None,
     }
     .map(|body| {
@@ -301,32 +347,37 @@ fn expand_worker_impl(
     let future = quote! {
         impl ::std::future::Future<Output = ::std::result::Result<(), Self::Error>> + ::std::marker::Send
     };
-    let process = if batch_config.is_some() && takes_ctx {
-        quote! {
-            async fn run_batch(&self, jobs: Vec<oxana::BatchItem<#type_args>>) -> ::std::result::Result<(), Self::Error> {
-                let Some(first) = jobs.first() else { return ::std::result::Result::Ok(()) };
-                let ctx = first.ctx.clone();
-                Self::process_batch(self, jobs, &ctx).await.map(|_| ())
-            }
-        }
-    } else if batch_config.is_some() {
+    let process = if batch_config.is_some() {
         quote! {
             fn run_batch(&self, jobs: Vec<oxana::BatchItem<#type_args>>) -> #future {
-                oxana::discard_ok(Self::process_batch(self, jobs))
+                oxana::discard_ok::<Self::Error, _>(Self::process_batch(self, jobs))
             }
         }
     } else {
         let ctx = takes_ctx.then(|| quote!(, ctx));
         quote! {
             fn process<'a>(&'a self, job: #type_args, ctx: &'a oxana::JobContext) -> #future {
-                oxana::discard_ok(Self::process(self, job #ctx))
+                oxana::discard_ok::<Self::Error, _>(Self::process(self, job #ctx))
             }
         }
     };
 
+    // Constrain the error separately so a public worker never exposes
+    // the handler's private success type in its associated type.
+    let (generics, bounds, error) = match &args.error {
+        Some(error) => (quote!(), quote!(), quote!(#error)),
+        None => (
+            quote!(<__OxanaError>),
+            quote!(where
+                #output: oxana::HandlerOutput<Error = __OxanaError>,
+                __OxanaError: oxana::IntoWorkerError + ::std::marker::Send + ::std::marker::Sync + 'static
+            ),
+            quote!(__OxanaError),
+        ),
+    };
     quote! {
-        impl oxana::Worker<#type_args> for #struct_ident {
-            type Error = #type_error;
+        impl #generics oxana::Worker<#type_args> for #struct_ident #bounds {
+            type Error = #error;
 
             #process
 
@@ -378,6 +429,7 @@ fn expand_max_retries(max_retries: &MaxRetries, type_args: &TokenStream) -> Toke
             }
         }
         MaxRetries::CustomFunc(func) => {
+            let func = crate::hook(func, "max_retries");
             quote! {
                 fn max_retries(&self, job: &#type_args) -> u32 {
                     #func(self, job)
@@ -397,6 +449,7 @@ fn expand_retry_delay(retry_delay: &RetryDelay, type_args: &TokenStream) -> Toke
             }
         }
         RetryDelay::CustomFunc(func) => {
+            let func = crate::hook(func, "retry_delay");
             quote! {
                 fn retry_delay(&self, job: &#type_args, retries: u32) -> u64 {
                     #func(self, job, retries)

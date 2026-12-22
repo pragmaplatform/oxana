@@ -79,17 +79,22 @@ pub struct BatchItem<Args> {
 #[doc(hidden)]
 pub trait HandlerOutput {
     type Error;
+    fn discard_ok(self) -> Result<(), Self::Error>;
 }
 
 impl<T, E> HandlerOutput for Result<T, E> {
     type Error = E;
+
+    fn discard_ok(self) -> Result<(), E> {
+        self.map(|_| ())
+    }
 }
 
 #[doc(hidden)]
-pub fn discard_ok<T, E>(
-    future: impl Future<Output = Result<T, E>>,
+pub fn discard_ok<E, O: HandlerOutput<Error: Into<E>>>(
+    future: impl Future<Output = O>,
 ) -> impl Future<Output = Result<(), E>> {
-    futures::TryFutureExt::map_ok(future, |_| ())
+    futures::FutureExt::map(future, |output| output.discard_ok().map_err(Into::into))
 }
 
 /// Executes a job or a batch. Use `#[oxana::worker]` on an inherent impl
@@ -835,6 +840,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn explicit_worker_error_converts_handler_errors() {
+        struct ConvertingWorker;
+
+        #[oxana::worker(registry = None, error = oxana::BoxError)]
+        impl ConvertingWorker {
+            async fn process(&self, _: MacroJob) -> std::io::Result<()> {
+                Err(WorkerError::other("converted"))
+            }
+        }
+
+        let error: oxana::BoxError =
+            oxana::Worker::process(&ConvertingWorker, MacroJob, &job_context(MacroJob))
+                .await
+                .unwrap_err();
+        assert_eq!(error.to_string(), "converted");
+    }
+
+    #[tokio::test]
     async fn named_context_field_shares_existing_arc_without_debug_bound() {
         use oxana::FromContext;
         use std::sync::Arc;
@@ -865,7 +888,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn custom_constructor_and_batch_context_preserve_errors() {
+    async fn custom_constructor_and_batch_handler_preserve_errors() {
         use oxana::FromContext;
 
         struct Batch {
@@ -878,14 +901,15 @@ mod tests {
             }
         }
 
-        #[oxana::worker(from_context = false, registry = None, batch_size = 2, batch_timeout_ms = 50)]
+        #[oxana::worker(
+            from_context = false, registry = None, batch_size = 2, batch_timeout_ms = 50,
+            error = oxana::BoxError,
+        )]
         impl Batch {
             async fn process_batch(
                 &self,
                 jobs: Vec<oxana::BatchItem<MacroJob>>,
-                ctx: &oxana::JobContext,
             ) -> std::io::Result<usize> {
-                assert_eq!(jobs.first().unwrap().ctx.meta.id, ctx.meta.id);
                 if jobs.len() > self.limit {
                     return Err(WorkerError::other("too many jobs"));
                 }

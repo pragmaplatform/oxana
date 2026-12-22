@@ -9,3 +9,9 @@ error: expected &JobContext
    |
 14 |     async fn process(&self, _: (), _: oxana::JobContext) -> std::io::Result<()> {
    |                                       ^^^^^^^^^^^^^^^^^
+
+error: use each BatchItem.ctx instead of a batch-wide JobContext
+  --> tests/ui/invalid_worker_context.rs:26:9
+   |
+26 |         ctx: &oxana::JobContext,
+   |         ^^^^^^^^^^^^^^^^^^^^^^^

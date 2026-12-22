@@ -12,6 +12,21 @@ use proc_macro::TokenStream;
 use proc_macro_error2::proc_macro_error;
 use syn::{DeriveInput, parse_macro_input};
 
+// An inherent method wins over trait methods. If it is missing, make the
+// fallback to the generated trait method ambiguous instead of recursive.
+fn hook(path: &syn::Path, name: &str) -> proc_macro2::TokenStream {
+    let method = &path.segments.last().unwrap().ident;
+    if method != name {
+        return quote::quote!(#path);
+    }
+    quote::quote!(({
+        #[allow(dead_code)]
+        trait MissingInherentHook { fn #method() {} }
+        impl<T> MissingInherentHook for T {}
+        #path
+    }))
+}
+
 /// Generates impl for `oxana::Queue`.
 ///
 /// Example usage:
@@ -69,8 +84,8 @@ pub fn derive_job(input: TokenStream) -> TokenStream {
 ///
 /// Handlers return `Result<T, E>` or an alias. The runtime discards `T`.
 /// Batch workers implement `process_batch` and set `batch_size` and
-/// `batch_timeout_ms`. Both handlers may take a trailing `&oxana::JobContext`.
-/// For batches this uses the first item's context and skips empty batches.
+/// `batch_timeout_ms`. Only `process` takes an optional trailing `&oxana::JobContext`.
+/// Batch handlers access each job's context through `BatchItem.ctx`.
 ///
 /// ```ignore
 /// struct MailWorker { ctx: oxana::Ctx<App> }
