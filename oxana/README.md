@@ -467,7 +467,7 @@ let interactive = storage.runtime(ctx)
     .except_group::<Background>();
 ```
 
-- `only_group` and `only_queue` combine their selections. Without either, the instance starts with every registered queue. `except_group` and `except_queue` always take precedence.
+- `only_group` and `only_queue` combine their selections. Without either, the instance starts with every registered queue. `except_group` and `except_queue` always take precedence. If exclusions remove every selected queue, the instance stays running without processing jobs.
 - `run()` resolves groups after registration, including registry and implicit cron queues. A selected or excluded group with no registered queues returns `OxanaError::ConfigError`.
 - Dynamic subqueues follow their parent. The instance only schedules cron jobs for included queues. `catalog()` still lists all registrations, and explicit `drain(queue)` calls are independent of these filters.
 

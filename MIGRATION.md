@@ -61,7 +61,7 @@ Both settings still default to one second and require a nonzero duration. The hi
 
 ## Queue configuration and groups
 
-`QueueConfig` now stores group membership privately. Replace struct literals with `QueueConfig::as_static(key)` or `QueueConfig::as_dynamic(prefix)` and chain your existing settings. Both constructors default to fixed concurrency of one and no throttle. Queue derives and existing constructor calls need no changes.
+`QueueConfig` now stores group membership privately. Replace struct literals and struct updates with `QueueConfig::as_static(key)` or `QueueConfig::as_dynamic(prefix)` and chain your existing settings. When destructuring, add `..` as in `let QueueConfig { kind, concurrency, .. } = config;`. Both constructors default to fixed concurrency of one and no throttle. Queue derives and existing constructor calls need no changes.
 
 Groups are optional. For example, a manual queue can join a group without enabling macros.
 
