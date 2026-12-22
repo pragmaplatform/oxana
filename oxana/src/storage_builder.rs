@@ -119,7 +119,7 @@ impl StorageBuilder {
     }
 
     /// Maximum connections per pool created by Oxana. Defaults to 50.
-    /// [`Self::with_env`] reads `OXANA_STORAGE_MAX_POOL_SIZE`.
+    /// [`Self::with_env`] reads `OXANA_STORAGE_MAX_POOL_SIZE` (1–65,535).
     pub fn max_pool_size(mut self, max_pool_size: usize) -> Self {
         self.max_pool_size = Some(max_pool_size);
         self

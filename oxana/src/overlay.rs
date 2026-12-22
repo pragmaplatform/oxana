@@ -186,7 +186,7 @@ pub struct StorageConfig {
     /// Redis key namespace. Defaults to `oxanus`. Use the same value for producers and consumers.
     /// [`Self::from_env`] reads `OXANA_STORAGE_NAMESPACE`.
     pub namespace: Option<String>,
-    /// Maximum connections per pool created by Oxana. Defaults to 50.
+    /// Maximum connections per pool created by Oxana. Accepts 1–65,535 and defaults to 50.
     /// [`Self::from_env`] reads `OXANA_STORAGE_MAX_POOL_SIZE`.
     pub max_pool_size: Option<usize>,
     /// Wait, create and recycle timeouts for pools created by Oxana. Each defaults to `300ms`.
@@ -218,16 +218,38 @@ fn integer<T: std::str::FromStr>(value: &str) -> Result<T, &'static str> {
         .map_err(|_error| "expected an unsigned integer in range")
 }
 
-// Kubernetes service links for services named e.g. "oxana-runtime".
-fn service_link(key: &str) -> bool {
-    matches!(key, "SERVICE_HOST" | "SERVICE_PORT" | "PORT")
+// Kubernetes may inject links for both "oxana-runtime" and longer names
+// such as "oxana-runtime-api". A bare PORT needs a URI to distinguish typos.
+fn service_link(key: &str, value: &str) -> bool {
+    if matches!(key, "SERVICE_HOST" | "SERVICE_PORT")
+        || key.ends_with("_SERVICE_HOST")
+        || key.ends_with("_SERVICE_PORT")
         || key.starts_with("SERVICE_PORT_")
-        || key.strip_prefix("PORT_").is_some_and(|port| {
-            port.split_once('_').is_some_and(|(n, protocol)| {
-                n.parse::<u16>().is_ok()
-                    && matches!(protocol.split('_').next(), Some("TCP" | "UDP" | "SCTP"))
-            })
-        })
+        || key.contains("_SERVICE_PORT_")
+    {
+        return true;
+    }
+    if (key == "PORT" || key.ends_with("_PORT"))
+        && ["tcp://", "udp://", "sctp://"]
+            .iter()
+            .any(|scheme| value.starts_with(scheme))
+    {
+        return true;
+    }
+    let Some(port) = key
+        .rsplit_once("_PORT_")
+        .map(|(_, tail)| tail)
+        .or_else(|| key.strip_prefix("PORT_"))
+    else {
+        return false;
+    };
+    let Some((number, protocol)) = port.split_once('_') else {
+        return false;
+    };
+    let (protocol, suffix) = protocol.split_once('_').unwrap_or((protocol, ""));
+    number.parse::<u16>().is_ok()
+        && matches!(protocol, "TCP" | "UDP" | "SCTP")
+        && matches!(suffix, "" | "ADDR" | "PORT" | "PROTO")
 }
 
 trait Overlay: Default {
@@ -254,12 +276,12 @@ trait Overlay: Default {
                 OxanaError::ConfigError(format!("{prefix} variable name is not Unicode"))
             })?;
             let field = &key[prefix.len()..];
-            if service_link(field) {
-                continue;
-            }
             let value = value
                 .into_string()
                 .map_err(|_error| OxanaError::ConfigError(format!("{key} is not Unicode")))?;
+            if service_link(field, &value) {
+                continue;
+            }
             config
                 .set(field, &value)
                 .map_err(|reason| OxanaError::ConfigError(format!("{key}: {reason}")))?;
@@ -386,13 +408,13 @@ impl Overlay for StorageConfig {
                 "{prefix}NAMESPACE must not be empty"
             )));
         }
-        // Deadpool preallocates its slots and constructs a Tokio semaphore.
+        // Deadpool preallocates all slots. Bound allocations from external settings.
         if self
             .max_pool_size
-            .is_some_and(|size| size == 0 || size > tokio::sync::Semaphore::MAX_PERMITS)
+            .is_some_and(|size| !(1..=65_535).contains(&size))
         {
             return Err(OxanaError::ConfigError(format!(
-                "{prefix}MAX_POOL_SIZE must be positive and fit the pool semaphore"
+                "{prefix}MAX_POOL_SIZE must be in 1..=65535"
             )));
         }
         positive_durations(

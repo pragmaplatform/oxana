@@ -538,7 +538,7 @@ Use comma-separated names in the environment and arrays in files. Environment li
 | Storage variable | Default |
 | --- | --- |
 | `OXANA_STORAGE_NAMESPACE` | Existing Redis namespace (`oxanus`) |
-| `OXANA_STORAGE_MAX_POOL_SIZE` | `50` |
+| `OXANA_STORAGE_MAX_POOL_SIZE` | `50` (range 1–65,535) |
 | `OXANA_STORAGE_POOL_TIMEOUT` | `300ms` for wait, create and recycle |
 | `OXANA_STORAGE_REDIS_RESPONSE_TIMEOUT` | `60s` |
 | `OXANA_STORAGE_DEAD_JOB_LIMIT` | `1000` |

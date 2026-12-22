@@ -69,7 +69,7 @@ If application code already restricts queues, place mandatory typed exclusions a
 
 ## Queue configuration and groups
 
-Manual `QueueGroup` implementations must define `NAME`. Derived groups use the snake_case struct name. Use `#[oxana(name = "background")]` to keep deployment names stable across renames.
+Manual `QueueGroup` implementations must define `NAME`. Use a separate marker struct when your queue has `#[oxana(...)]` attributes, since the two derives accept different options. Derived groups use the snake_case struct name. Use `#[oxana(name = "background")]` to keep deployment names stable across renames.
 
 `QueueConfig` now stores group membership privately. Replace struct literals and struct updates with `QueueConfig::as_static(key)` or `QueueConfig::as_dynamic(prefix)` and chain your existing settings. When destructuring, add `..` as in `let QueueConfig { kind, concurrency, .. } = config;`. Both constructors default to fixed concurrency of one and no throttle. Queue derives and existing constructor calls need no changes.
 

@@ -656,17 +656,15 @@ where
             self.storage
                 .set_dead_process_threshold(self.settings.dead_process_threshold);
         }
-        if tracing::enabled!(tracing::Level::INFO) {
-            let mut queues: Vec<_> = self
-                .config
-                .queues
-                .iter()
-                .filter(|q| self.settings.runs_queue(q))
-                .map(QueueConfig::registered_name)
-                .collect();
-            queues.sort_unstable();
-            tracing::info!(?queues, "Selected runtime queues");
-        }
+        let mut queues: Vec<_> = self
+            .config
+            .queues
+            .iter()
+            .filter(|q| self.settings.runs_queue(q))
+            .map(QueueConfig::registered_name)
+            .collect();
+        queues.sort_unstable();
+        tracing::info!(?queues, "Selected runtime queues");
         crate::launcher::run(self.storage, self.config, self.settings, self.ctx).await
     }
 
@@ -1008,16 +1006,18 @@ mod tests {
         assert!(typed.settings.runs_static_queue("two"));
         assert!(!typed.settings.runs_static_queue("one"));
         assert!(!typed.settings.runs_queue(&DynamicQueue::to_config()));
-        let mut named = runtime()
-            .with_config(serde_json::from_str(r#"{"only_groups":["fast_tasks"]}"#).unwrap())
-            .unwrap();
-        assert!(
-            named
-                .resolve_selections()
-                .unwrap_err()
-                .to_string()
-                .contains("ambiguous")
-        );
+        for key in ["only_groups", "except_groups"] {
+            let config =
+                serde_json::from_value(serde_json::json!({(key): ["fast_tasks"]})).unwrap();
+            let mut named = runtime().with_config(config).unwrap();
+            assert!(
+                named
+                    .resolve_selections()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("ambiguous")
+            );
+        }
     }
 
     #[test]

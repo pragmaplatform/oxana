@@ -94,6 +94,16 @@ fn prefixes_are_isolated_and_service_links_are_ignored() {
         ("APP_RUNTIME_SERVICE_HOST", "127.0.0.1"),
         ("APP_RUNTIME_SERVICE_PORT_HTTP", "8000"),
         ("APP_RUNTIME_PORT_8000_TCP_ADDR", "127.0.0.1"),
+        ("APP_RUNTIME_API_SERVICE_HOST", "127.0.0.1"),
+        ("APP_RUNTIME_API_SERVICE_PORT", "8000"),
+        ("APP_RUNTIME_API_SERVICE_PORT_HTTP", "8000"),
+        ("APP_RUNTIME_API_PORT", "tcp://127.0.0.1:8000"),
+        ("APP_RUNTIME_API_PORT_8000_TCP", "tcp://127.0.0.1:8000"),
+        ("APP_RUNTIME_API_PORT_8000_TCP_ADDR", "127.0.0.1"),
+        ("APP_RUNTIME_API_PORT_8000_TCP_PORT", "8000"),
+        ("APP_RUNTIME_API_PORT_8000_TCP_PROTO", "tcp"),
+        ("APP_STORAGE_REDIS_SERVICE_HOST", "127.0.0.1"),
+        ("APP_STORAGE_REDIS_PORT", "tcp://127.0.0.1:6379"),
     ]);
     assert_eq!(
         RuntimeConfig::read("APP_", items.clone())
@@ -118,6 +128,8 @@ fn prefixes_are_isolated_and_service_links_are_ignored() {
 fn reject_malformed_settings_without_echoing_values() {
     for (field, value) in [
         ("ONLY_GROUP", "secret"),
+        ("API_PORT", "8000"),
+        ("PORT_8000_TCP_UNKNOWN", "secret"),
         ("ONLY_GROUPS", ""),
         ("EXCEPT_GROUPS", "a, ,b"),
         ("ONLY_QUEUES", "a,"),
@@ -139,6 +151,8 @@ fn reject_malformed_settings_without_echoing_values() {
     for (field, value) in [
         ("NAMESPACE", " "),
         ("MAX_POOL_SIZE", "0"),
+        ("MAX_POOL_SIZE", "65536"),
+        ("MAX_POOL_SIZE", "1000000000000"),
         ("DEAD_JOB_LIMIT", "0"),
         ("POOL_TIMEOUT", "0s"),
         ("REDIS_RESPONSE_TIMEOUT", "0s"),
@@ -150,6 +164,16 @@ fn reject_malformed_settings_without_echoing_values() {
             .unwrap_err()
             .to_string();
         assert!(err.contains(&key) && !err.contains("secret"), "{err}");
+    }
+    for size in [1, 65_535, 65_536, usize::MAX] {
+        let config = StorageConfig {
+            max_pool_size: Some(size),
+            ..Default::default()
+        };
+        assert_eq!(
+            crate::Storage::builder().with_config(config).is_ok(),
+            size <= 65_535
+        );
     }
     for data in [
         json!({"only_group":["foo"]}),
