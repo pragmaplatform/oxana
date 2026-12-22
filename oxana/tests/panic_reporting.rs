@@ -40,8 +40,8 @@ impl<const BATCH: usize> oxana::Worker<PanicJob> for PanicWorker<BATCH> {
         u32::from(job.retry)
     }
 
-    fn retry_delay(&self, _: &PanicJob, _: u32) -> u64 {
-        0
+    fn retry_delay(&self, _: &PanicJob, _: u32) -> Duration {
+        Duration::ZERO
     }
 
     fn batch_config() -> Option<oxana::WorkerBatchConfig> {

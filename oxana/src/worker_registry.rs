@@ -1,21 +1,22 @@
 use std::collections::HashMap;
 use std::str::FromStr;
 
-use crate::WorkerBatchConfig;
 use crate::error::OxanaError;
 use crate::job_envelope::JobEnvelope;
 use crate::worker::{BoundBatchJob, BoundJob, BoxedProcessable, FromContext, Job, Worker};
+use crate::{QueueConfig, WorkerBatchConfig};
 
-pub type JobFactory<DT> =
+type JobFactory<DT> =
     fn(serde_json::Value, &crate::Ctx<DT>) -> Result<BoxedProcessable, OxanaError>;
-pub type JobBatchFactory<DT> =
+type JobBatchFactory<DT> =
     fn(Vec<serde_json::Value>, &crate::Ctx<DT>) -> Result<BatchBuild, OxanaError>;
-pub type JobEnvelopeFactory = fn(String, serde_json::Value) -> Result<JobEnvelope, OxanaError>;
+pub(crate) type JobEnvelopeFactory =
+    fn(String, serde_json::Value) -> Result<JobEnvelope, OxanaError>;
 pub(crate) type CronEnvelopeFactory =
     fn(String, String, i64, bool) -> Result<(JobEnvelope, bool), OxanaError>;
 
 #[derive(Clone)]
-pub struct OnDemandJobRegistration {
+pub(crate) struct OnDemandJobRegistration {
     pub args_template: serde_json::Value,
     pub enqueue_factory: JobEnvelopeFactory,
 }
@@ -38,23 +39,84 @@ pub struct WorkerRegistry<DT> {
     pub on_demand_jobs: HashMap<String, OnDemandJobRegistration>,
 }
 
+/// Typed registration for [`crate::RuntimeBuilder::worker_with`].
+/// Use [`crate::RuntimeBuilder::worker`] to register a worker directly.
 pub struct WorkerConfig<DT> {
-    pub name: String,
-    pub legacy_names: Vec<String>,
-    pub factory: JobFactory<DT>,
-    pub batch_factory: JobBatchFactory<DT>,
-    pub batch_config: Option<WorkerBatchConfig>,
-    pub on_demand: Option<OnDemandJobRegistration>,
-    pub kind: WorkerConfigKind,
+    name: String,
+    legacy_names: Vec<String>,
+    factories: WorkerFactories<DT>,
+    on_demand: Option<OnDemandJobRegistration>,
+    cron: Option<Box<(QueueConfig, CronJob)>>,
 }
 
-pub enum WorkerConfigKind {
-    Normal,
-    Cron {
-        schedule: String,
-        queue_key: String,
-        resurrect: bool,
-    },
+impl<DT: 'static> WorkerConfig<DT> {
+    /// Derives the factories and scheduling policy from a worker and its job.
+    ///
+    /// # Panics
+    ///
+    /// Cron workers require a valid schedule, a static queue, and a job that
+    /// can deserialize from an empty JSON object.
+    pub fn new<W, A>() -> Self
+    where
+        W: Worker<A> + FromContext<DT> + 'static,
+        A: Job + serde::de::DeserializeOwned + 'static,
+    {
+        let name = A::name().to_owned();
+        let cron = W::cron_schedule().map(|schedule| {
+            let queue = W::cron_queue_config().expect("Cron worker must define cron_queue_config");
+            let queue_key = queue.static_key().expect(
+                "Cron workers must use static queues. Dynamic queues are not supported for cron workers.",
+            );
+            assert!(
+                serde_json::from_value::<A>(serde_json::json!({})).is_ok(),
+                "{name}: Cron job args must be deserializable from empty JSON `{{}}`. \
+                 Use `#[serde(default)]` on all fields or define the args struct with no fields."
+            );
+            let schedule = cron::Schedule::from_str(&schedule)
+                .unwrap_or_else(|_| panic!("{name}: Invalid cron schedule: {schedule}"));
+            let cron = CronJob {
+                schedule,
+                queue_key,
+                resurrect: A::should_resurrect(),
+                envelope_factory: cron_envelope_factory::<A>,
+            };
+            Box::new((queue, cron))
+        });
+        Self {
+            name,
+            legacy_names: vec![std::any::type_name::<W>().to_owned()],
+            factories: WorkerFactories {
+                factory: job_factory::<W, A, DT>,
+                batch_factory: job_batch_factory::<W, A, DT>,
+                batch_config: W::batch_config(),
+            },
+            on_demand: A::on_demand_args_template().map(|args_template| OnDemandJobRegistration {
+                args_template,
+                enqueue_factory: job_envelope_factory::<A>,
+            }),
+            cron,
+        }
+    }
+
+    /// Also accept queued jobs stored with a previous name.
+    pub fn legacy_name(mut self, name: impl Into<String>) -> Self {
+        self.legacy_names.push(name.into());
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_batch_factory(
+        mut self,
+        size: usize,
+        factory: JobBatchFactory<DT>,
+    ) -> Self {
+        self.factories.batch_factory = factory;
+        self.factories.batch_config = Some(WorkerBatchConfig::new(
+            size,
+            std::time::Duration::from_millis(100),
+        ));
+        self
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -62,9 +124,25 @@ pub struct CronJob {
     pub schedule: cron::Schedule,
     pub queue_key: String,
     pub resurrect: bool,
+    pub envelope_factory: CronEnvelopeFactory,
 }
 
-pub fn job_factory<W, A, DT>(
+impl CronJob {
+    pub(crate) fn envelope(
+        &self,
+        name: &str,
+        scheduled_at: i64,
+    ) -> Result<(JobEnvelope, bool), OxanaError> {
+        (self.envelope_factory)(
+            self.queue_key.clone(),
+            format!("{name}-{scheduled_at}"),
+            scheduled_at,
+            self.resurrect,
+        )
+    }
+}
+
+fn job_factory<W, A, DT>(
     value: serde_json::Value,
     ctx: &crate::Ctx<DT>,
 ) -> Result<BoxedProcessable, OxanaError>
@@ -78,7 +156,7 @@ where
     Ok(Box::new(BoundJob { worker, job }))
 }
 
-pub fn job_batch_factory<W, A, DT>(
+pub(crate) fn job_batch_factory<W, A, DT>(
     values: Vec<serde_json::Value>,
     ctx: &crate::Ctx<DT>,
 ) -> Result<BatchBuild, OxanaError>
@@ -111,7 +189,7 @@ where
     })
 }
 
-pub fn job_envelope_factory<A>(
+fn job_envelope_factory<A>(
     queue: String,
     value: serde_json::Value,
 ) -> Result<JobEnvelope, OxanaError>
@@ -122,7 +200,7 @@ where
     JobEnvelope::new(queue, job)
 }
 
-pub(crate) fn cron_envelope_factory<A>(
+fn cron_envelope_factory<A>(
     queue: String,
     occurrence_id: String,
     scheduled_at: i64,
@@ -142,7 +220,6 @@ struct WorkerFactories<DT> {
     factory: JobFactory<DT>,
     batch_factory: JobBatchFactory<DT>,
     batch_config: Option<WorkerBatchConfig>,
-    cron_envelope_factory: Option<CronEnvelopeFactory>,
 }
 
 impl<DT> WorkerRegistry<DT> {
@@ -155,25 +232,9 @@ impl<DT> WorkerRegistry<DT> {
         }
     }
 
-    pub fn register_worker_with(
-        &mut self,
-        config: WorkerConfig<DT>,
-        cron_envelope_factory: Option<CronEnvelopeFactory>,
-    ) {
-        assert!(
-            cron_envelope_factory.is_some()
-                || !matches!(&config.kind, WorkerConfigKind::Cron { .. }),
-            "manual cron worker registration is not supported; use typed worker registration"
-        );
+    pub fn register_worker_with(&mut self, config: WorkerConfig<DT>) -> Option<QueueConfig> {
         let name = config.name;
         let legacy_names = config.legacy_names;
-        let factories = WorkerFactories {
-            factory: config.factory,
-            batch_factory: config.batch_factory,
-            batch_config: config.batch_config,
-            cron_envelope_factory,
-        };
-
         if let Some(alias_target) = self.aliases.remove(&name) {
             tracing::warn!(
                 alias = name,
@@ -188,44 +249,22 @@ impl<DT> WorkerRegistry<DT> {
             self.on_demand_jobs.remove(&name);
         }
 
-        match config.kind {
-            WorkerConfigKind::Normal => {
-                if self.jobs.insert(name.clone(), factories).is_some() {
-                    tracing::warn!(
-                        job = name,
-                        "Overwriting existing worker registration for job name"
-                    );
-                }
-                self.schedules.remove(&name);
-            }
-            WorkerConfigKind::Cron {
-                schedule,
-                queue_key,
-                resurrect,
-            } => {
-                if self.jobs.insert(name.clone(), factories).is_some() {
-                    tracing::warn!(
-                        job = name,
-                        "Overwriting existing worker registration for job name"
-                    );
-                }
-
-                let schedule = cron::Schedule::from_str(&schedule)
-                    .unwrap_or_else(|_| panic!("{}: Invalid cron schedule: {schedule}", name));
-
-                self.schedules.insert(
-                    name.clone(),
-                    CronJob {
-                        schedule,
-                        queue_key,
-                        resurrect,
-                    },
-                );
-            }
+        if self.jobs.insert(name.clone(), config.factories).is_some() {
+            tracing::warn!(
+                job = name,
+                "Overwriting existing worker registration for job name"
+            );
         }
-
         for legacy_name in legacy_names {
             self.register_legacy_name(&name, legacy_name);
+        }
+        if let Some(registration) = config.cron {
+            let (queue, cron) = *registration;
+            self.schedules.insert(name, cron);
+            Some(queue)
+        } else {
+            self.schedules.remove(&name);
+            None
         }
     }
 
@@ -253,26 +292,6 @@ impl<DT> WorkerRegistry<DT> {
                 "Failed to build job {name}: {e}"
             ))),
         }
-    }
-
-    pub(crate) fn cron_envelope(
-        &self,
-        name: &str,
-        scheduled_at: i64,
-    ) -> Result<(JobEnvelope, bool), OxanaError> {
-        let cron_job = self.schedules.get(name).ok_or_else(|| {
-            OxanaError::GenericError(format!("Cron job type {name} not registered"))
-        })?;
-        let factory = self
-            .factories_for(name)
-            .and_then(|factories| factories.cron_envelope_factory)
-            .expect("cron workers always have a typed envelope factory");
-        factory(
-            cron_job.queue_key.clone(),
-            format!("{name}-{scheduled_at}"),
-            scheduled_at,
-            cron_job.resurrect,
-        )
     }
 
     pub(crate) fn build_batch(

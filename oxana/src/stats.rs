@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use crate::job_envelope::JobEnvelope;
 
 /// Overall statistics for the Oxana job queue system.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Stats {
     /// Global aggregate statistics.
     pub global: StatsGlobal,
@@ -18,7 +19,8 @@ pub struct Stats {
 }
 
 /// Global aggregate statistics.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct StatsGlobal {
     /// Total number of jobs (enqueued + scheduled).
     pub jobs: usize,
@@ -40,6 +42,7 @@ pub struct StatsGlobal {
 
 /// Information about a job currently being processed.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct StatsProcessing {
     /// The process ID handling the job.
     pub process_id: String,
@@ -49,6 +52,7 @@ pub struct StatsProcessing {
 
 /// Historical per-queue rate estimates.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct QueueRateStats {
     /// Number of minutes used to calculate these rates.
     pub window_minutes: usize,
@@ -147,7 +151,8 @@ impl QueueRateStats {
 }
 
 /// Statistics for a specific queue.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct QueueStats {
     /// The queue key/name.
     pub key: String,
@@ -174,7 +179,8 @@ pub struct QueueStats {
 }
 
 /// Statistics for a dynamic sub-queue.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DynamicQueueStats {
     /// The dynamic queue suffix.
     pub suffix: String,
@@ -196,8 +202,26 @@ pub struct DynamicQueueStats {
     pub rate: QueueRateStats,
 }
 
+impl DynamicQueueStats {
+    /// Returns this child queue's statistics under its full queue key.
+    pub fn as_queue_stats(&self, key: impl Into<String>) -> QueueStats {
+        QueueStats {
+            key: key.into(),
+            enqueued: self.enqueued,
+            processed: self.processed,
+            succeeded: self.succeeded,
+            panicked: self.panicked,
+            failed: self.failed,
+            latency_s: self.latency_s,
+            rate: self.rate,
+            queues: Vec::new(),
+        }
+    }
+}
+
 /// Information about an Oxana worker process.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Process {
     /// The hostname where the process is running.
     pub hostname: String,

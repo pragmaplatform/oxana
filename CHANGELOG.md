@@ -8,7 +8,18 @@ All notable changes to this project will be documented in this file.
 
 - Replace the worker derive with `#[oxana::worker]` on the inherent impl. Single-job handlers accept an optional `&JobContext`. Batch handlers use `BatchItem.ctx`. Both support result aliases, non-unit success values and per-attempt limits with `timeout = Self::timeout`.
 - Share application state through `oxana::Ctx<T>` without requiring `T: Clone`. Use `ctx = <field>` to rename the default `ctx` field or `from_context = false` to supply a custom constructor.
-- Manual constructors and factories now borrow `&Ctx<T>`. Remove `#[async_trait]` from manual `Worker` implementations and return `Send` futures.
+- Manual worker constructors now borrow `&Ctx<T>`. Remove `#[async_trait]` from manual `Worker` implementations and return `Send` futures.
+
+- Use `Duration` for `Storage::enqueue_in`, `Worker::retry_delay`, both delay values in `retry_delay_override`, and `QueueThrottle::window`. Replace integer `retry_delay` attributes with `retry_delay_secs` or `retry_delay_ms`. Function paths still use `retry_delay`.
+- Make `BoxError` an alias for `Box<dyn std::error::Error + Send + Sync + 'static>` and replace `IntoWorkerError` with `Into<BoxError>`.
+- Make `JobState::get()` synchronous. It reads the snapshot from the start of the attempt.
+- Replace public `WorkerConfig` fields, `WorkerConfigKind`, and raw factory exports with `WorkerConfig::new::<W, J>()` and typed registration. Cron registrations carry their job's envelope factory.
+- Make run, drain and monitoring statistics, `JobMeta`, and `JobContext` non-exhaustive. Group Redis and connection pool failures under `OxanaError::Redis` and `OxanaError::Pool`, preserving the underlying error as the source.
+
+### Added
+
+- Read current job state from Redis with `JobState::load().await`. The `progress()` method uses this live read.
+- Workers can return `anyhow::Result`. Enable Oxana's optional `anyhow` feature to preserve downcasting for `Terminal` and `Snooze` when Oxana boxes the error. This conversion discards the backtrace captured by anyhow.
 
 ## [2.9.2] - 2026-12-20
 

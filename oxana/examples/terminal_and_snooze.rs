@@ -35,7 +35,7 @@ impl MessageWorker {
             return Err(oxana::Terminal("recipient is empty".into()).into());
         }
 
-        match ctx.state.get::<String>().await? {
+        match ctx.state.get::<String>()? {
             None => {
                 // Simulate preparing work that needs a brief wait before completion.
                 ctx.state.update("message prepared").await?;

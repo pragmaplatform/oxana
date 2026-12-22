@@ -19,7 +19,7 @@ struct TimeoutWorker {
     registry = None,
     timeout_ms = 50,
     max_retries = 1,
-    retry_delay = 0,
+    retry_delay_secs = 0,
 )]
 impl TimeoutWorker {
     async fn process(

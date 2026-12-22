@@ -16,10 +16,59 @@ impl SendEmailWorker {
 ```
 
 - Omit `ctx = state` for the default field name `ctx`. The handle dereferences to the application state. Cloning the handle shares the state, so `AppContext` no longer needs `Clone`. Use `Ctx::from_arc` to share an existing allocation.
-- Stateless workers can use `struct W;` or `struct W {}` without `context`. For custom construction, set `from_context = false` and implement `FromContext<AppContext>` with `fn from_context(ctx: &oxana::Ctx<AppContext>) -> Self`. Update manual factories to borrow the handle too.
+- Stateless workers can use `struct W;` or `struct W {}` without `context`. For custom construction, set `from_context = false` and implement `FromContext<AppContext>` with `fn from_context(ctx: &oxana::Ctx<AppContext>) -> Self`.
 - Add a trailing `&oxana::JobContext` to `process` only when needed. In `process_batch`, use each `BatchItem.ctx` for that job’s state and cancellation.
 - The macro infers the job and error types. Result aliases work, and the runtime ignores successful values. For a dynamic timeout use `timeout = Self::timeout` with `fn timeout(&self) -> Option<std::time::Duration>`.
 - Remove `async_trait` from manual `Worker` impls. Keep the trait's job context argument and return a `Send` future.
+
+## Delays and throttling
+
+Use `std::time::Duration` in Rust code. Persisted job timestamps and Redis keys keep their existing formats.
+
+| Before | Now |
+| --- | --- |
+| `storage.enqueue_in(queue, job, 5)` | `storage.enqueue_in(queue, job, Duration::from_secs(5))` |
+| `retry_delay = 5` | `retry_delay_secs = 5` or `retry_delay_ms = 5000` |
+| `fn retry_delay(&self, job: &Job, retries: u32) -> u64` | `fn retry_delay(&self, job: &Job, retries: u32) -> Duration` |
+| `QueueThrottle { window_ms: 500, limit: 3 }` | `QueueThrottle { window: Duration::from_millis(500), limit: 3 }` |
+
+Choose one retry option. Bare integers in `retry_delay` are compile errors. Keep `retry_delay = Self::delay` for a function returning `Duration`. The runtime's `retry_delay_override` receives the default `Duration` and returns `Option<Duration>`. Use `None` to keep the default and `Some(Duration::ZERO)` for an immediate retry. Queue attributes still specify milliseconds with `#[oxana(throttle(window_ms = 500, limit = 3))]`.
+
+## Worker and storage errors
+
+Replace bounds on `IntoWorkerError` with `Into<oxana::BoxError> + Send + Sync + 'static`. The alias `oxana::BoxError` is now `Box<dyn std::error::Error + Send + Sync + 'static>`, so `?` propagates a boxed error directly.
+
+Handlers can return `anyhow::Result<()>`. If you use `Terminal`, `Snooze`, or concrete error downcasts, enable the `anyhow` feature on Oxana and let Oxana convert the handler's `anyhow::Error`. This preserves the underlying error type and drops the backtrace captured by anyhow. Converting to a boxed error yourself before returning bypasses this support.
+
+Match `OxanaError::Redis(source)` for command failures and `OxanaError::Pool(source)` for pool configuration, creation, and acquisition failures. Both expose the underlying error through `std::error::Error::source`.
+
+## Job state
+
+Remove `.await` from `get()`. Within an attempt the snapshot stays fixed, even after a successful update.
+
+```rust
+let initial = ctx.state.get::<u64>()?;
+ctx.state.update(42_u64).await?;
+let current = ctx.state.load::<u64>().await?;
+assert_eq!(current, Some(42));
+assert_eq!(ctx.state.get::<u64>()?, initial);
+```
+
+Use `ctx.state.progress().await?` for live `JobProgress`. Both live reads return `None` when the job or its state is missing.
+
+## Registration and metadata
+
+Use `.worker::<SendEmailWorker, SendEmailJob>()` for ordinary registration. Replace manual `WorkerConfig` literals and factory pointers with a typed config when you need extra legacy names.
+
+```rust
+let worker = oxana::WorkerConfig::new::<SendEmailWorker, SendEmailJob>()
+    .legacy_name("old_module::SendEmailWorker");
+let runtime = storage.runtime(app).worker_with(worker);
+```
+
+Both registration paths derive batch, on-demand, and cron behavior from the worker and job. Remove any `Worker::to_config` implementation and use the worker's `cron_schedule` and `cron_queue_config` hooks.
+
+When destructuring `RunStats`, `DrainStats`, monitoring statistics, `JobContext`, or `JobMeta`, add `..` to the pattern. For manual envelopes, start with `JobMeta::new(id, created_at_micros)` and set any custom fields.
 
 # Upgrading from Oxanus 1.1.1
 
@@ -131,7 +180,7 @@ let runtime = storage
     .worker::<SendEmailWorker, SendEmailJob>();
 ```
 
-If you construct `WorkerConfig` manually, update it for the 2.0 registry shape: the `name` should be the job identity, `legacy_names` should include any old worker type names you want the runtime to consume from Redis, and the config now also carries `batch_factory`, `batch_config`, and `on_demand`. The exported helpers `job_factory`, `job_batch_factory`, and `job_envelope_factory` cover the common cases.
+For the unreleased API, follow [Registration and metadata](#registration-and-metadata) above.
 
 ## 3. Move Runtime Settings
 
@@ -170,9 +219,9 @@ The retry-delay override now receives a type-erased worker error:
 let runtime = storage.runtime(ctx).retry_delay_override(
     |error: &(dyn std::error::Error + Send + Sync), retries, default_delay| {
         if error.downcast_ref::<RateLimitError>().is_some() {
-            Some(60)
+            Some(std::time::Duration::from_secs(60))
         } else if retries > 3 {
-            Some(default_delay * 2)
+            Some(default_delay.saturating_mul(2))
         } else {
             None
         }
@@ -263,7 +312,7 @@ Oxana 2.0 also adds these job attributes:
 - `#[oxana(resume = false)]`
 - `#[oxana(on_demand)]`
 
-Put execution settings on the worker impl, for example `#[oxana::worker(max_retries = 3, retry_delay = 5)]`. Use `job = SendEmailJob` if a batch alias hides the job type.
+Put execution settings on the worker impl, for example `#[oxana::worker(max_retries = 3, retry_delay_secs = 5)]`. Use `job = SendEmailJob` if a batch alias hides the job type.
 
 ## 6. Update Worker Process Signatures
 
@@ -482,7 +531,7 @@ let storage = oxana::Storage::from_url("redis://127.0.0.1/0")?;
 - Replace `ContextValue::new(ctx)`, `Config`, and `oxanus::run(config, ctx)` with `storage.runtime(ctx)` and `runtime.run()`.
 - Change `ComponentRegistry<AppContext, AppError>` to `ComponentRegistry<AppContext>`.
 - Move queue and worker registration to the runtime builder.
-- Update any manually constructed `WorkerConfig` and `QueueConfig` values to the 2.0 field shapes.
+- Use typed worker registration and update any manually constructed `QueueConfig` values.
 - Add `#[derive(oxana::Job)]` or a manual `oxana::Job` impl for every job payload.
 - Move 1.1.1 worker-level `unique_id`, `on_conflict`, `resurrect`, and `throttle_cost` attributes to the job type.
 - Remove manual `Job::worker_name()` implementations.

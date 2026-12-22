@@ -20,14 +20,14 @@ struct ResumableTestJob {}
 
 struct ResumableTestWorker;
 
-#[oxana::worker(max_retries = 10, retry_delay = 3)]
+#[oxana::worker(max_retries = 10, retry_delay_secs = 3)]
 impl ResumableTestWorker {
     async fn process(
         &self,
         _job: ResumableTestJob,
         ctx: &oxana::JobContext,
     ) -> Result<(), WorkerError> {
-        let progress = ctx.state.get::<i32>().await?;
+        let progress = ctx.state.get::<i32>()?;
 
         dbg!(&progress);
 

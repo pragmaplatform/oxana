@@ -197,12 +197,14 @@ where
     }
 
     /// Sets a global callback to override the retry delay when a job fails.
+    /// The callback receives the error, retry count, and worker's delay.
+    /// Return `None` to keep that delay or `Some(Duration::ZERO)` to retry immediately.
     ///
     /// The `'static` bound on the error trait object is what allows
     /// `error.downcast_ref::<ConcreteError>()` inside the callback.
     pub fn retry_delay_override(
         mut self,
-        f: impl Fn(&(dyn std::error::Error + Send + Sync + 'static), u32, u64) -> Option<u64>
+        f: impl Fn(&(dyn std::error::Error + Send + Sync + 'static), u32, Duration) -> Option<Duration>
         + Send
         + Sync
         + 'static,

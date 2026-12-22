@@ -50,7 +50,7 @@ async fn cleanup_preserves_claims_and_legacy_delayed_retries() -> TestResult {
     storage.dequeue(&job.queue).await?;
     assert_eq!(storage.cleanup().await?, 0);
     storage
-        .retry_in(job.id.clone(), 86400, "retry".into())
+        .retry_in(job.id.clone(), Duration::from_secs(86400), "retry".into())
         .await?;
     let saved = storage.get_job(&job.id).await?.unwrap();
     let due: i64 = storage
@@ -98,7 +98,9 @@ async fn stale_worker_cannot_finish_another_process_claim() -> TestResult {
     let (storage, job) = fixture().await?;
     storage.dequeue(&job.queue).await?;
     let stale = storage.for_new_process();
-    stale.retry_in(job.id.clone(), 1, "failed".into()).await?;
+    stale
+        .retry_in(job.id.clone(), Duration::from_secs(1), "failed".into())
+        .await?;
     stale.kill(&job, "failed".into()).await?;
     stale.finish_with_success(&job).await?;
     assert_eq!(storage.retries_count().await?, 0);
@@ -140,7 +142,9 @@ async fn failure_rechecks_concurrent_checkpoints_and_deletion() -> TestResult {
             if terminal {
                 other.kill(&claimed, "failed".into()).await
             } else {
-                other.retry_in(claimed.id, 1, "failed".into()).await
+                other
+                    .retry_in(claimed.id, Duration::from_secs(1), "failed".into())
+                    .await
             }
         });
         tokio::time::timeout(Duration::from_secs(5), proxy.wait_until_paused()).await?;
@@ -346,7 +350,9 @@ async fn regression_retry_missing_payload_releases_only_its_claim() -> TestResul
     let mut redis = storage.connection().await?;
     let _: () = redis.hdel(&storage.keys.jobs, &envelope.id).await?;
 
-    storage.retry_in(envelope.id, 0, "failed".into()).await?;
+    storage
+        .retry_in(envelope.id, Duration::ZERO, "failed".into())
+        .await?;
 
     assert_eq!(
         redis
@@ -372,7 +378,7 @@ async fn regression_missing_payload_claim_cleanup_errors_are_propagated() -> Tes
 
     assert!(
         through_proxy
-            .retry_in(envelope.id.clone(), 0, "failed".into())
+            .retry_in(envelope.id.clone(), Duration::ZERO, "failed".into())
             .await
             .is_err()
     );
@@ -922,7 +928,7 @@ async fn cancellation_wins_before_heartbeat_or_recovery() -> TestResult {
             "success" => storage.finish_with_success(&job).await?,
             "retry" => {
                 storage
-                    .retry_in(job.id.clone(), 60, "failed".into())
+                    .retry_in(job.id.clone(), Duration::from_secs(60), "failed".into())
                     .await?;
             }
             "snooze" => storage.snooze(&job.id, Duration::from_secs(60)).await?,
@@ -983,7 +989,7 @@ async fn stale_cancellation_does_not_follow_a_reused_id() -> TestResult {
     storage.ping().await?;
     assert!(!token.is_cancelled());
     storage
-        .retry_in(job.id.clone(), 60, "failed".into())
+        .retry_in(job.id.clone(), Duration::from_secs(60), "failed".into())
         .await?;
     assert_eq!(storage.retries_count().await?, 1);
     storage.delete_job(&job.id).await?;

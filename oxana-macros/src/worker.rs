@@ -4,7 +4,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::spanned::Spanned;
 use syn::visit_mut::{self, VisitMut};
-use syn::{Expr, FnArg, Ident, ImplItem, ItemImpl, Meta, Pat, Path, ReturnType, Type, parse_quote};
+use syn::{Expr, FnArg, Ident, ImplItem, ItemImpl, Pat, Path, ReturnType, Type, parse_quote};
 
 #[derive(Debug, FromMeta)]
 struct OxanaArgs {
@@ -15,7 +15,9 @@ struct OxanaArgs {
     error: Option<Path>,
     registry: Option<Path>,
     max_retries: Option<MaxRetries>,
-    retry_delay: Option<RetryDelay>,
+    retry_delay: Option<RetryDelayHook>,
+    retry_delay_secs: Option<u64>,
+    retry_delay_ms: Option<u64>,
     timeout_ms: Option<u64>,
     timeout: Option<Path>,
     batch_size: Option<usize>,
@@ -32,11 +34,15 @@ enum MaxRetries {
 }
 
 #[derive(Debug)]
-enum RetryDelay {
-    /// #[retry_delay = 3]
-    Value(u64),
-    /// #[retry_delay = mymod::func]
-    CustomFunc(Path),
+struct RetryDelayHook(Path);
+
+impl FromMeta for RetryDelayHook {
+    fn from_expr(expr: &Expr) -> darling::Result<Self> {
+        match expr {
+            Expr::Path(path) => Ok(Self(path.path.clone())),
+            _ => Err(Error::custom("use retry_delay_secs or retry_delay_ms for a literal delay, or retry_delay for a function path").with_span(expr)),
+        }
+    }
 }
 
 #[derive(Debug, FromMeta)]
@@ -45,37 +51,18 @@ struct Cron {
     queue: Path,
 }
 
-macro_rules! impl_from_meta_for_num_or_path {
-    ($ty:ty, $int:ty, $name:literal) => {
-        impl FromMeta for $ty {
-            fn from_meta(meta: &Meta) -> darling::Result<Self> {
-                match meta {
-                    Meta::NameValue(nv) => match &nv.value {
-                        Expr::Lit(syn::ExprLit {
-                            lit: syn::Lit::Int(lit),
-                            ..
-                        }) => {
-                            let value = lit.base10_parse::<$int>()?;
-                            Ok(Self::Value(value))
-                        }
-                        Expr::Path(expr_path) => Ok(Self::CustomFunc(expr_path.path.clone())),
-                        other => Err(Error::custom(format!(
-                            "Unsupported {} value: {other:?}",
-                            $name
-                        ))),
-                    },
-                    _ => Err(Error::custom(format!(
-                        "{} must be a name-value attribute",
-                        $name
-                    ))),
-                }
-            }
+impl FromMeta for MaxRetries {
+    fn from_expr(expr: &Expr) -> darling::Result<Self> {
+        match expr {
+            Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Int(lit),
+                ..
+            }) => Ok(Self::Value(lit.base10_parse()?)),
+            Expr::Path(path) => Ok(Self::CustomFunc(path.path.clone())),
+            _ => Err(Error::custom("expected a retry count or a function path").with_span(expr)),
         }
-    };
+    }
 }
-
-impl_from_meta_for_num_or_path!(MaxRetries, u32, "max_retries");
-impl_from_meta_for_num_or_path!(RetryDelay, u64, "retry_delay");
 
 pub fn expand_worker(attr: TokenStream, mut input: ItemImpl) -> TokenStream {
     let args = NestedMeta::parse_meta_list(attr)
@@ -319,10 +306,30 @@ fn expand_worker_impl(
         None => quote!(),
     };
 
-    let retry_delay = match &args.retry_delay {
-        Some(retry_delay) => expand_retry_delay(retry_delay, type_args),
-        None => quote!(),
-    };
+    let retry_delay = match (
+        args.retry_delay_secs,
+        args.retry_delay_ms,
+        &args.retry_delay,
+    ) {
+        (None, None, None) => None,
+        (Some(secs), None, None) => Some(quote!(::std::time::Duration::from_secs(#secs))),
+        (None, Some(ms), None) => Some(quote!(::std::time::Duration::from_millis(#ms))),
+        (None, None, Some(RetryDelayHook(func))) => {
+            let func = crate::hook(func, "retry_delay");
+            Some(quote!(#func(self, job, retries)))
+        }
+        _ => abort!(
+            struct_ident,
+            "use only one of retry_delay_secs, retry_delay_ms or retry_delay"
+        ),
+    }
+    .map(|body| {
+        quote! {
+            fn retry_delay(&self, job: &#type_args, retries: u32) -> ::std::time::Duration {
+                #body
+            }
+        }
+    });
 
     let timeout = match (args.timeout_ms, &args.timeout) {
         (Some(_), Some(_)) => abort!(struct_ident, "use either timeout_ms or timeout"),
@@ -370,7 +377,7 @@ fn expand_worker_impl(
             quote!(<__OxanaError>),
             quote!(where
                 #output: oxana::HandlerOutput<Error = __OxanaError>,
-                __OxanaError: oxana::IntoWorkerError + ::std::marker::Send + ::std::marker::Sync + 'static
+                __OxanaError: ::std::convert::Into<oxana::BoxError> + ::std::marker::Send + ::std::marker::Sync + 'static
             ),
             quote!(__OxanaError),
         ),
@@ -433,26 +440,6 @@ fn expand_max_retries(max_retries: &MaxRetries, type_args: &TokenStream) -> Toke
             quote! {
                 fn max_retries(&self, job: &#type_args) -> u32 {
                     #func(self, job)
-                }
-            }
-        }
-    }
-}
-
-fn expand_retry_delay(retry_delay: &RetryDelay, type_args: &TokenStream) -> TokenStream {
-    match retry_delay {
-        RetryDelay::Value(value) => {
-            quote! {
-                fn retry_delay(&self, _job: &#type_args, _retries: u32) -> u64 {
-                    #value
-                }
-            }
-        }
-        RetryDelay::CustomFunc(func) => {
-            let func = crate::hook(func, "retry_delay");
-            quote! {
-                fn retry_delay(&self, job: &#type_args, retries: u32) -> u64 {
-                    #func(self, job, retries)
                 }
             }
         }

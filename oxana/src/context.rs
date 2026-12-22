@@ -3,6 +3,7 @@ use std::{any::Any, fmt, marker::PhantomData, ops::Deref, sync::Arc};
 use crate::{job_envelope::JobMeta, job_state::JobState};
 
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct JobContext {
     pub meta: JobMeta,
     pub state: JobState,

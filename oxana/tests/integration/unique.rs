@@ -1,5 +1,6 @@
 use deadpool_redis::redis::AsyncCommands;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 use testresult::TestResult;
 
 use crate::shared::*;
@@ -45,8 +46,8 @@ impl oxana::Worker<WorkerUniqueSkipJob> for WorkerUniqueSkip {
         Ok(())
     }
 
-    fn retry_delay(&self, _job: &WorkerUniqueSkipJob, _retries: u32) -> u64 {
-        0
+    fn retry_delay(&self, _job: &WorkerUniqueSkipJob, _retries: u32) -> Duration {
+        Duration::ZERO
     }
     fn max_retries(&self, _job: &WorkerUniqueSkipJob) -> u32 {
         0
@@ -94,8 +95,8 @@ impl oxana::Worker<WorkerUniqueReplaceJob> for WorkerUniqueReplace {
         Ok(())
     }
 
-    fn retry_delay(&self, _job: &WorkerUniqueReplaceJob, _retries: u32) -> u64 {
-        0
+    fn retry_delay(&self, _job: &WorkerUniqueReplaceJob, _retries: u32) -> Duration {
+        Duration::ZERO
     }
     fn max_retries(&self, _job: &WorkerUniqueReplaceJob) -> u32 {
         0
@@ -240,8 +241,8 @@ impl oxana::Worker<WorkerUniqueReplaceRetryJob> for WorkerUniqueReplaceRetry {
         Err(WorkerError::Generic("retry later".to_string()))
     }
 
-    fn retry_delay(&self, _job: &WorkerUniqueReplaceRetryJob, _retries: u32) -> u64 {
-        60
+    fn retry_delay(&self, _job: &WorkerUniqueReplaceRetryJob, _retries: u32) -> Duration {
+        Duration::from_secs(60)
     }
 
     fn max_retries(&self, _job: &WorkerUniqueReplaceRetryJob) -> u32 {
@@ -732,7 +733,7 @@ pub async fn test_delete_unique_job_removes_scheduled_membership() -> TestResult
                 key: random_string(),
                 value: 1,
             },
-            60,
+            Duration::from_secs(60),
         )
         .await?;
     assert_eq!(storage.scheduled_count().await?, 1);
@@ -750,7 +751,7 @@ pub async fn test_delete_unique_job_removes_scheduled_membership() -> TestResult
                 key: random_string(),
                 value: 2,
             },
-            60,
+            Duration::from_secs(60),
         )
         .await?;
     assert_eq!(re_enqueued_job_id, job_id);

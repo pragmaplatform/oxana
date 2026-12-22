@@ -186,16 +186,21 @@ impl JobState {
         self.update(progress.into()).await
     }
 
+    /// Reads the latest progress from Redis.
     pub async fn progress(&self) -> Result<Option<JobProgress>, OxanaError> {
-        Ok(match self.storage.get_job(&self.job_id).await? {
-            Some(job) => match job.meta.state {
-                Some(state) => {
-                    Some(serde_json::from_value(state).map_err(OxanaError::JobStateJsonError)?)
-                }
-                None => None,
-            },
-            None => None,
-        })
+        self.load().await
+    }
+
+    /// Reads the current state from Redis, including updates from this attempt.
+    /// Returns `None` if the job is missing or has no saved state.
+    pub async fn load<S: DeserializeOwned>(&self) -> Result<Option<S>, OxanaError> {
+        self.storage
+            .get_job(&self.job_id)
+            .await?
+            .and_then(|job| job.meta.state)
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(OxanaError::JobStateJsonError)
     }
 
     pub async fn iter_with_progress<I>(
@@ -208,13 +213,14 @@ impl JobState {
         JobProgressIterator::new(self, iter).await
     }
 
-    pub async fn get<S: DeserializeOwned>(&self) -> Result<Option<S>, OxanaError> {
-        Ok(match self.value.clone() {
-            Some(state) => {
-                Some(serde_json::from_value(state).map_err(OxanaError::JobStateJsonError)?)
-            }
-            None => None,
-        })
+    /// Reads the snapshot taken at the start of this attempt without contacting Redis.
+    /// Updates leave this snapshot unchanged. Use [`Self::load`] for the latest value.
+    pub fn get<S: DeserializeOwned>(&self) -> Result<Option<S>, OxanaError> {
+        self.value
+            .as_ref()
+            .map(S::deserialize)
+            .transpose()
+            .map_err(OxanaError::JobStateJsonError)
     }
 }
 

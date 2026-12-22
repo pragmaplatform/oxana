@@ -15,6 +15,7 @@ enum ProcessJobResult {
 }
 
 #[derive(Default, Debug)]
+#[non_exhaustive]
 pub struct DrainStats {
     pub processed: u64,
     pub succeeded: u64,

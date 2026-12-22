@@ -12,7 +12,7 @@ pub struct WorkerSnooze;
 
 impl oxana::Job for WorkerSnoozeJob {}
 
-#[oxana::worker(registry = None, retry_delay = 0, max_retries = 0)]
+#[oxana::worker(registry = None, retry_delay_secs = 0, max_retries = 0)]
 impl WorkerSnooze {
     async fn process(
         &self,
@@ -111,9 +111,14 @@ impl oxana::Worker<WorkerShortSnoozeJob> for WorkerShortSnooze {
         let attempt: i64 = redis.incr(&job.attempts_key, 1).await?;
         if attempt == 1 {
             ctx.state.update("saved before snooze").await?;
+            assert_eq!(ctx.state.get::<String>()?, None);
+            assert_eq!(
+                ctx.state.load::<String>().await?.as_deref(),
+                Some("saved before snooze")
+            );
             return Err(oxana::Snooze(Duration::from_millis(500)).into());
         }
-        let saved: Option<String> = ctx.state.get().await?;
+        let saved: Option<String> = ctx.state.get()?;
         let _: () = redis.set(&job.state_key, saved.unwrap_or_default()).await?;
         Ok(())
     }

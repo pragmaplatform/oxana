@@ -182,7 +182,7 @@ async fn throttle_state_error_before_claim_is_retried() -> TestResult {
         .runtime(Arc::clone(&state))
         .queue_with(QueueConfig::as_static(queue).throttle(QueueThrottle {
             limit: 100,
-            window_ms: 1000,
+            window: Duration::from_secs(1),
         }))
         .worker::<RecoveryWorker, RecoveryJob>()
         .dispatcher_idle_sleep(Duration::from_millis(10))
@@ -334,7 +334,7 @@ async fn recovers_after_claim_error(fault: Fault, active_handler: bool) -> TestR
     if matches!(fault, Fault::ThrottledPayload | Fault::ThrottleConsume) {
         queue_config = queue_config.throttle(QueueThrottle {
             limit: 100,
-            window_ms: 1000,
+            window: Duration::from_secs(1),
         });
     }
     let state = Arc::new(State::default());
@@ -378,9 +378,12 @@ async fn recovers_after_claim_error(fault: Fault, active_handler: bool) -> TestR
     let result = tokio::time::timeout(WAIT, runners.join_next())
         .await?
         .unwrap()?;
-    let Err(oxana::OxanaError::DeadpoolRedisError(error)) = result else {
+    let Err(oxana::OxanaError::Redis(error)) = result else {
         panic!("expected the initiating Redis error, got {result:?}");
     };
+    let error = error
+        .downcast::<deadpool_redis::redis::RedisError>()
+        .unwrap();
     if matches!(fault, Fault::ClaimReply) {
         assert!(error.is_io_error(), "{error}");
     } else {
@@ -435,7 +438,7 @@ async fn recovers_transient_payload_read(throttled: bool) -> TestResult {
     if throttled {
         queue_config = queue_config.throttle(QueueThrottle {
             limit: 100,
-            window_ms: 1000,
+            window: Duration::from_secs(1),
         });
     }
     let state = Arc::new(State::default());
@@ -476,7 +479,7 @@ async fn interrupted_payload_read_retains_claim(cancel: bool, throttled: bool) -
     if throttled {
         queue_config = queue_config.throttle(QueueThrottle {
             limit: 100,
-            window_ms: 1000,
+            window: Duration::from_secs(1),
         });
     }
     let state = Arc::new(State::default());
@@ -518,7 +521,7 @@ async fn interrupted_payload_read_retains_claim(cancel: bool, throttled: bool) -
     if cancel {
         assert_eq!(result?.processed, 0);
     } else {
-        let Err(oxana::OxanaError::DeadpoolRedisError(error)) = result else {
+        let Err(oxana::OxanaError::Redis(error)) = result else {
             panic!("expected the last payload read failure, got {result:?}");
         };
         assert!(error.to_string().contains("injected payload read failure"));
@@ -605,8 +608,8 @@ impl oxana::Worker<FailureJob> for FailureWorker {
     fn max_retries(&self, job: &FailureJob) -> u32 {
         if job.terminal { 0 } else { 11 }
     }
-    fn retry_delay(&self, _: &FailureJob, _: u32) -> u64 {
-        3600
+    fn retry_delay(&self, _: &FailureJob, _: u32) -> Duration {
+        Duration::from_secs(3600)
     }
 }
 

@@ -1,13 +1,14 @@
 use futures::FutureExt;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::job_control::{JobControl, job_control};
 use crate::job_envelope::JobEnvelope;
 use crate::job_state::JobState;
 use crate::result_collector::WorkerResultKind;
 use crate::runtime::Runtime;
-use crate::worker::{BoxedProcessable, WorkerError};
+use crate::worker::{BoxError, BoxedProcessable};
 use crate::{
     FailedJobMetadata, JobContext, OxanaError, WorkerFailure, WorkerFailureMetadata,
     WorkerFailureReport,
@@ -16,7 +17,7 @@ use crate::{
 #[derive(Debug)]
 enum ExecutionResult {
     Success,
-    Failed(WorkerError),
+    Failed(BoxError),
     Panicked(String),
 }
 
@@ -152,7 +153,7 @@ where
 
 struct JobExecutionPolicy {
     max_retries: u32,
-    retry_delay: u64,
+    retry_delay: Duration,
 }
 
 fn execution_policy(
@@ -370,7 +371,7 @@ fn retry_delay<DT>(
     error: &(dyn std::error::Error + Send + Sync + 'static),
     envelope: &JobEnvelope,
     policy: &JobExecutionPolicy,
-) -> u64 {
+) -> Duration {
     config
         .settings
         .retry_delay_override
@@ -394,7 +395,7 @@ async fn process(
     job_contexts: Vec<JobContext>,
     #[cfg_attr(not(feature = "tracing-instrument"), allow(unused_variables))]
     envelope: &JobEnvelope,
-) -> Result<(), WorkerError> {
+) -> Result<(), BoxError> {
     #[cfg(feature = "tracing-instrument")]
     let span = tracing::Span::current();
 
@@ -409,7 +410,7 @@ async fn process(
 pub(crate) async fn process_with_timeout(
     worker: BoxedProcessable,
     job_contexts: Vec<JobContext>,
-) -> Result<(), WorkerError> {
+) -> Result<(), BoxError> {
     match worker.timeout().filter(|limit| !limit.is_zero()) {
         None => worker.process(job_contexts).await,
         Some(limit) => tokio::time::timeout(limit, worker.process(job_contexts))
@@ -435,7 +436,7 @@ async fn handle_err<DT>(
     config: &Runtime<DT>,
     err_msg: &str,
     envelope: &JobEnvelope,
-    retry_delay: u64,
+    retry_delay: Duration,
     max_retries: u32,
 ) -> Result<(), OxanaError>
 where

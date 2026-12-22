@@ -45,6 +45,7 @@ fn default_resurrect() -> bool {
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
+#[non_exhaustive]
 pub struct JobMeta {
     pub id: JobId,
     /// Whether this job was enqueued through the on-demand catalog.
@@ -93,22 +94,11 @@ impl JobEnvelope {
                 args: serde_json::to_value(&job)?,
             },
             meta: JobMeta {
-                id,
-                on_demand: None,
-                retries: 0,
                 unique,
-                on_conflict: if unique {
-                    Some(job.on_conflict())
-                } else {
-                    None
-                },
-                created_at: chrono::Utc::now().timestamp_micros(),
-                scheduled_at: chrono::Utc::now().timestamp_micros(),
-                started_at: None,
-                state: None,
+                on_conflict: unique.then(|| job.on_conflict()),
                 resurrect,
-                error: None,
                 throttle_cost: job.throttle_cost(),
+                ..JobMeta::new(id, Utc::now().timestamp_micros())
             },
         })
     }
@@ -149,18 +139,12 @@ impl JobEnvelope {
                     args: serde_json::to_value(job)?,
                 },
                 meta: JobMeta {
-                    id,
-                    on_demand: None,
-                    retries: 0,
                     unique: true,
                     on_conflict: Some(on_conflict),
-                    created_at: now,
                     scheduled_at: scheduled_at.max(now),
-                    started_at: None,
-                    state: None,
                     resurrect,
-                    error: None,
                     throttle_cost: job.throttle_cost(),
+                    ..JobMeta::new(id, now)
                 },
             },
             declared_unique,
@@ -187,6 +171,24 @@ impl JobEnvelope {
 }
 
 impl JobMeta {
+    /// Metadata for a new non-unique job. Timestamps are Unix microseconds.
+    pub fn new(id: JobId, created_at: i64) -> Self {
+        Self {
+            id,
+            on_demand: None,
+            retries: 0,
+            unique: false,
+            on_conflict: None,
+            created_at,
+            scheduled_at: created_at,
+            started_at: None,
+            state: None,
+            resurrect: true,
+            error: None,
+            throttle_cost: None,
+        }
+    }
+
     pub fn created_at_secs(&self) -> i64 {
         self.created_at / 1000000
     }

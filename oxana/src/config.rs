@@ -9,12 +9,13 @@ use crate::storage_types::{
     Catalog, CronWorkerInfo, OnDemandJobInfo, QueueInfo, QueueThrottleInfo, WorkerInfo,
 };
 use crate::worker::{FromContext, Job, Worker};
-use crate::worker_registry::{self, WorkerConfig, WorkerConfigKind, WorkerRegistry};
+use crate::worker_registry::{WorkerConfig, WorkerRegistry};
 
 pub(crate) const DEFAULT_DEAD_PROCESS_THRESHOLD: Duration = Duration::from_secs(5);
 
-pub(crate) type RetryDelayOverrideFn =
-    dyn Fn(&(dyn std::error::Error + Send + Sync + 'static), u32, u64) -> Option<u64> + Send + Sync;
+pub(crate) type RetryDelayOverrideFn = dyn Fn(&(dyn std::error::Error + Send + Sync + 'static), u32, Duration) -> Option<Duration>
+    + Send
+    + Sync;
 pub(crate) type ErrorFormatterFn =
     dyn Fn(&(dyn std::error::Error + Send + Sync + 'static)) -> String + Send + Sync;
 #[cfg(feature = "sentry")]
@@ -181,48 +182,14 @@ impl<DT> Config<DT> {
         A: Job + serde::de::DeserializeOwned + Send + 'static,
         DT: 'static,
     {
-        let name = A::name().to_string();
-        let factory = worker_registry::job_factory::<W, A, DT>;
-        let batch_factory = worker_registry::job_batch_factory::<W, A, DT>;
-        let kind = <W as Worker<A>>::to_config();
-        let batch_config = W::batch_config();
-        let on_demand = A::on_demand_args_template().map(|args_template| {
-            worker_registry::OnDemandJobRegistration {
-                args_template,
-                enqueue_factory: worker_registry::job_envelope_factory::<A>,
-            }
-        });
-
-        if let WorkerConfigKind::Cron { .. } = &kind {
-            assert!(
-                serde_json::from_value::<A>(serde_json::json!({})).is_ok(),
-                "{name}: Cron job args must be deserializable from empty JSON `{{}}`. \
-                 Use `#[serde(default)]` on all fields or define the args struct with no fields."
-            );
-
-            if let Some(queue_config) = <W as Worker<A>>::cron_queue_config() {
-                self.register_default_queue(queue_config);
-            }
-        }
-
-        self.registry.register_worker_with(
-            WorkerConfig {
-                name,
-                legacy_names: vec![std::any::type_name::<W>().to_owned()],
-                factory,
-                batch_factory,
-                batch_config,
-                on_demand,
-                kind,
-            },
-            Some(worker_registry::cron_envelope_factory::<A>),
-        );
+        self.register_worker_with(WorkerConfig::new::<W, A>());
         self
     }
 
-    /// Registers a worker from a [`WorkerConfig`].
     pub fn register_worker_with(&mut self, config: WorkerConfig<DT>) {
-        self.registry.register_worker_with(config, None);
+        if let Some(queue) = self.registry.register_worker_with(config) {
+            self.register_default_queue(queue);
+        }
     }
 
     /// Returns a catalog of all registered workers.
@@ -270,7 +237,7 @@ impl<DT> Config<DT> {
                     concurrency: q.concurrency.default_concurrency(),
                     dynamic_concurrency: q.concurrency.is_dynamic(),
                     throttle: q.throttle.as_ref().map(|t| QueueThrottleInfo {
-                        window_ms: t.window_ms,
+                        window_ms: t.window_ms(),
                         limit: t.limit,
                     }),
                 }
@@ -422,22 +389,16 @@ mod tests {
     impl_test_worker!(AlphaWorker, AlphaJob);
 
     #[test]
-    #[should_panic(expected = "manual cron worker registration is not supported")]
-    fn manual_cron_worker_config_requires_typed_factory() {
+    fn typed_registration_accepts_legacy_names() {
         let mut config = Config::<()>::new();
-        config.register_worker_with(WorkerConfig {
-            name: PlainJob::name().to_string(),
-            legacy_names: Vec::new(),
-            factory: worker_registry::job_factory::<PlainWorker, PlainJob, ()>,
-            batch_factory: worker_registry::job_batch_factory::<PlainWorker, PlainJob, ()>,
-            batch_config: None,
-            on_demand: None,
-            kind: WorkerConfigKind::Cron {
-                schedule: "*/5 * * * * *".to_string(),
-                queue_key: "default".to_string(),
-                resurrect: true,
-            },
-        });
+        config.register_worker_with(
+            WorkerConfig::new::<PlainWorker, PlainJob>().legacy_name("previous"),
+        );
+        let ctx = crate::Ctx::new(());
+        config
+            .registry
+            .build("previous", serde_json::json!({"value": "hello"}), &ctx)
+            .unwrap();
     }
 
     #[test]
@@ -518,7 +479,21 @@ mod tests {
             }
         }
 
-        let config = Config::<()>::new().register_worker::<CronCompatWorker, CronCompatJob>();
+        let mut config = Config::<()>::new();
+        config.register_worker_with(WorkerConfig::new::<CronCompatWorker, CronCompatJob>());
+        let (envelope, _) = config
+            .registry
+            .schedules
+            .get(CronCompatJob::name())
+            .unwrap()
+            .envelope(CronCompatJob::name(), 123)
+            .unwrap();
+        assert_eq!(envelope.queue, "cron_compat");
+        assert!(
+            config
+                .queues
+                .contains(&oxana::QueueConfig::as_static("cron_compat"))
+        );
 
         assert!(
             config
@@ -617,14 +592,14 @@ mod tests {
         }
 
         let config = Config::<()>::new().register_worker::<DynamicCronWorker, DynamicCronJob>();
-        let first = config
-            .registry
-            .cron_envelope(DynamicCronJob::name(), 123)
+        let name = DynamicCronJob::name();
+        let cron = config.registry.schedules.get(name).unwrap();
+        let first = cron
+            .envelope(name, 123)
             .expect("first cron envelope should build")
             .0;
-        let second = config
-            .registry
-            .cron_envelope(DynamicCronJob::name(), 456)
+        let second = cron
+            .envelope(name, 456)
             .expect("second cron envelope should build")
             .0;
 

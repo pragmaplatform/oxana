@@ -235,8 +235,17 @@ impl QueueKind {
 
 #[derive(Debug, Clone)]
 pub struct QueueThrottle {
-    pub window_ms: i64,
+    /// Oxana rounds the window up to whole milliseconds for Redis.
+    pub window: Duration,
     pub limit: u64,
+}
+
+impl QueueThrottle {
+    // Redis expires throttle reservations in whole milliseconds. Round up
+    // so a positive window can never collapse to zero.
+    pub(crate) fn window_ms(&self) -> i64 {
+        i64::try_from(self.window.as_nanos().div_ceil(1_000_000)).unwrap_or(i64::MAX)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -333,6 +342,15 @@ mod tests {
         fn to_config() -> QueueConfig {
             QueueConfig::as_dynamic("test_dynamic_queue")
         }
+    }
+
+    #[test]
+    fn throttle_window_rounds_up_to_redis_milliseconds() {
+        let window_ms = |window| QueueThrottle { window, limit: 1 }.window_ms();
+        assert_eq!(window_ms(Duration::ZERO), 0);
+        assert_eq!(window_ms(Duration::from_nanos(1)), 1);
+        assert_eq!(window_ms(Duration::from_millis(500)), 500);
+        assert_eq!(window_ms(Duration::from_micros(500_001)), 501);
     }
 
     #[test]
@@ -433,7 +451,10 @@ mod tests {
             QueueWithThrottle.config().concurrency,
             QueueConcurrency::Fixed(2)
         );
-        assert_eq!(QueueWithThrottle.config().throttle.unwrap().window_ms, 3);
+        assert_eq!(
+            QueueWithThrottle.config().throttle.unwrap().window,
+            std::time::Duration::from_millis(3)
+        );
         assert_eq!(QueueWithThrottle.config().throttle.unwrap().limit, 4);
 
         #[derive(Serialize, oxana::Queue)]
