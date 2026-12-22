@@ -9,6 +9,8 @@ mod enqueue_outcome;
 mod metrics;
 mod panic;
 #[cfg(feature = "macros")]
+mod queue_groups;
+#[cfg(feature = "macros")]
 mod registry;
 mod retry;
 mod shared;

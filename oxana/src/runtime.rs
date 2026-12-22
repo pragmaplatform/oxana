@@ -10,7 +10,7 @@ use crate::context::Ctx;
 use crate::drainer::{self, DrainStats};
 use crate::error::OxanaError;
 use crate::failure::{FailureReporterFn, WorkerFailureReport};
-use crate::queue::{Queue, QueueConcurrency, QueueConfig, require_non_zero_duration};
+use crate::queue::{Queue, QueueConcurrency, QueueConfig, QueueGroup, require_non_zero_duration};
 use crate::result_collector::Stats as RunStats;
 use crate::storage::Storage;
 use crate::storage_types::Catalog;
@@ -21,6 +21,12 @@ use crate::registry::RegisterComponents;
 
 const MAX_PREFETCH: usize = 32;
 
+struct GroupFilter {
+    name: &'static str,
+    matches: fn(&QueueConfig) -> bool,
+    exclude: bool,
+}
+
 pub struct RuntimeBuilder<DT>
 where
     DT: 'static,
@@ -28,6 +34,7 @@ where
     storage: Storage,
     config: Config<DT>,
     settings: RuntimeSettings,
+    group_filters: Vec<GroupFilter>,
     ctx: Ctx<DT>,
 }
 
@@ -40,6 +47,7 @@ where
             storage,
             config: Config::new(),
             settings: RuntimeSettings::new(),
+            group_filters: Vec::new(),
             ctx,
         }
     }
@@ -90,9 +98,9 @@ where
 
     /// Restricts this runtime to processing the specified queue.
     ///
-    /// This method can be called multiple times to allow multiple queues. If it
-    /// is never called, the runtime processes every registered queue. Selecting
-    /// a dynamic queue includes all of its discovered subqueues.
+    /// Combines with other `only_queue` and [`Self::only_group`] calls. Without
+    /// either selector, all non-excluded queues run. Selecting a dynamic queue
+    /// includes all of its discovered subqueues.
     ///
     /// The selected queue must also be registered before [`Self::run`] is
     /// called, either explicitly or through a component registry or cron
@@ -119,6 +127,29 @@ where
         Q: Queue,
     {
         self.settings.queue_denylist.insert(Q::to_config());
+        self
+    }
+
+    /// Adds all registered queues in `G` to the selection, including dynamic
+    /// subqueues. Combines with other `only_group` and [`Self::only_queue`] calls.
+    /// Exclusions take precedence. [`Self::run`] fails if no queue belongs to `G`.
+    pub fn only_group<G: QueueGroup>(mut self) -> Self {
+        self.group_filters.push(GroupFilter {
+            name: std::any::type_name::<G>(),
+            matches: QueueConfig::in_group::<G>,
+            exclude: false,
+        });
+        self
+    }
+
+    /// Excludes all queues in `G`, including dynamic subqueues and cron jobs
+    /// targeting those queues. [`Self::run`] fails if no queue belongs to `G`.
+    pub fn except_group<G: QueueGroup>(mut self) -> Self {
+        self.group_filters.push(GroupFilter {
+            name: std::any::type_name::<G>(),
+            matches: QueueConfig::in_group::<G>,
+            exclude: true,
+        });
         self
     }
 
@@ -466,8 +497,34 @@ where
         self.config.catalog_with_queues(&Default::default())
     }
 
+    // Resolve against final registrations, including implicit cron queues.
+    fn resolve_groups(&mut self) -> Result<(), OxanaError> {
+        for group in &self.group_filters {
+            let mut queues = self
+                .config
+                .queues
+                .iter()
+                .filter(|q| (group.matches)(q))
+                .peekable();
+            if queues.peek().is_none() {
+                return Err(OxanaError::ConfigError(format!(
+                    "No registered queues belong to group {}",
+                    group.name
+                )));
+            }
+            let target = if group.exclude {
+                &mut self.settings.queue_denylist
+            } else {
+                &mut self.settings.queue_allowlist
+            };
+            target.extend(queues.cloned());
+        }
+        Ok(())
+    }
+
     /// Runs the Oxana worker system.
-    pub async fn run(self) -> Result<RunStats, OxanaError> {
+    pub async fn run(mut self) -> Result<RunStats, OxanaError> {
+        self.resolve_groups()?;
         let mut missing_queues: Vec<String> = self
             .settings
             .queue_allowlist
@@ -713,6 +770,98 @@ mod tests {
                 .iter()
                 .any(|queue| queue.key == "dynamic" && queue.dynamic)
         );
+    }
+
+    struct Fast;
+    impl QueueGroup for Fast {}
+    struct Background;
+    impl QueueGroup for Background {}
+
+    #[test]
+    fn groups_resolve_after_registration_and_combine_with_queue_filters() {
+        let mut runtime = test_storage()
+            .runtime(())
+            .only_group::<Fast>()
+            .only_queue::<QueueTwo>()
+            .only_group::<Background>()
+            .queue_with(QueueOne::to_config().group::<Fast>().group::<Background>())
+            .queue::<QueueTwo>()
+            .queue_with(DynamicQueue::to_config().group::<Background>())
+            .queue_with(QueueConfig::as_static("fast").group::<Fast>())
+            .queue_with(QueueConfig::as_static("other"));
+        runtime.resolve_groups().unwrap();
+
+        assert_eq!(runtime.catalog().queues.len(), 5);
+        assert!(runtime.settings.runs_static_queue("one"));
+        assert!(runtime.settings.runs_static_queue("two"));
+        assert!(runtime.settings.runs_static_queue("fast"));
+        assert!(runtime.settings.runs_queue(&DynamicQueue::to_config()));
+        assert!(!runtime.settings.runs_static_queue("other"));
+    }
+
+    #[test]
+    fn exclusions_override_group_and_queue_selections() {
+        let mut runtime = test_storage()
+            .runtime(())
+            .except_group::<Background>()
+            .except_queue::<QueueTwo>()
+            .only_queue::<QueueOne>()
+            .only_group::<Fast>()
+            .queue_with(QueueOne::to_config().group::<Fast>().group::<Background>())
+            .queue_with(QueueTwo::to_config().group::<Fast>())
+            .queue_with(DynamicQueue::to_config().group::<Fast>());
+        runtime.resolve_groups().unwrap();
+
+        assert!(!runtime.settings.runs_static_queue("one"));
+        assert!(!runtime.settings.runs_static_queue("two"));
+        assert!(runtime.settings.runs_queue(&DynamicQueue::to_config()));
+    }
+
+    #[cfg(feature = "macros")]
+    #[test]
+    fn group_exclusion_applies_to_implicit_cron_queues() {
+        use crate as oxana;
+
+        #[derive(oxana::Queue)]
+        #[oxana(registry = None, key = "ticks", groups(Background))]
+        struct Ticks;
+
+        #[derive(serde::Serialize, serde::Deserialize, oxana::Job)]
+        struct Tick {}
+
+        struct Ticker;
+        #[oxana::worker(registry = None, cron(schedule = "* * * * * *", queue = Ticks))]
+        impl Ticker {
+            async fn process(&self, _: Tick) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut runtime = test_storage()
+            .runtime(())
+            .except_group::<Background>()
+            .worker::<Ticker>()
+            .queue::<QueueOne>();
+        runtime.resolve_groups().unwrap();
+        assert_eq!(runtime.catalog().cron_workers.len(), 1);
+        assert!(!runtime.settings.runs_static_queue("ticks"));
+        assert!(runtime.settings.runs_static_queue("one"));
+    }
+
+    #[tokio::test]
+    async fn filters_reject_groups_missing_from_final_registrations() {
+        for runtime in [
+            test_storage().runtime(()).only_group::<Fast>(),
+            test_storage().runtime(()).except_group::<Fast>(),
+        ] {
+            let result = runtime
+                .queue_with(QueueOne::to_config().group::<Fast>())
+                .queue::<QueueOne>()
+                .run()
+                .await;
+            assert!(matches!(result, Err(OxanaError::ConfigError(message))
+                if message.contains(std::any::type_name::<Fast>())));
+        }
     }
 
     #[test]

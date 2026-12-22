@@ -59,6 +59,24 @@ Remove `.shutdown_on_ctrl_c()` to keep the default listener. It handles SIGINT a
 
 Both settings still default to one second and require a nonzero duration. The high-throughput preset sets the idle poll interval to 100 ms.
 
+## Queue configuration and groups
+
+`QueueConfig` now stores group membership privately. Replace struct literals with `QueueConfig::as_static(key)` or `QueueConfig::as_dynamic(prefix)` and chain your existing settings. Both constructors default to fixed concurrency of one and no throttle. Queue derives and existing constructor calls need no changes.
+
+Groups are optional. For example, a manual queue can join a group without enabling macros.
+
+```rust
+struct Background;
+impl oxana::QueueGroup for Background {}
+
+let reports = oxana::QueueConfig::as_static("reports")
+    .concurrency(4)
+    .group::<Background>();
+let runtime = storage.runtime(app).queue_with(reports).only_group::<Background>();
+```
+
+When replacing a registration with `queue_with`, include its groups on the new configuration. To change only the concurrency of a typed queue, use `queue_with_concurrency::<Q>(4)` to retain its groups. Group selection does not change Redis keys or queued payloads.
+
 ## Queue keys
 
 Change manual `Queue::key(&self)` implementations to return `Result<String, oxana::OxanaError>`. Wrap the existing key in `Ok(...)` and propagate serialization errors with `?`. Callers now use `queue.key()?`. Static queues can use the default implementation. Derived dynamic queues return `OxanaError::JsonError` on serialization failure. Successful keys keep their existing Redis encoding.

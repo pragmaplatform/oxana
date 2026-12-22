@@ -1,0 +1,26 @@
+error: QueueGroup requires a unit struct
+ --> tests/ui/invalid_queue_group.rs:2:8
+  |
+2 | struct WithData(u64);
+  |        ^^^^^^^^
+
+error[E0277]: the trait bound `MissingMarker: QueueGroup` is not satisfied
+ --> tests/ui/invalid_queue_group.rs:7:33
+  |
+6 | #[derive(oxana::Queue)]
+  |          ------------ required by a bound introduced by this call
+7 | #[oxana(registry = None, groups(MissingMarker))]
+  |                                 ^^^^^^^^^^^^^ unsatisfied trait bound
+  |
+help: the trait `QueueGroup` is not implemented for `MissingMarker`
+ --> tests/ui/invalid_queue_group.rs:4:1
+  |
+4 | struct MissingMarker;
+  | ^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `QueueConfig::group`
+ --> src/queue.rs
+  |
+  | impl QueueConfig {
+...
+  |     pub fn group<G: QueueGroup>(mut self) -> Self {
+  |                     ^^^^^^^^^^ required by this bound in `QueueConfig::group`

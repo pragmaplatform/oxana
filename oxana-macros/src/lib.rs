@@ -27,7 +27,33 @@ fn hook(path: &syn::Path, name: &str) -> proc_macro2::TokenStream {
     }))
 }
 
+/// Marks a unit struct as a queue group for `only_group` and `except_group`.
+#[proc_macro_error]
+#[proc_macro_derive(QueueGroup)]
+pub fn derive_queue_group(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    let name = &input.ident;
+    let (generics, ty, bounds) = input.generics.split_for_impl();
+    if !matches!(
+        input.data,
+        syn::Data::Struct(syn::DataStruct {
+            fields: syn::Fields::Unit,
+            ..
+        })
+    ) {
+        proc_macro_error2::abort!(name, "QueueGroup requires a unit struct");
+    }
+    quote::quote! {
+        #[automatically_derived]
+        impl #generics oxana::QueueGroup for #name #ty #bounds {}
+    }
+    .into()
+}
+
 /// Generates impl for `oxana::Queue`.
+///
+/// Add `#[oxana(groups(Notifications, crate::Io))]` to select this queue
+/// through either marker type.
 ///
 /// Example usage:
 /// ```ignore

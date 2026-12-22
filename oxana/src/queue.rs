@@ -1,10 +1,17 @@
 use crate::OxanaError;
 use serde::{Deserialize, Serialize};
 use std::{
+    any::TypeId,
     borrow::Cow,
     hash::{Hash, Hasher},
     time::Duration,
 };
+
+/// A marker type for selecting related queues at runtime.
+///
+/// Derive `oxana::QueueGroup` on a unit struct or implement this trait manually.
+/// Membership is local to the process and does not change Redis keys.
+pub trait QueueGroup: 'static {}
 
 pub trait Queue: Send + Sync {
     /// Dynamic keys use `prefix#instance`. Legacy `prefix-instance` keys without
@@ -60,6 +67,7 @@ pub struct QueueConfig {
     pub kind: QueueKind,
     pub concurrency: QueueConcurrency,
     pub throttle: Option<QueueThrottle>,
+    groups: Vec<TypeId>,
 }
 
 impl PartialEq for QueueConfig {
@@ -85,6 +93,7 @@ impl QueueConfig {
             },
             concurrency: QueueConcurrency::Fixed(1),
             throttle: None,
+            groups: Vec::new(),
         }
     }
 
@@ -93,7 +102,21 @@ impl QueueConfig {
             kind: QueueKind::Static { key: key.into() },
             concurrency: QueueConcurrency::Fixed(1),
             throttle: None,
+            groups: Vec::new(),
         }
+    }
+
+    /// Adds this queue to a group. Call repeatedly for multiple groups.
+    pub fn group<G: QueueGroup>(mut self) -> Self {
+        if !self.in_group::<G>() {
+            self.groups.push(TypeId::of::<G>());
+        }
+        self
+    }
+
+    /// Whether this queue belongs to the given group.
+    pub fn in_group<G: QueueGroup>(&self) -> bool {
+        self.groups.contains(&TypeId::of::<G>())
     }
 
     /// Sets a fixed concurrency limit.
