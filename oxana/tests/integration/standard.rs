@@ -81,10 +81,11 @@ impl oxana::FromContext<ShutdownDrainState> for ShutdownProgressWorker {
     }
 }
 
-impl oxana::Worker<ShutdownProgressJob> for ShutdownProgressWorker {
+impl oxana::Worker for ShutdownProgressWorker {
+    type Job = ShutdownProgressJob;
     type Error = oxana::OxanaError;
 
-    async fn run_batch(
+    async fn process_batch(
         &self,
         jobs: Vec<oxana::BatchItem<ShutdownProgressJob>>,
     ) -> Result<(), oxana::OxanaError> {
@@ -122,7 +123,7 @@ pub async fn test_standard() -> TestResult {
     let runtime = storage
         .runtime(ctx)
         .queue::<QueueOne>()
-        .worker::<WorkerRedisSet, WorkerRedisSetJob>()
+        .worker::<WorkerRedisSet>()
         .exit_when_processed(1);
 
     let random_key = uuid::Uuid::new_v4().to_string();
@@ -165,7 +166,7 @@ pub async fn test_runtime_only_processes_selected_queues() -> TestResult {
         .runtime(ctx)
         .queue::<QueueOne>()
         .queue::<QueueTwo>()
-        .worker::<WorkerRedisSet, WorkerRedisSetJob>()
+        .worker::<WorkerRedisSet>()
         .only_queue::<QueueOne>()
         .exit_when_processed(1);
     let selected_key = random_string();
@@ -216,7 +217,7 @@ pub async fn test_runtime_does_not_process_excluded_queues() -> TestResult {
         .runtime(ctx)
         .queue::<QueueOne>()
         .queue::<QueueTwo>()
-        .worker::<WorkerRedisSet, WorkerRedisSetJob>()
+        .worker::<WorkerRedisSet>()
         .except_queue::<QueueTwo>()
         .exit_when_processed(1);
     let included_key = random_string();
@@ -268,7 +269,7 @@ pub async fn test_enqueue_list() -> TestResult {
     let runtime = storage
         .runtime(ctx)
         .queue::<QueueOne>()
-        .worker::<WorkerRedisSet, WorkerRedisSetJob>()
+        .worker::<WorkerRedisSet>()
         .exit_when_processed(3);
 
     let key1 = random_string();
@@ -328,7 +329,7 @@ pub async fn test_shutdown_keeps_heartbeat_until_workers_finish() -> TestResult 
     let runtime = storage
         .runtime(state.clone())
         .queue::<QueueOne>()
-        .worker::<ShutdownProgressWorker, ShutdownProgressJob>()
+        .worker::<ShutdownProgressWorker>()
         .shutdown_timeout(Duration::from_secs(12))
         .shutdown_on(async move {
             shutdown_rx
@@ -354,7 +355,7 @@ pub async fn test_shutdown_keeps_heartbeat_until_workers_finish() -> TestResult 
     let new_runtime = replacement
         .runtime(state.clone())
         .queue::<QueueOne>()
-        .worker::<ShutdownProgressWorker, ShutdownProgressJob>()
+        .worker::<ShutdownProgressWorker>()
         .shutdown_on(async move {
             tokio::time::sleep(Duration::from_secs(3)).await;
             Ok(())
@@ -408,14 +409,15 @@ impl<const BATCH: bool> oxana::FromContext<BlockedShutdownState> for BlockedShut
     }
 }
 
-impl<const BATCH: bool> oxana::Worker<BlockedShutdownJob> for BlockedShutdownWorker<BATCH> {
+impl<const BATCH: bool> oxana::Worker for BlockedShutdownWorker<BATCH> {
+    type Job = BlockedShutdownJob;
     type Error = std::io::Error;
 
     fn batch_config() -> Option<oxana::WorkerBatchConfig> {
         BATCH.then(|| oxana::WorkerBatchConfig::new(2, Duration::from_secs(30)))
     }
 
-    async fn run_batch(
+    async fn process_batch(
         &self,
         jobs: Vec<oxana::BatchItem<BlockedShutdownJob>>,
     ) -> Result<(), Self::Error> {
@@ -434,10 +436,11 @@ impl oxana::FromContext<()> for RecoveredShutdownWorker {
     }
 }
 
-impl oxana::Worker<BlockedShutdownJob> for RecoveredShutdownWorker {
+impl oxana::Worker for RecoveredShutdownWorker {
+    type Job = BlockedShutdownJob;
     type Error = std::io::Error;
 
-    async fn run_batch(
+    async fn process_batch(
         &self,
         _jobs: Vec<oxana::BatchItem<BlockedShutdownJob>>,
     ) -> Result<(), Self::Error> {
@@ -474,7 +477,7 @@ async fn bounded_shutdown<const BATCH: bool>(trigger: ShutdownTrigger) -> TestRe
         .runtime(state)
         .queue_with_concurrency::<QueueOne>(2)
         .queue_with_concurrency::<QueueTwo>(2)
-        .worker::<BlockedShutdownWorker<BATCH>, BlockedShutdownJob>()
+        .worker::<BlockedShutdownWorker<BATCH>>()
         .heartbeat_interval(Duration::from_millis(25))
         .disable_shutdown_timeout()
         .shutdown_timeout(deadline)
@@ -612,7 +615,7 @@ async fn bounded_shutdown<const BATCH: bool>(trigger: ShutdownTrigger) -> TestRe
         .runtime(())
         .queue::<QueueOne>()
         .queue::<QueueTwo>()
-        .worker::<RecoveredShutdownWorker, BlockedShutdownJob>()
+        .worker::<RecoveredShutdownWorker>()
         .heartbeat_interval(Duration::from_millis(25))
         .dead_process_threshold(Duration::from_millis(200))
         .resurrect_scan_interval(Duration::from_millis(25))
@@ -674,7 +677,7 @@ async fn unbounded_shutdown<const BATCH: bool>(timeout: Option<Duration>) -> Tes
     let runtime = storage
         .runtime(state)
         .queue_with_concurrency::<QueueOne>(2)
-        .worker::<BlockedShutdownWorker<BATCH>, BlockedShutdownJob>()
+        .worker::<BlockedShutdownWorker<BATCH>>()
         .heartbeat_interval(Duration::from_millis(25))
         .shutdown_timeout(Duration::from_millis(25))
         .shutdown_on(async move {
@@ -780,7 +783,7 @@ pub async fn test_paused_queue_resumes_after_runtime_config_update() -> TestResu
     let runtime = storage
         .runtime(ctx)
         .queue::<QueueOne>()
-        .worker::<WorkerRedisSet, WorkerRedisSetJob>()
+        .worker::<WorkerRedisSet>()
         .exit_when_processed(1);
     storage
         .set_queue_state(QueueOne, oxana::QueueState::Paused)
@@ -963,7 +966,7 @@ pub async fn test_legacy_worker_named_envelope_is_processed() -> TestResult {
     let runtime = storage
         .runtime(())
         .queue::<QueueOne>()
-        .worker::<WorkerNoop, WorkerNoopJob>()
+        .worker::<WorkerNoop>()
         .idle_poll_interval(Duration::from_millis(50))
         .exit_when_processed(1);
 
@@ -1015,7 +1018,7 @@ async fn renamed_jobs_reach_the_shared_app_under_all_previous_names() -> TestRes
     let runtime = storage
         .runtime_with_ctx(oxana::Ctx::from_arc(Arc::clone(&count)))
         .queue::<QueueOne>()
-        .worker::<Mailer, Email>();
+        .worker::<Mailer>();
     let catalog = runtime.catalog();
     assert_eq!(catalog.workers.len(), 1);
     assert_eq!(catalog.workers[0].name, Email::name());

@@ -31,7 +31,7 @@ pub async fn test_terminal_error_kills_job_on_first_run() -> TestResult {
     let runtime = storage
         .runtime(())
         .queue::<QueueOne>()
-        .worker::<WorkerTerminal, WorkerTerminalJob>()
+        .worker::<WorkerTerminal>()
         .idle_poll_interval(Duration::from_millis(50))
         .exit_when_processed(1);
 
@@ -86,10 +86,11 @@ impl oxana::FromContext<()> for WorkerWrappedTerminal {
     }
 }
 
-impl oxana::Worker<WorkerWrappedTerminalJob> for WorkerWrappedTerminal {
+impl oxana::Worker for WorkerWrappedTerminal {
+    type Job = WorkerWrappedTerminalJob;
     type Error = SendError;
 
-    async fn run_batch(
+    async fn process_batch(
         &self,
         _jobs: Vec<oxana::BatchItem<WorkerWrappedTerminalJob>>,
     ) -> Result<(), SendError> {
@@ -116,7 +117,7 @@ pub async fn test_terminal_error_found_in_source_chain_kills_job() -> TestResult
     let runtime = storage
         .runtime(())
         .queue::<QueueOne>()
-        .worker::<WorkerWrappedTerminal, WorkerWrappedTerminalJob>()
+        .worker::<WorkerWrappedTerminal>()
         .idle_poll_interval(Duration::from_millis(50))
         .exit_when_processed(1);
 

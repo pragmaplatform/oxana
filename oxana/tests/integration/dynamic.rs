@@ -28,7 +28,7 @@ pub async fn test_dynamic() -> TestResult {
     let runtime = storage
         .runtime(ctx)
         .queue::<QueueDynamic>()
-        .worker::<WorkerNoop, WorkerNoopJob>()
+        .worker::<WorkerNoop>()
         .exit_when_processed(2);
 
     storage.enqueue(QueueDynamic(1), WorkerNoopJob {}).await?;
@@ -100,7 +100,7 @@ async fn legacy_hyphenated_queue_still_runs() -> TestResult {
     let runtime = storage
         .runtime(())
         .queue::<LegacyTeam>()
-        .worker::<WorkerNoop, WorkerNoopJob>()
+        .worker::<WorkerNoop>()
         .exit_when_processed(1);
     let stats = tokio::time::timeout(std::time::Duration::from_secs(3), runtime.run()).await??;
     assert_eq!(stats.processed, 1);
@@ -135,7 +135,7 @@ async fn dynamic_watcher_respects_excluded_static_child_and_nested_family() -> T
         .except_queue::<Billing>()
         .queue::<West>()
         .except_queue::<West>()
-        .worker::<WorkerNoop, WorkerNoopJob>()
+        .worker::<WorkerNoop>()
         .shutdown_on(async {
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             Ok(())

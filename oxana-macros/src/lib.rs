@@ -83,6 +83,8 @@ pub fn derive_job(input: TokenStream) -> TokenStream {
 /// the macro fills a `ctx: oxana::Ctx<App>` field. Set `ctx = state` to rename
 /// the field or `from_context = false` to implement `FromContext` yourself.
 ///
+/// The macro infers `Worker::Job` from the handler. For a batch type alias,
+/// specify `job = MailJob` explicitly. Register the worker with `.worker::<MailWorker>()`.
 /// Handlers return `Result<T, E>` or an alias. The runtime discards `T`.
 /// Set a fixed delay with `retry_delay_secs` or `retry_delay_ms`, or supply
 /// a function returning `Duration` via `retry_delay = Self::delay`.

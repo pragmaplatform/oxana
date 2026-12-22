@@ -46,10 +46,11 @@ impl oxana::FromContext<()> for DrainFailWorker {
     }
 }
 
-impl oxana::Worker<DrainFailJob> for DrainFailWorker {
+impl oxana::Worker for DrainFailWorker {
+    type Job = DrainFailJob;
     type Error = WorkerError;
 
-    async fn run_batch(
+    async fn process_batch(
         &self,
         _jobs: Vec<oxana::BatchItem<DrainFailJob>>,
     ) -> Result<(), WorkerError> {
@@ -68,7 +69,7 @@ pub async fn test_drain() -> TestResult {
         .runtime(ctx)
         .queue::<QueueDynamic>()
         .queue::<QueueStatic>()
-        .worker::<WorkerNoop, WorkerNoopJob>()
+        .worker::<WorkerNoop>()
         .exit_when_processed(2);
 
     storage.enqueue(QueueDynamic(1), WorkerNoopJob {}).await?;
@@ -137,10 +138,11 @@ impl oxana::FromContext<DrainSlowState> for DrainSlowWorker {
     }
 }
 
-impl oxana::Worker<DrainSlowJob> for DrainSlowWorker {
+impl oxana::Worker for DrainSlowWorker {
+    type Job = DrainSlowJob;
     type Error = WorkerError;
 
-    async fn run_batch(
+    async fn process_batch(
         &self,
         _jobs: Vec<oxana::BatchItem<DrainSlowJob>>,
     ) -> Result<(), WorkerError> {
@@ -179,7 +181,7 @@ pub async fn test_drain_heartbeats_while_jobs_run() -> TestResult {
     let runtime = storage
         .runtime(state.clone())
         .queue::<QueueStatic>()
-        .worker::<DrainSlowWorker, DrainSlowJob>()
+        .worker::<DrainSlowWorker>()
         .heartbeat_interval(HEARTBEAT_INTERVAL)
         .dead_process_threshold(DEAD_PROCESS_THRESHOLD);
 
@@ -214,7 +216,7 @@ pub async fn test_cancelled_drain_can_be_resurrected() -> TestResult {
     let runtime = storage
         .runtime(state.clone())
         .queue::<QueueStatic>()
-        .worker::<DrainSlowWorker, DrainSlowJob>()
+        .worker::<DrainSlowWorker>()
         .heartbeat_interval(HEARTBEAT_INTERVAL)
         .dead_process_threshold(DEAD_PROCESS_THRESHOLD);
 
@@ -243,7 +245,7 @@ pub async fn test_drain_preserves_running_runtime_process() -> TestResult {
     let runtime = storage
         .runtime(state.clone())
         .queue::<QueueStatic>()
-        .worker::<DrainSlowWorker, DrainSlowJob>()
+        .worker::<DrainSlowWorker>()
         // Keep the next heartbeat from hiding an incorrect removal.
         .heartbeat_interval(Duration::from_secs(5))
         .dead_process_threshold(Duration::from_secs(10))
@@ -278,7 +280,7 @@ pub async fn test_concurrent_drains_have_independent_processes() -> TestResult {
             .runtime(state.clone())
             .queue::<QueueStatic>()
             .queue::<QueueDynamic>()
-            .worker::<DrainSlowWorker, DrainSlowJob>()
+            .worker::<DrainSlowWorker>()
             .heartbeat_interval(Duration::from_secs(5))
             .dead_process_threshold(Duration::from_secs(10)),
     );
@@ -313,7 +315,7 @@ pub async fn test_drain_uses_custom_error_formatter() -> TestResult {
     let runtime = storage
         .runtime(())
         .queue::<QueueStatic>()
-        .worker::<DrainFailWorker, DrainFailJob>()
+        .worker::<DrainFailWorker>()
         .error_formatter(|error| format!("diagnostic:\n{error:?}"));
 
     storage.enqueue(QueueStatic, DrainFailJob).await?;

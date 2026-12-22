@@ -158,7 +158,7 @@ pub async fn test_batch_worker_processes_full_batch_once() -> TestResult {
     let runtime = storage
         .runtime(ctx)
         .queue::<QueueBatch>()
-        .worker::<FooBatchWorker, FooBatchJob>()
+        .worker::<FooBatchWorker>()
         .exit_when_processed(3);
 
     let values_key = uuid::Uuid::new_v4().to_string();
@@ -202,7 +202,7 @@ pub async fn test_batch_worker_flushes_partial_batch_after_timeout() -> TestResu
     let runtime = storage
         .runtime(ctx)
         .queue::<QueueBatch>()
-        .worker::<FooBatchWorker, FooBatchJob>()
+        .worker::<FooBatchWorker>()
         .exit_when_processed(2);
 
     let values_key = uuid::Uuid::new_v4().to_string();
@@ -246,7 +246,7 @@ pub async fn test_batch_worker_kills_only_invalid_jobs_in_mixed_batch() -> TestR
     let runtime = storage
         .runtime(ctx)
         .queue::<QueueBatch>()
-        .worker::<FooBatchWorker, FooBatchJob>()
+        .worker::<FooBatchWorker>()
         .exit_when_processed(2);
 
     let values_key = uuid::Uuid::new_v4().to_string();
@@ -302,7 +302,7 @@ pub async fn test_batch_worker_retries_each_job_after_batch_error() -> TestResul
     let runtime = storage
         .runtime(ctx)
         .queue::<QueueBatch>()
-        .worker::<RetryBatchWorker, RetryBatchJob>()
+        .worker::<RetryBatchWorker>()
         .exit_when_processed(4);
 
     storage.enqueue(QueueBatch, RetryBatchJob {}).await?;
@@ -333,7 +333,7 @@ pub async fn test_batch_worker_panic_marks_each_job_panicked() -> TestResult {
     let runtime = storage
         .runtime(ctx)
         .queue::<QueueBatch>()
-        .worker::<PanicBatchWorker, PanicBatchJob>()
+        .worker::<PanicBatchWorker>()
         .exit_when_processed(2);
 
     storage.enqueue(QueueBatch, PanicBatchJob {}).await?;
@@ -366,7 +366,7 @@ pub async fn test_batch_worker_never_exceeds_batch_size_with_higher_queue_concur
     let runtime = storage
         .runtime(ctx)
         .queue::<QueueBatchHighConcurrency>()
-        .worker::<SizingBatchWorker, SizingBatchJob>()
+        .worker::<SizingBatchWorker>()
         .exit_when_processed(5);
 
     let sizes_key = uuid::Uuid::new_v4().to_string();
@@ -405,7 +405,7 @@ pub async fn test_batch_worker_kills_all_invalid_jobs_without_processing() -> Te
     let runtime = storage
         .runtime(ctx)
         .queue::<QueueBatch>()
-        .worker::<FooBatchWorker, FooBatchJob>()
+        .worker::<FooBatchWorker>()
         .shutdown_on(async {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             Ok(())
@@ -447,7 +447,7 @@ pub async fn test_batch_worker_receives_context_per_job() -> TestResult {
     let runtime = storage
         .runtime(ctx)
         .queue::<QueueBatch>()
-        .worker::<ContextBatchWorker, ContextBatchJob>()
+        .worker::<ContextBatchWorker>()
         .exit_when_processed(2);
 
     let seen_key = uuid::Uuid::new_v4().to_string();

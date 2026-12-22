@@ -24,7 +24,8 @@ impl oxana::FromContext<Arc<Notify>> for WaitForCancellation {
     }
 }
 
-impl oxana::Worker<Cancellable> for WaitForCancellation {
+impl oxana::Worker for WaitForCancellation {
+    type Job = Cancellable;
     type Error = oxana::BoxError;
 
     async fn process(&self, _: Cancellable, ctx: &JobContext) -> Result<(), Self::Error> {
@@ -48,7 +49,7 @@ async fn cancellation_wakes_the_worker_and_releases_the_unique_claim() -> TestRe
     let runtime = storage
         .runtime(Arc::clone(&started))
         .queue::<QueueOne>()
-        .worker::<WaitForCancellation, Cancellable>()
+        .worker::<WaitForCancellation>()
         .heartbeat_interval(Duration::from_millis(20))
         .idle_poll_interval(Duration::from_millis(10))
         .exit_when_processed(1);

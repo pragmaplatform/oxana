@@ -19,10 +19,11 @@ impl<const BATCH: usize> oxana::FromContext<()> for PanicWorker<BATCH> {
     }
 }
 
-impl<const BATCH: usize> oxana::Worker<PanicJob> for PanicWorker<BATCH> {
+impl<const BATCH: usize> oxana::Worker for PanicWorker<BATCH> {
+    type Job = PanicJob;
     type Error = std::io::Error;
 
-    async fn run_batch(&self, jobs: Vec<BatchItem<PanicJob>>) -> Result<(), Self::Error> {
+    async fn process_batch(&self, jobs: Vec<BatchItem<PanicJob>>) -> Result<(), Self::Error> {
         assert_eq!(jobs.len(), BATCH);
         if jobs.iter().any(|job| job.ctx.meta.retries == 0) {
             panic!("recoverable worker panic");
@@ -68,7 +69,7 @@ async fn verify_recovery<const BATCH: usize>() -> TestResult {
             let mut runtime = storage
                 .runtime(())
                 .queue::<PanicQueue>()
-                .worker::<PanicWorker<BATCH>, PanicJob>()
+                .worker::<PanicWorker<BATCH>>()
                 .idle_poll_interval(Duration::from_millis(50))
                 .exit_when_processed((BATCH * if retry { 2 } else { 1 }) as u64);
             if custom {

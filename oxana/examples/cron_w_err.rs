@@ -45,7 +45,7 @@ pub async fn main() -> Result<(), oxana::OxanaError> {
 
     let ctx = WorkerContext {};
     let storage = oxana::Storage::builder().build_from_env()?;
-    let runtime = storage.runtime(ctx).worker::<TestWorker, TestJob>();
+    let runtime = storage.runtime(ctx).worker::<TestWorker>();
 
     runtime.run().await?;
 

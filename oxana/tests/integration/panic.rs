@@ -15,10 +15,11 @@ impl oxana::FromContext<()> for WorkerPanic {
     }
 }
 
-impl oxana::Worker<WorkerPanicJob> for WorkerPanic {
+impl oxana::Worker for WorkerPanic {
+    type Job = WorkerPanicJob;
     type Error = std::io::Error;
 
-    async fn run_batch(
+    async fn process_batch(
         &self,
         _jobs: Vec<oxana::BatchItem<WorkerPanicJob>>,
     ) -> Result<(), std::io::Error> {
@@ -40,7 +41,7 @@ pub async fn test_panic() -> TestResult {
     let runtime = storage
         .runtime(ctx)
         .queue::<QueueOne>()
-        .worker::<WorkerPanic, WorkerPanicJob>()
+        .worker::<WorkerPanic>()
         .exit_when_processed(1);
 
     storage.enqueue(QueueOne, WorkerPanicJob {}).await?;

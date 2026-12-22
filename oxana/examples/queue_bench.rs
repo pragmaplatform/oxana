@@ -90,9 +90,9 @@ async fn trial(
         .queue_with_concurrency::<BenchQueue>(concurrency)
         .exit_when_processed(count as u64);
     let runtime = if case == "batch_worker" {
-        runtime.worker::<BatchNoop, NoopJob>()
+        runtime.worker::<BatchNoop>()
     } else {
-        runtime.worker::<Noop, NoopJob>()
+        runtime.worker::<Noop>()
     };
     let runtime = if high_throughput {
         runtime.high_throughput()

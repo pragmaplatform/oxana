@@ -32,7 +32,7 @@ pub async fn test_snooze_reschedules_same_job_without_spending_a_retry() -> Test
     let runtime = storage
         .runtime(())
         .queue::<QueueOne>()
-        .worker::<WorkerSnooze, WorkerSnoozeJob>()
+        .worker::<WorkerSnooze>()
         .idle_poll_interval(Duration::from_millis(50))
         .exit_when_processed(1);
 
@@ -98,7 +98,8 @@ impl oxana::FromContext<WorkerState> for WorkerShortSnooze {
     }
 }
 
-impl oxana::Worker<WorkerShortSnoozeJob> for WorkerShortSnooze {
+impl oxana::Worker for WorkerShortSnooze {
+    type Job = WorkerShortSnoozeJob;
     type Error = oxana::BoxError;
 
     async fn process(
@@ -141,7 +142,7 @@ pub async fn test_snoozed_job_runs_again_after_delay() -> TestResult {
     let runtime = storage
         .runtime(ctx)
         .queue::<QueueOne>()
-        .worker::<WorkerShortSnooze, WorkerShortSnoozeJob>()
+        .worker::<WorkerShortSnooze>()
         .idle_poll_interval(Duration::from_millis(50))
         .exit_when_processed(2);
 
@@ -203,7 +204,8 @@ impl oxana::FromContext<()> for DrainSnoozeWorker {
 #[error("not ready yet")]
 struct WrappedSnooze(#[source] oxana::Snooze);
 
-impl oxana::Worker<DrainSnoozeJob> for DrainSnoozeWorker {
+impl oxana::Worker for DrainSnoozeWorker {
+    type Job = DrainSnoozeJob;
     type Error = oxana::BoxError;
 
     async fn process(
@@ -245,7 +247,7 @@ async fn test_drain_snooze_preserves_job_and_state() -> TestResult {
         let runtime = storage
             .runtime(())
             .queue::<QueueOne>()
-            .worker::<DrainSnoozeWorker, DrainSnoozeJob>();
+            .worker::<DrainSnoozeWorker>();
         let stats = tokio::time::timeout(Duration::from_secs(5), runtime.drain(QueueOne)).await??;
 
         assert_eq!(stats.processed, 1);

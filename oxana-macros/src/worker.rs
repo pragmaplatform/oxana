@@ -98,7 +98,7 @@ pub fn expand_worker(attr: TokenStream, mut input: ItemImpl) -> TokenStream {
     }
     let method = handler.unwrap_or_else(|| abort!(struct_ident, "missing async fn {}", hook));
     let (param, output, takes_ctx) = box_handler(method);
-    let type_args = match &args.job {
+    let job_type = match &args.job {
         Some(path) => quote!(#path),
         None if batch_config.is_some() => {
             let job = type_argument(&param, "Vec", 0)
@@ -146,17 +146,17 @@ pub fn expand_worker(attr: TokenStream, mut input: ItemImpl) -> TokenStream {
 
     let worker_impl = expand_worker_impl(
         struct_ident,
-        &type_args,
+        &job_type,
         &output,
         &args,
         batch_config,
         takes_ctx,
     );
-    let registry_impl = expand_registry(struct_ident, &type_args, &args);
+    let registry_impl = expand_registry(struct_ident, &args);
     let cron_conflict_validation = args.cron.as_ref().map_or_else(TokenStream::new, |_| {
         quote! {
             const _: () = assert!(
-                !<#type_args as oxana::Job>::REPLACES_ON_CONFLICT,
+                !<#job_type as oxana::Job>::REPLACES_ON_CONFLICT,
                 "cron jobs do not support `on_conflict = Replace`; use `Skip`"
             );
         }
@@ -280,14 +280,14 @@ fn type_argument<'a>(ty: &'a Type, name: &str, index: usize) -> Option<&'a Type>
 
 fn expand_worker_impl(
     struct_ident: &Ident,
-    type_args: &TokenStream,
+    job_type: &TokenStream,
     output: &TokenStream,
     args: &OxanaArgs,
     batch_config: Option<TokenStream>,
     takes_ctx: bool,
 ) -> TokenStream {
     let max_retries = match &args.max_retries {
-        Some(max_retries) => expand_max_retries(max_retries, type_args),
+        Some(max_retries) => expand_max_retries(max_retries),
         None => quote!(),
     };
 
@@ -310,7 +310,7 @@ fn expand_worker_impl(
     }
     .map(|body| {
         quote! {
-            fn retry_delay(&self, job: &#type_args, retries: u32) -> ::std::time::Duration {
+            fn retry_delay(&self, job: &Self::Job, retries: u32) -> ::std::time::Duration {
                 #body
             }
         }
@@ -341,14 +341,14 @@ fn expand_worker_impl(
     };
     let process = if batch_config.is_some() {
         quote! {
-            fn run_batch(&self, jobs: Vec<oxana::BatchItem<#type_args>>) -> #future {
+            fn process_batch(&self, jobs: Vec<oxana::BatchItem<Self::Job>>) -> #future {
                 oxana::discard_ok::<Self::Error, _>(Self::process_batch(self, jobs))
             }
         }
     } else {
         let ctx = takes_ctx.then(|| quote!(, ctx));
         quote! {
-            fn process<'a>(&'a self, job: #type_args, ctx: &'a oxana::JobContext) -> #future {
+            fn process<'a>(&'a self, job: Self::Job, ctx: &'a oxana::JobContext) -> #future {
                 oxana::discard_ok::<Self::Error, _>(Self::process(self, job #ctx))
             }
         }
@@ -368,7 +368,8 @@ fn expand_worker_impl(
         ),
     };
     quote! {
-        impl #generics oxana::Worker<#type_args> for #struct_ident #bounds {
+        impl #generics oxana::Worker for #struct_ident #bounds {
+            type Job = #job_type;
             type Error = #error;
 
             #process
@@ -386,7 +387,7 @@ fn expand_worker_impl(
     }
 }
 
-fn expand_registry(struct_ident: &Ident, type_args: &TokenStream, args: &OxanaArgs) -> TokenStream {
+fn expand_registry(struct_ident: &Ident, args: &OxanaArgs) -> TokenStream {
     let component_registry = match &args.registry {
         Some(registry) => quote!(#registry),
         None => quote!(ComponentRegistry),
@@ -400,7 +401,7 @@ fn expand_registry(struct_ident: &Ident, type_args: &TokenStream, args: &OxanaAr
                     type_name: stringify!(#struct_ident),
                     definition: || {
                         oxana::ComponentDefinition::WorkerRegistration(
-                            |runtime| runtime.worker::<#struct_ident, #type_args>()
+                            |runtime| runtime.worker::<#struct_ident>()
                         )
                     }
                 })
@@ -411,11 +412,11 @@ fn expand_registry(struct_ident: &Ident, type_args: &TokenStream, args: &OxanaAr
     }
 }
 
-fn expand_max_retries(max_retries: &MaxRetries, type_args: &TokenStream) -> TokenStream {
+fn expand_max_retries(max_retries: &MaxRetries) -> TokenStream {
     match max_retries {
         MaxRetries::Value(value) => {
             quote! {
-                fn max_retries(&self, _job: &#type_args) -> u32 {
+                fn max_retries(&self, _job: &Self::Job) -> u32 {
                     #value
                 }
             }
@@ -423,7 +424,7 @@ fn expand_max_retries(max_retries: &MaxRetries, type_args: &TokenStream) -> Toke
         MaxRetries::CustomFunc(func) => {
             let func = crate::hook(func, "max_retries");
             quote! {
-                fn max_retries(&self, job: &#type_args) -> u32 {
+                fn max_retries(&self, job: &Self::Job) -> u32 {
                     #func(self, job)
                 }
             }
@@ -461,19 +462,8 @@ fn expand_cron(cron: &Cron) -> TokenStream {
     let queue = &cron.queue;
 
     quote! {
-        fn cron_schedule() -> Option<String>
-        where
-            Self: Sized,
-        {
-            Some(#cron_schedule.to_string())
-        }
-
-        fn cron_queue_config() -> Option<oxana::QueueConfig>
-        where
-            Self: Sized,
-        {
-            use oxana::Queue;
-            Some(#queue::to_config())
+        fn cron() -> Option<oxana::CronConfig> {
+            Some(oxana::CronConfig::new::<#queue>(#cron_schedule))
         }
     }
 }

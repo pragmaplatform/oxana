@@ -34,11 +34,13 @@ impl BorrowingBatch {
 
 #[tokio::test]
 async fn inferred_error_is_independent_of_the_success_type() {
-    fn check<W: Worker<(), Error = io::Error>>() {}
+    fn check<W: Worker<Job = (), Error = io::Error>>() {}
     check::<PublicWorker>();
     check::<BorrowingWorker>();
     check::<BorrowingBatch>();
-    BorrowingBatch.run_batch(vec![]).await.unwrap();
+    Worker::process_batch(&BorrowingBatch, vec![])
+        .await
+        .unwrap();
 
     let worker = BorrowingWorker {
         ctx: oxana::Ctx::new("borrowed".into()),
@@ -67,7 +69,7 @@ impl AliasBatch {
 
 #[tokio::test]
 async fn inferred_errors_support_elided_borrowed_aliases() {
-    fn check<W: Worker<(), Error = io::Error>>() {}
+    fn check<W: Worker<Job = (), Error = io::Error>>() {}
     check::<AliasWorker>();
     check::<AliasBatch>();
     let ctx = oxana::JobContext::for_test(oxana::JobMeta::new("single".into(), 0));
@@ -100,10 +102,11 @@ fn derives_resolve_json_through_oxana() {
 async fn test_contexts_share_updates_only_with_their_clones() -> Result<(), oxana::OxanaError> {
     use oxana::{BatchItem, JobContext, JobMeta, JobProgress, JobState};
 
+    type Items = Vec<BatchItem<i64>>;
     struct Batch;
-    #[oxana::worker(registry = None, batch_size = 2, batch_timeout_ms = 50)]
+    #[oxana::worker(registry = None, job = i64, batch_size = 2, batch_timeout_ms = 50)]
     impl Batch {
-        async fn process_batch(&self, items: Vec<BatchItem<i64>>) -> Result<(), oxana::OxanaError> {
+        async fn process_batch(&self, items: Items) -> Result<(), oxana::OxanaError> {
             for item in items {
                 item.ctx.state.update_progress((item.job, 10)).await?;
             }
@@ -118,8 +121,9 @@ async fn test_contexts_share_updates_only_with_their_clones() -> Result<(), oxan
     assert!(!first.is_cancelled());
     assert_eq!(first.state.load::<i64>().await?, Some(3));
     assert_eq!(second.state.progress().await?, None);
-    Batch
-        .run_batch(vec![
+    Worker::process_batch(
+        &Batch,
+        vec![
             BatchItem {
                 job: 4,
                 ctx: first.clone(),
@@ -128,8 +132,9 @@ async fn test_contexts_share_updates_only_with_their_clones() -> Result<(), oxan
                 job: 7,
                 ctx: second.clone(),
             },
-        ])
-        .await?;
+        ],
+    )
+    .await?;
     assert_eq!(first.state.get::<i64>()?, Some(3));
     assert_eq!(second.state.get::<i64>()?, None);
     assert_eq!(

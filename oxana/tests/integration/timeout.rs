@@ -46,7 +46,7 @@ async fn timeout_drops_worker_retries_and_releases_claims() -> TestResult {
     let runtime = storage
         .runtime(dropped.clone())
         .queue::<QueueOne>()
-        .worker::<TimeoutWorker, TimeoutJob>()
+        .worker::<TimeoutWorker>()
         .failure_reporter(move |report| {
             let oxana::WorkerFailure::Error(error) = report.failure else {
                 panic!("expected a worker error");
@@ -103,7 +103,7 @@ async fn drain_stops_a_timed_out_worker() -> TestResult {
     let runtime = storage
         .runtime(CancellationToken::new())
         .queue::<QueueOne>()
-        .worker::<TimeoutWorker, TimeoutJob>();
+        .worker::<TimeoutWorker>();
     storage.enqueue(QueueOne, TimeoutJob { hang: true }).await?;
 
     let stats = tokio::time::timeout(Duration::from_secs(5), runtime.drain(QueueOne)).await??;
@@ -151,7 +151,7 @@ async fn batch_timeout_discards_only_the_cancelled_job() -> TestResult {
     let runtime = storage
         .runtime(storage.clone())
         .queue_with_concurrency::<QueueOne>(2)
-        .worker::<CancelDuringBatchWorker, WorkerNoopJob>()
+        .worker::<CancelDuringBatchWorker>()
         .heartbeat_interval(Duration::from_millis(20))
         .idle_poll_interval(Duration::from_millis(50))
         .exit_when_processed(2);
@@ -220,7 +220,7 @@ async fn zero_timeout_disables_the_batch_execution_limit() -> TestResult {
     let runtime = storage
         .runtime(completed.clone())
         .queue_with_concurrency::<QueueOne>(2)
-        .worker::<ZeroTimeoutWorker, WorkerNoopJob>()
+        .worker::<ZeroTimeoutWorker>()
         .exit_when_processed(2);
     storage.enqueue(QueueOne, WorkerNoopJob {}).await?;
     storage.enqueue(QueueOne, WorkerNoopJob {}).await?;

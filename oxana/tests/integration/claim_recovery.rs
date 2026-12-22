@@ -49,10 +49,14 @@ impl oxana::FromContext<Arc<State>> for RecoveryWorker {
     }
 }
 
-impl oxana::Worker<RecoveryJob> for RecoveryWorker {
+impl oxana::Worker for RecoveryWorker {
+    type Job = RecoveryJob;
     type Error = std::io::Error;
 
-    async fn run_batch(&self, jobs: Vec<oxana::BatchItem<RecoveryJob>>) -> Result<(), Self::Error> {
+    async fn process_batch(
+        &self,
+        jobs: Vec<oxana::BatchItem<RecoveryJob>>,
+    ) -> Result<(), Self::Error> {
         for job in jobs {
             self.0.executed.lock().await.push(job.ctx.meta.id);
             if job.job.block {
@@ -107,7 +111,7 @@ async fn shutdown_during_prefetch_recovers_unstarted_claims() -> TestResult {
         .runtime(Arc::clone(&state))
         .high_throughput()
         .queue_with(queue_config.clone())
-        .worker::<RecoveryWorker, RecoveryJob>()
+        .worker::<RecoveryWorker>()
         .shutdown_on(async move {
             shutdown_rx.await.map_err(std::io::Error::other)?;
             Ok(())
@@ -186,7 +190,7 @@ async fn throttle_state_error_before_claim_is_retried() -> TestResult {
             limit: 100,
             window: Duration::from_secs(1),
         }))
-        .worker::<RecoveryWorker, RecoveryJob>()
+        .worker::<RecoveryWorker>()
         .redis_error_backoff(Duration::from_millis(10))
         .exit_when_processed(1);
     let stats = tokio::time::timeout(WAIT, runtime.run()).await??;
@@ -254,7 +258,7 @@ async fn shared_brief_outage_recovers_claimed_jobs_without_restarting_runtimes()
         let runtime = runtime_storage
             .runtime(Arc::clone(&state))
             .queue_with(QueueConfig::as_static(&queue).concurrency(1))
-            .worker::<RecoveryWorker, RecoveryJob>()
+            .worker::<RecoveryWorker>()
             .heartbeat_interval(Duration::from_millis(50))
             .resurrect_scan_interval(Duration::from_millis(20))
             .exit_when_processed(1);
@@ -348,7 +352,7 @@ async fn recovers_after_claim_error(fault: Fault, active_handler: bool) -> TestR
     let runtime = runtime_storage
         .runtime(Arc::clone(&state))
         .queue_with(queue_config.clone())
-        .worker::<RecoveryWorker, RecoveryJob>()
+        .worker::<RecoveryWorker>()
         .heartbeat_interval(Duration::from_millis(20))
         .idle_poll_interval(Duration::from_millis(10))
         .shutdown_timeout(WAIT);
@@ -451,7 +455,7 @@ async fn recovers_transient_payload_read(throttled: bool) -> TestResult {
     let runtime = runtime_storage
         .runtime(Arc::clone(&state))
         .queue_with(queue_config)
-        .worker::<RecoveryWorker, RecoveryJob>()
+        .worker::<RecoveryWorker>()
         .exit_when_processed(1);
     let stats = tokio::time::timeout(WAIT, runtime.run()).await??;
     assert!(proxy.injected());
@@ -494,7 +498,7 @@ async fn interrupted_payload_read_retains_claim(cancel: bool, throttled: bool) -
     let runtime = runtime_storage
         .runtime(Arc::clone(&state))
         .queue_with(queue_config.clone())
-        .worker::<RecoveryWorker, RecoveryJob>()
+        .worker::<RecoveryWorker>()
         .heartbeat_interval(Duration::from_millis(20))
         .shutdown_timeout(WAIT)
         .shutdown_on(async move {
@@ -585,7 +589,7 @@ async fn run_replacement(
     let replacement = storage
         .runtime(state)
         .queue_with(queue_config)
-        .worker::<RecoveryWorker, RecoveryJob>()
+        .worker::<RecoveryWorker>()
         .idle_poll_interval(Duration::from_millis(10))
         .resurrect_scan_interval(Duration::from_millis(20))
         .exit_when_processed(count);
@@ -603,7 +607,8 @@ impl oxana::FromContext<bool> for FailureWorker {
         Self(**fail)
     }
 }
-impl oxana::Worker<FailureJob> for FailureWorker {
+impl oxana::Worker for FailureWorker {
+    type Job = FailureJob;
     type Error = std::io::Error;
     async fn process(&self, _: FailureJob, _: &oxana::JobContext) -> Result<(), Self::Error> {
         if self.0 {
@@ -626,7 +631,8 @@ impl oxana::FromContext<Arc<State>> for DeletedJobWorker {
         Self(Arc::clone(state))
     }
 }
-impl oxana::Worker<RecoveryJob> for DeletedJobWorker {
+impl oxana::Worker for DeletedJobWorker {
+    type Job = RecoveryJob;
     type Error = std::io::Error;
     async fn process(&self, job: RecoveryJob, ctx: &oxana::JobContext) -> Result<(), Self::Error> {
         if job.block {
@@ -663,7 +669,7 @@ async fn regression_deleting_running_job_does_not_stop_runtime_on_failure() -> T
     let runtime = storage
         .runtime(Arc::clone(&state))
         .queue_with(QueueConfig::as_static(&queue).concurrency(1))
-        .worker::<DeletedJobWorker, RecoveryJob>()
+        .worker::<DeletedJobWorker>()
         .idle_poll_interval(Duration::from_millis(10))
         .exit_when_processed(2);
     let (result, deletion) = tokio::join!(tokio::time::timeout(WAIT, runtime.run()), async {
@@ -725,7 +731,7 @@ async fn failed_handoff_retains_recoverable_work_before_or_after_commit() -> Tes
                 runtime_storage
                     .runtime(true)
                     .queue_with(QueueConfig::as_static(&queue).concurrency(1))
-                    .worker::<FailureWorker, FailureJob>()
+                    .worker::<FailureWorker>()
                     .idle_poll_interval(Duration::from_millis(10))
                     .run(),
             )
@@ -746,7 +752,7 @@ async fn failed_handoff_retains_recoverable_work_before_or_after_commit() -> Tes
                     storage
                         .runtime(false)
                         .queue_with(QueueConfig::as_static(&queue).concurrency(1))
-                        .worker::<FailureWorker, FailureJob>()
+                        .worker::<FailureWorker>()
                         .resurrect_scan_interval(Duration::from_millis(10))
                         .idle_poll_interval(Duration::from_millis(10))
                         .exit_when_processed(1)
@@ -805,7 +811,7 @@ async fn acknowledgment_failure_stops_runtime_and_recovers_only_uncommitted_work
             runtime_storage
                 .runtime(Arc::clone(&state))
                 .queue_with(queue_config.clone())
-                .worker::<RecoveryWorker, RecoveryJob>()
+                .worker::<RecoveryWorker>()
                 .idle_poll_interval(Duration::from_millis(10))
                 .run(),
         )

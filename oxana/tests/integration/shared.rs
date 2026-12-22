@@ -23,10 +23,11 @@ pub struct WorkerNoopJob {}
 
 pub struct WorkerNoop;
 
-impl oxana::Worker<WorkerNoopJob> for WorkerNoop {
+impl oxana::Worker for WorkerNoop {
+    type Job = WorkerNoopJob;
     type Error = WorkerError;
 
-    async fn run_batch(
+    async fn process_batch(
         &self,
         _jobs: Vec<oxana::BatchItem<WorkerNoopJob>>,
     ) -> Result<(), WorkerError> {
@@ -52,10 +53,11 @@ pub struct WorkerRedisSet {
     pub state: oxana::Ctx<WorkerState>,
 }
 
-impl oxana::Worker<WorkerRedisSetJob> for WorkerRedisSet {
+impl oxana::Worker for WorkerRedisSet {
+    type Job = WorkerRedisSetJob;
     type Error = WorkerError;
 
-    async fn run_batch(
+    async fn process_batch(
         &self,
         jobs: Vec<oxana::BatchItem<WorkerRedisSetJob>>,
     ) -> Result<(), WorkerError> {
