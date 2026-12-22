@@ -3,6 +3,8 @@ mod queue;
 mod registry;
 mod worker;
 
+use darling::FromDeriveInput;
+use heck::ToSnakeCase;
 use job::*;
 use queue::*;
 use registry::*;
@@ -28,11 +30,32 @@ fn hook(path: &syn::Path, name: &str) -> proc_macro2::TokenStream {
 }
 
 /// Marks a unit struct as a queue group for `only_group` and `except_group`.
+/// Names default to `snake_case`. Use `#[oxana(name = "io")]` to pin a deployment name.
 #[proc_macro_error]
-#[proc_macro_derive(QueueGroup)]
+#[proc_macro_derive(QueueGroup, attributes(oxana))]
 pub fn derive_queue_group(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
+    #[derive(FromDeriveInput)]
+    #[darling(attributes(oxana))]
+    struct GroupArgs {
+        name: Option<syn::LitStr>,
+    }
+
     let name = &input.ident;
+    let args = match GroupArgs::from_derive_input(&input) {
+        Ok(args) => args,
+        Err(error) => return error.write_errors().into(),
+    };
+    let label = args.name.unwrap_or_else(|| {
+        syn::LitStr::new(&name.unraw().to_string().to_snake_case(), name.span())
+    });
+    let value = label.value();
+    if value.is_empty() || value.contains(',') || value.trim() != value {
+        proc_macro_error2::abort!(
+            label,
+            "expected a non-empty group name without commas or surrounding whitespace"
+        );
+    }
     let (generics, ty, bounds) = input.generics.split_for_impl();
     if !matches!(
         input.data,
@@ -45,7 +68,9 @@ pub fn derive_queue_group(input: TokenStream) -> TokenStream {
     }
     quote::quote! {
         #[automatically_derived]
-        impl #generics oxana::QueueGroup for #name #ty #bounds {}
+        impl #generics oxana::QueueGroup for #name #ty #bounds {
+            const NAME: &'static str = #label;
+        }
     }
     .into()
 }

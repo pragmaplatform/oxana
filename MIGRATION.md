@@ -59,7 +59,17 @@ Remove `.shutdown_on_ctrl_c()` to keep the default listener. It handles SIGINT a
 
 Both settings still default to one second and require a nonzero duration. The high-throughput preset sets the idle poll interval to 100 ms.
 
+### Environment settings
+
+Existing `Storage::from_env()` and `build_from_env()` calls still read only Redis URLs. Invalid Unicode in `REDIS_STATS_URL` now returns a configuration error. To opt in to additional settings, use `Storage::builder().with_env()?.build_from_env()?` and `storage.runtime(ctx).with_env()?`. Update producers and consumers together before changing `OXANA_STORAGE_NAMESPACE`.
+
+`run()` now rejects `dead_process_threshold <= heartbeat_interval`. Set the threshold comfortably above the heartbeat interval for every worker in the namespace. Config overlays publish the threshold to shared monitoring only after successful startup validation.
+
+If application code already restricts queues, place mandatory typed exclusions after `with_config` and `with_env`. An overlay supplying either inclusion list replaces all earlier inclusions. The two exclusion lists follow the same rule independently. See the [configuration reference](https://github.com/pragmaplatform/oxana/blob/main/oxana/README.md#environment-and-file-configuration).
+
 ## Queue configuration and groups
+
+Manual `QueueGroup` implementations must define `NAME`. Derived groups use the snake_case struct name. Use `#[oxana(name = "background")]` to keep deployment names stable across renames.
 
 `QueueConfig` now stores group membership privately. Replace struct literals and struct updates with `QueueConfig::as_static(key)` or `QueueConfig::as_dynamic(prefix)` and chain your existing settings. When destructuring, add `..` as in `let QueueConfig { kind, concurrency, .. } = config;`. Both constructors default to fixed concurrency of one and no throttle. Queue derives and existing constructor calls need no changes.
 
@@ -67,7 +77,9 @@ Groups are optional. For example, a manual queue can join a group without enabli
 
 ```rust
 struct Background;
-impl oxana::QueueGroup for Background {}
+impl oxana::QueueGroup for Background {
+    const NAME: &'static str = "background";
+}
 
 let reports = oxana::QueueConfig::as_static("reports")
     .concurrency(4)

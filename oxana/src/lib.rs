@@ -87,6 +87,7 @@ mod job_envelope;
 mod job_state;
 mod launcher;
 mod metrics;
+mod overlay;
 mod pool_retry_config;
 mod queue;
 mod result_collector;
@@ -124,6 +125,7 @@ pub use crate::job_envelope::{
 };
 pub use crate::job_state::{JobProgress, JobProgressIterator, JobState};
 pub use crate::metrics::*;
+pub use crate::overlay::{Limit, RuntimeConfig, StorageConfig};
 pub use crate::pool_retry_config::PoolRetryConfig;
 pub use crate::queue::{
     Queue, QueueConcurrency, QueueConfig, QueueGroup, QueueKey, QueueKind, QueueRuntimeConfig,

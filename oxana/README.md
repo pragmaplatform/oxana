@@ -471,9 +471,81 @@ let interactive = storage.runtime(ctx)
 - `run()` resolves groups after registration, including registry and implicit cron queues. A selected or excluded group with no registered queues returns `OxanaError::ConfigError`.
 - Dynamic subqueues follow their parent. The instance only schedules cron jobs for included queues. `catalog()` still lists all registrations, and explicit `drain(queue)` calls are independent of these filters.
 
-For manual configuration, use `impl oxana::QueueGroup for Background {}` and `QueueConfig::as_static("digest").group::<Background>()`. Groups need no separate registration. Run the [two-instance example](https://github.com/pragmaplatform/oxana/blob/main/oxana/examples/queue_groups.rs) with `REDIS_URL=redis://127.0.0.1/ cargo run -p oxana --example queue_groups`.
+For manual configuration, use `impl oxana::QueueGroup for Background { const NAME: &'static str = "background"; }` and `QueueConfig::as_static("digest").group::<Background>()`. Groups need no separate registration. Run the [two-instance example](https://github.com/pragmaplatform/oxana/blob/main/oxana/examples/queue_groups.rs) with `REDIS_URL=redis://127.0.0.1/ cargo run -p oxana --example queue_groups`.
 
 `Storage` remains the enqueueing and monitoring handle; `RuntimeBuilder<C>` is the worker setup and execution handle for app context type `C`.
+
+#### Environment and file configuration
+
+Opt in separately on each builder. A producer can read just the storage settings. `Storage::from_env()` and `build_from_env()` alone still read only `REDIS_URL` and optional `REDIS_STATS_URL`. Keep credentials in those variables, outside the serializable configs.
+
+```rust
+let storage = oxana::Storage::builder().with_env()?.build_from_env()?;
+storage.runtime(ctx)
+    .register::<Components>()
+    .with_env()?
+    .run()
+    .await?;
+```
+
+Try the [environment example](https://github.com/pragmaplatform/oxana/blob/main/oxana/examples/env_config.rs) against a local Redis instance. Seed the queues once, then run each worker command in a separate terminal with the same Redis URL.
+
+```sh
+export REDIS_URL=redis://127.0.0.1/
+cargo run -p oxana --example env_config -- seed
+OXANA_RUNTIME_ONLY_GROUPS=mail cargo run -p oxana --example env_config
+OXANA_RUNTIME_ONLY_GROUPS=heavy_processing cargo run -p oxana --example env_config
+```
+
+`#[derive(oxana::QueueGroup)]` converts `HeavyProcessing` to `heavy_processing`. Pin a stable name with `#[oxana(name = "mail")]` so a Rust rename does not change your deployment. Names are case-sensitive. If two marker types share a name, selecting that name fails. Typed selectors still distinguish the types.
+
+Both builders accept `with_config(config)?`, `with_env()?` and `with_env_prefix("BILLING_")?`. A custom prefix replaces `OXANA_`, giving `BILLING_STORAGE_*` and `BILLING_RUNTIME_*` with no fallback. It leaves Redis URL variables unchanged. Oxana reads the process environment directly and does not load dotenv files. Unknown settings under the selected section fail validation, except Kubernetes service-link variables.
+
+Use `StorageConfig` and `RuntimeConfig` with Serde or construct them with `Default::default()` and assign fields. Both also expose `from_env()` and `from_env_prefix(prefix)`. File keys use lowercase snake case without the prefix. Unknown fields are rejected.
+
+```rust
+let settings: oxana::RuntimeConfig = serde_json::from_str(
+    r#"{"only_groups":["mail"], "shutdown_timeout":"2m"}"#
+)?;
+let runtime = storage.runtime(ctx)
+    .with_config(settings)?
+    .with_env()?
+    .prefetch_limit(4);
+```
+
+**Order matters.** Later settings override supplied fields and leave omitted fields alone. A layer that specifies either `only_*` list replaces **all** earlier inclusions, including typed ones. The same applies independently to `except_*`. For example, `OXANA_RUNTIME_ONLY_QUEUES=reports` replaces the file's `mail` group above. Within a layer, queues and groups combine. Later typed calls add to the selection. Place mandatory exclusions after the last overlay. Exclusions always win.
+
+Use comma-separated names in the environment and arrays in files. Environment lists trim whitespace and remove duplicates. Empty lists and empty items are errors. Queue names identify static keys or dynamic prefixes. Select `tenant` for all its children. Use a typed selector if a static key and a dynamic prefix coincide. Use a file or typed selector for keys containing commas. `run()` checks names after all registrations and logs the selected queues at info level.
+
+| Runtime variable | Default |
+| --- | --- |
+| `OXANA_RUNTIME_ONLY_GROUPS`, `OXANA_RUNTIME_ONLY_QUEUES` | All registered queues |
+| `OXANA_RUNTIME_EXCEPT_GROUPS`, `OXANA_RUNTIME_EXCEPT_QUEUES` | No exclusions |
+| `OXANA_RUNTIME_PREFETCH_LIMIT` | `1` (range 1–32) |
+| `OXANA_RUNTIME_IDLE_POLL_INTERVAL` | `1s` |
+| `OXANA_RUNTIME_THROTTLED_QUEUE_FALLBACK_WAIT` | `100ms` |
+| `OXANA_RUNTIME_RETRY_POLL_INTERVAL`, `OXANA_RUNTIME_SCHEDULE_POLL_INTERVAL` | `300ms` each |
+| `OXANA_RUNTIME_SHUTDOWN_TIMEOUT` | `180s` |
+| `OXANA_RUNTIME_HEARTBEAT_INTERVAL` | `500ms` |
+| `OXANA_RUNTIME_DEAD_PROCESS_THRESHOLD` | `5s` |
+| `OXANA_RUNTIME_RESURRECT_SCAN_INTERVAL` | `2s` |
+| `OXANA_RUNTIME_REDIS_FAILURE_TOLERANCE` | `30` |
+| `OXANA_RUNTIME_REDIS_ERROR_BACKOFF` | `1s` |
+| `OXANA_RUNTIME_CRON_INITIAL_OFFSET` | `3s` |
+| `OXANA_RUNTIME_CRON_LOOKAHEAD` | `30s` |
+| `OXANA_RUNTIME_CRON_TICK_INTERVAL` | `1s` |
+
+| Storage variable | Default |
+| --- | --- |
+| `OXANA_STORAGE_NAMESPACE` | Existing Redis namespace (`oxanus`) |
+| `OXANA_STORAGE_MAX_POOL_SIZE` | `50` |
+| `OXANA_STORAGE_POOL_TIMEOUT` | `300ms` for wait, create and recycle |
+| `OXANA_STORAGE_REDIS_RESPONSE_TIMEOUT` | `60s` |
+| `OXANA_STORAGE_DEAD_JOB_LIMIT` | `1000` |
+
+Durations require units, including `0s`. Use positive durations except for the cron initial offset, cron lookahead and shutdown timeout. A shutdown timeout of `0s` sets an immediate deadline. Use `unlimited` for no shutdown deadline or no dead-job retention cap (`Limit::Unlimited` in Rust). Otherwise the retention limit must be positive. Pool settings only affect pools Oxana creates.
+
+**Keep fleet settings consistent.** Use the same namespace on producers, workers and monitoring processes. Coordinate the retention limit, heartbeat interval and dead-process threshold across workers. `run()` rejects a threshold at or below the local heartbeat interval. Leave enough margin for every peer or running jobs may be recovered prematurely and executed twice.
 
 #### Shutdown
 

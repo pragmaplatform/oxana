@@ -8,3 +8,7 @@ struct MissingMarker;
 struct Reports;
 
 fn main() {}
+
+#[derive(oxana::QueueGroup)]
+#[oxana(name = "fast,slow")]
+struct Ambiguous;

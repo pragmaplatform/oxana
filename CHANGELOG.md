@@ -7,6 +7,8 @@ All notable changes to this project will be documented in this file.
 ### Breaking changes
 
 - Remove `RuntimeBuilder::shutdown_on_ctrl_c()`. The default listener handles both SIGTERM and SIGINT on Unix and Ctrl+C on Windows. Rename `dequeue_timeout` to `idle_poll_interval` and `dispatcher_idle_sleep` to `redis_error_backoff`.
+- Manual `QueueGroup` implementations must define `const NAME: &'static str`. Derived names default to snake_case and accept `#[oxana(name = "mail")]`.
+- Reject a dead-process threshold at or below the heartbeat interval when starting a runtime. Reject invalid Unicode in `REDIS_STATS_URL`.
 - Construct `QueueConfig` with `as_static` or `as_dynamic`. The new private group membership field prevents struct literals.
 - Change `Queue::key()` to return `Result<String, OxanaError>`. Dynamic queue serialization failures now propagate to callers. Existing Redis keys keep their encoding.
 - Return `EnqueueOutcome::Enqueued(id)`, `Replaced(id)`, or `Skipped(id)` from enqueue operations. Bulk calls report one outcome per input in order. Replace `try_enqueue()` with `enqueue()` and use `.into_id()` when only the ID matters.
@@ -22,6 +24,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Load partial `RuntimeConfig` and `StorageConfig` settings from Serde or opt in to `OXANA_RUNTIME_*` and `OXANA_STORAGE_*` on the builders. Supports custom prefixes, named queue and group filters, and durations with units. Log selected queues at startup.
 - Select queues by typed group with `only_group::<G>()` and `except_group::<G>()`. Derive `QueueGroup` on a marker struct and use `#[oxana(groups(G))]` or `QueueConfig::group::<G>()` to assign queues.
 - Pass an exact `&str` queue key to `enqueued_count`, `latency_ms`, `list_queue_jobs`, `queue_config`, `reset_queue_config`, and `wipe_queue`. `queue_configs` accepts slices of borrowed or owned keys. Dashboard controls can use `set_queue_state_by_key` and `set_queue_concurrency_by_key` with the registered queue configuration.
 - Read current job state from Redis with `JobState::load().await`. The `progress()` method uses this live read.
