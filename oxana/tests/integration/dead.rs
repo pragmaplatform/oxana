@@ -11,7 +11,7 @@ pub struct WorkerFail;
 impl oxana::Job for WorkerFailJob {}
 
 impl oxana::FromContext<()> for WorkerFail {
-    fn from_context(_ctx: &oxana::Context<()>) -> Self {
+    fn from_context(_ctx: &oxana::Ctx<()>) -> Self {
         Self
     }
 }

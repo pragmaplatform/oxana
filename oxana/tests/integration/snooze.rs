@@ -87,13 +87,13 @@ pub struct WorkerShortSnoozeJob {
 }
 
 pub struct WorkerShortSnooze {
-    state: oxana::Context<WorkerState>,
+    state: oxana::Ctx<WorkerState>,
 }
 
 impl oxana::Job for WorkerShortSnoozeJob {}
 
 impl oxana::FromContext<WorkerState> for WorkerShortSnooze {
-    fn from_context(ctx: &oxana::Context<WorkerState>) -> Self {
+    fn from_context(ctx: &oxana::Ctx<WorkerState>) -> Self {
         Self { state: ctx.clone() }
     }
 }
@@ -189,7 +189,7 @@ impl oxana::Job for DrainSnoozeJob {}
 struct DrainSnoozeWorker;
 
 impl oxana::FromContext<()> for DrainSnoozeWorker {
-    fn from_context(_ctx: &oxana::Context<()>) -> Self {
+    fn from_context(_ctx: &oxana::Ctx<()>) -> Self {
         Self
     }
 }

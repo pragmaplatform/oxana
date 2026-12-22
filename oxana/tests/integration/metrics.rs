@@ -32,7 +32,7 @@ impl oxana::Job for MetricSuccessJob {}
 struct MetricSuccessWorker;
 
 impl oxana::FromContext<()> for MetricSuccessWorker {
-    fn from_context(_ctx: &oxana::Context<()>) -> Self {
+    fn from_context(_ctx: &oxana::Ctx<()>) -> Self {
         Self
     }
 }
@@ -59,7 +59,7 @@ impl oxana::Job for MetricFailJob {}
 struct MetricFailWorker;
 
 impl oxana::FromContext<()> for MetricFailWorker {
-    fn from_context(_ctx: &oxana::Context<()>) -> Self {
+    fn from_context(_ctx: &oxana::Ctx<()>) -> Self {
         Self
     }
 }
@@ -87,7 +87,7 @@ impl oxana::Job for MetricPanicJob {}
 struct MetricPanicWorker;
 
 impl oxana::FromContext<()> for MetricPanicWorker {
-    fn from_context(_ctx: &oxana::Context<()>) -> Self {
+    fn from_context(_ctx: &oxana::Ctx<()>) -> Self {
         Self
     }
 }
@@ -102,7 +102,7 @@ impl oxana::Job for MetricBatchJob {}
 struct MetricBatchWorker;
 
 impl oxana::FromContext<()> for MetricBatchWorker {
-    fn from_context(_ctx: &oxana::Context<()>) -> Self {
+    fn from_context(_ctx: &oxana::Ctx<()>) -> Self {
         Self
     }
 }

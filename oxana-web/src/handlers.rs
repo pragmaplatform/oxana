@@ -1360,7 +1360,7 @@ mod tests {
     struct OnDemandWorker;
 
     impl oxana::FromContext<()> for OnDemandWorker {
-        fn from_context(_ctx: &oxana::Context<()>) -> Self {
+        fn from_context(_ctx: &oxana::Ctx<()>) -> Self {
             Self
         }
     }

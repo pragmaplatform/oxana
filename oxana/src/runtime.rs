@@ -6,7 +6,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::config::{Config, ErrorFormatterFn, RetryDelayOverrideFn, RuntimeSettings};
-use crate::context::Context;
+use crate::context::Ctx;
 use crate::drainer::{self, DrainStats};
 use crate::error::OxanaError;
 use crate::failure::{FailureReporterFn, WorkerFailureReport};
@@ -28,7 +28,7 @@ where
     storage: Storage,
     config: Config<DT>,
     settings: RuntimeSettings,
-    ctx: Context<DT>,
+    ctx: Ctx<DT>,
 }
 
 impl<DT> RuntimeBuilder<DT>
@@ -43,7 +43,7 @@ where
             storage,
             config: Config::new(),
             settings: RuntimeSettings::new(),
-            ctx: Context::new(ctx),
+            ctx: Ctx::new(ctx),
         }
     }
 

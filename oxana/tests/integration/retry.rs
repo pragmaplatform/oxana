@@ -13,13 +13,13 @@ pub struct WorkerRedisSetWithRetryJob {
 }
 
 pub struct WorkerRedisSetWithRetry {
-    state: oxana::Context<WorkerState>,
+    state: oxana::Ctx<WorkerState>,
 }
 
 impl oxana::Job for WorkerRedisSetWithRetryJob {}
 
 impl oxana::FromContext<WorkerState> for WorkerRedisSetWithRetry {
-    fn from_context(ctx: &oxana::Context<WorkerState>) -> Self {
+    fn from_context(ctx: &oxana::Ctx<WorkerState>) -> Self {
         Self { state: ctx.clone() }
     }
 }
@@ -109,13 +109,13 @@ pub struct WorkerStateResumeDefaultJob {
 }
 
 pub struct WorkerStateResumeDefault {
-    state: oxana::Context<WorkerState>,
+    state: oxana::Ctx<WorkerState>,
 }
 
 impl oxana::Job for WorkerStateResumeDefaultJob {}
 
 impl oxana::FromContext<WorkerState> for WorkerStateResumeDefault {
-    fn from_context(ctx: &oxana::Context<WorkerState>) -> Self {
+    fn from_context(ctx: &oxana::Ctx<WorkerState>) -> Self {
         Self { state: ctx.clone() }
     }
 }
@@ -157,7 +157,7 @@ pub struct WorkerStateNoResumeJob {
 }
 
 pub struct WorkerStateNoResume {
-    state: oxana::Context<WorkerState>,
+    state: oxana::Ctx<WorkerState>,
 }
 
 impl oxana::Job for WorkerStateNoResumeJob {
@@ -167,7 +167,7 @@ impl oxana::Job for WorkerStateNoResumeJob {
 }
 
 impl oxana::FromContext<WorkerState> for WorkerStateNoResume {
-    fn from_context(ctx: &oxana::Context<WorkerState>) -> Self {
+    fn from_context(ctx: &oxana::Ctx<WorkerState>) -> Self {
         Self { state: ctx.clone() }
     }
 }
@@ -353,7 +353,7 @@ pub struct WorkerAlwaysFail;
 impl oxana::Job for WorkerAlwaysFailJob {}
 
 impl oxana::FromContext<WorkerState> for WorkerAlwaysFail {
-    fn from_context(_ctx: &oxana::Context<WorkerState>) -> Self {
+    fn from_context(_ctx: &oxana::Ctx<WorkerState>) -> Self {
         Self
     }
 }

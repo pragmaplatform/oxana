@@ -19,7 +19,7 @@ impl oxana::Job for Cancellable {
 struct WaitForCancellation(Arc<Notify>);
 
 impl oxana::FromContext<Arc<Notify>> for WaitForCancellation {
-    fn from_context(started: &oxana::Context<Arc<Notify>>) -> Self {
+    fn from_context(started: &oxana::Ctx<Arc<Notify>>) -> Self {
         Self(Arc::clone(started))
     }
 }

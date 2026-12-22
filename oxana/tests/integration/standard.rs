@@ -72,11 +72,11 @@ impl oxana::Job for ShutdownProgressJob {
 }
 
 struct ShutdownProgressWorker {
-    state: oxana::Context<ShutdownDrainState>,
+    state: oxana::Ctx<ShutdownDrainState>,
 }
 
 impl oxana::FromContext<ShutdownDrainState> for ShutdownProgressWorker {
-    fn from_context(ctx: &oxana::Context<ShutdownDrainState>) -> Self {
+    fn from_context(ctx: &oxana::Ctx<ShutdownDrainState>) -> Self {
         Self { state: ctx.clone() }
     }
 }
@@ -397,10 +397,10 @@ impl oxana::Job for BlockedShutdownJob {
     }
 }
 
-struct BlockedShutdownWorker<const BATCH: bool>(oxana::Context<BlockedShutdownState>);
+struct BlockedShutdownWorker<const BATCH: bool>(oxana::Ctx<BlockedShutdownState>);
 
 impl<const BATCH: bool> oxana::FromContext<BlockedShutdownState> for BlockedShutdownWorker<BATCH> {
-    fn from_context(ctx: &oxana::Context<BlockedShutdownState>) -> Self {
+    fn from_context(ctx: &oxana::Ctx<BlockedShutdownState>) -> Self {
         Self(ctx.clone())
     }
 }
@@ -426,7 +426,7 @@ impl<const BATCH: bool> oxana::Worker<BlockedShutdownJob> for BlockedShutdownWor
 struct RecoveredShutdownWorker;
 
 impl oxana::FromContext<()> for RecoveredShutdownWorker {
-    fn from_context(_: &oxana::Context<()>) -> Self {
+    fn from_context(_: &oxana::Ctx<()>) -> Self {
         Self
     }
 }

@@ -74,6 +74,24 @@ pub struct BatchItem<Args> {
     pub ctx: JobContext,
 }
 
+// Resolve aliases through Rust's type system while keeping the inherent
+// handler's original return type available to direct callers.
+#[doc(hidden)]
+pub trait HandlerOutput {
+    type Error;
+}
+
+impl<T, E> HandlerOutput for Result<T, E> {
+    type Error = E;
+}
+
+#[doc(hidden)]
+pub fn discard_ok<T, E>(
+    future: impl Future<Output = Result<T, E>>,
+) -> impl Future<Output = Result<(), E>> {
+    futures::TryFutureExt::map_ok(future, |_| ())
+}
+
 /// Executes a job or a batch. Use `#[oxana::worker]` on an inherent impl
 /// to generate this trait and [`FromContext`] from an async handler.
 /// Manual implementations can use native async methods with `Send` futures.
@@ -173,7 +191,7 @@ pub trait Worker<Args: Send + 'static>: Send + Sync {
 
 /// Constructs a worker from the runtime's shared application state.
 pub trait FromContext<T> {
-    fn from_context(ctx: &crate::Context<T>) -> Self;
+    fn from_context(ctx: &crate::Ctx<T>) -> Self;
 }
 
 #[async_trait::async_trait]
@@ -193,7 +211,7 @@ pub trait Processable: Send {
 pub(crate) type WorkerError = Box<dyn std::error::Error + Send + Sync + 'static>;
 pub type BoxedProcessable = Box<dyn Processable>;
 
-/// Type-erased worker error, used as the default [`Worker::Error`] type.
+/// Type-erased error for workers that can return multiple error types.
 ///
 /// Note that `BoxError` intentionally does not implement [`std::error::Error`]:
 /// doing so would conflict with the blanket `From<E: Error>` impl (via the
@@ -794,6 +812,102 @@ mod tests {
         }
     }
 
+    #[derive(Serialize, oxana::Job)]
+    struct MacroJob;
+
+    #[tokio::test]
+    async fn braced_worker_accepts_result_alias_without_job_context() {
+        use oxana::FromContext;
+
+        struct Empty {}
+
+        #[oxana::worker(registry = None)]
+        impl Empty {
+            #[deny(unused_braces)]
+            #[rustfmt::skip]
+            async fn process(&self, _: MacroJob) -> std::io::Result<()> { Ok(()) }
+        }
+
+        let worker = Empty::from_context(&oxana::Ctx::new(()));
+        let result: std::io::Result<()> =
+            oxana::Worker::process(&worker, MacroJob, &job_context(MacroJob)).await;
+        result.unwrap();
+    }
+
+    #[tokio::test]
+    async fn named_context_field_shares_existing_arc_without_debug_bound() {
+        use oxana::FromContext;
+        use std::sync::Arc;
+
+        struct State(u32);
+
+        #[derive(Debug)]
+        struct Counter {
+            state: oxana::Ctx<State>,
+        }
+
+        #[oxana::worker(context = State, ctx = state, registry = None)]
+        impl Counter {
+            async fn process(&self, _: MacroJob) -> Result<u32, WorkerError> {
+                let read: for<'worker> fn(&'worker State) -> u32 = |state| state.0;
+                Ok(read(&self.state))
+            }
+        }
+
+        let state = Arc::new(State(42));
+        let worker = Counter::from_context(&oxana::Ctx::from_arc(Arc::clone(&state)));
+        assert!(std::ptr::eq(&*worker.state, &*state));
+        assert_eq!(format!("{worker:?}"), "Counter { state: Ctx { .. } }");
+        assert_eq!(worker.process(MacroJob).await.unwrap(), 42);
+        oxana::Worker::process(&worker, MacroJob, &job_context(MacroJob))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn custom_constructor_and_batch_context_preserve_errors() {
+        use oxana::FromContext;
+
+        struct Batch {
+            limit: usize,
+        }
+
+        impl FromContext<usize> for Batch {
+            fn from_context(ctx: &oxana::Ctx<usize>) -> Self {
+                Self { limit: **ctx }
+            }
+        }
+
+        #[oxana::worker(from_context = false, registry = None, batch_size = 2, batch_timeout_ms = 50)]
+        impl Batch {
+            async fn process_batch(
+                &self,
+                jobs: Vec<oxana::BatchItem<MacroJob>>,
+                ctx: &oxana::JobContext,
+            ) -> std::io::Result<usize> {
+                assert_eq!(jobs.first().unwrap().ctx.meta.id, ctx.meta.id);
+                if jobs.len() > self.limit {
+                    return Err(WorkerError::other("too many jobs"));
+                }
+                Ok(jobs.len())
+            }
+        }
+
+        let worker = Batch::from_context(&oxana::Ctx::new(1));
+        let item = || oxana::BatchItem {
+            job: MacroJob,
+            ctx: job_context(MacroJob),
+        };
+        oxana::Worker::run_batch(&worker, vec![]).await.unwrap();
+        oxana::Worker::run_batch(&worker, vec![item()])
+            .await
+            .unwrap();
+        let err = oxana::Worker::run_batch(&worker, vec![item(), item()])
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "too many jobs");
+    }
+
     #[tokio::test]
     async fn boxed_handler_keeps_unused_fields_until_future_drop() {
         use tokio_util::sync::{CancellationToken, DropGuard};
@@ -848,7 +962,7 @@ mod tests {
         struct MissingWorkerHook;
 
         impl oxana::FromContext<()> for MissingWorkerHook {
-            fn from_context(_ctx: &crate::Context<()>) -> Self {
+            fn from_context(_ctx: &crate::Ctx<()>) -> Self {
                 Self
             }
         }

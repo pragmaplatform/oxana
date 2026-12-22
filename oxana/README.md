@@ -69,16 +69,12 @@ struct MyJob {
 }
 
 struct MyWorker {
-    ctx: oxana::Context<MyContext>,
+    ctx: oxana::Ctx<MyContext>,
 }
 
 #[oxana::worker(context = MyContext)]
 impl MyWorker {
-    async fn process(
-        &self,
-        job: MyJob,
-        _ctx: &oxana::JobContext,
-    ) -> Result<(), oxana::BoxError> {
+    async fn process(&self, job: MyJob) -> Result<(), oxana::BoxError> {
         println!("{}: {}", self.ctx.label, job.data);
         Ok(())
     }
@@ -207,7 +203,7 @@ Combine execution options in one attribute, for example `#[oxana::worker(max_ret
 | --- | --- |
 | `#[oxana(unique_id = "worker_{id}")]` - define unique job identifiers | `#[oxana::worker(job = MyJob)]` - specify the job when using a batch type alias |
 | `#[oxana(on_conflict = Skip)]` - handle unique job conflicts (Skip or Replace) | `#[oxana::worker(context = MyContext)]` - set worker context type |
-| `#[oxana(resurrect = false)]` - disable crash resurrection for this job type | `#[oxana::worker(error = MyError)]` - specify the error for a result type alias |
+| `#[oxana(resurrect = false)]` - disable crash resurrection for this job type | `#[oxana::worker(from_context = false)]` - supply your own `FromContext` implementation |
 | `#[oxana(resume = false)]` - reset prior-attempt job state on retry | `#[oxana::worker(registry = MyRegistry)]` - choose component registry |
 | `#[oxana(throttle_cost = 2)]` - set per-job throttle cost | `#[oxana::worker(max_retries = 3)]` - set maximum retry attempts |
 | `#[oxana(on_demand)]` - expose the job in the web dashboard for manual enqueueing | `#[oxana::worker(retry_delay = 5)]` - set retry delay in seconds |
@@ -343,11 +339,11 @@ shutdown after a persistent acquisition failure. Execution remains at least once
 
 Application context and job context have separate roles. Pass shared application resources, such as database pools and configuration, to `storage.runtime(app_context)`.
 
-For a stateless worker, declare a unit struct and use `#[oxana::worker]`. For shared state, declare a `ctx: oxana::Context<App>` field and use `#[oxana::worker(context = App)]`. The runtime stores one `App: Send + Sync + 'static`. Each worker gets a cloned handle that dereferences to `App`, so `self.ctx.pool` works without a cast. The application state does not need to implement `Clone`.
+For a stateless worker, declare a unit or empty braced struct and use `#[oxana::worker]`. For shared state, declare a `ctx: oxana::Ctx<App>` field and use `#[oxana::worker(context = App)]`. The runtime stores one `App: Send + Sync + 'static`. Each worker gets a cloned handle that dereferences to `App`, so `self.ctx.pool` works without a cast. The application state does not need to implement `Clone`.
 
-For custom layouts, implement `Worker<Args>` and `FromContext<App>` manually. The constructor receives `&oxana::Context<App>`. Manual worker methods can use native `async fn` and must produce `Send` futures.
+Use `#[oxana::worker(context = App, ctx = state)]` to name the field `state`. For additional fields, set `from_context = false` and implement `FromContext<App>` yourself. Its constructor receives `&oxana::Ctx<App>`. To construct a handle from an existing `Arc<App>`, use `Ctx::from_arc(arc)`. Cloning a handle shares the same allocation. Debug formatting omits the application state.
 
-Each execution also receives a `JobContext` with job metadata and persistent state.
+Add `ctx: &oxana::JobContext` after the job argument when you need job metadata or persistent state. In `process_batch`, use each `BatchItem.ctx` for that job's state and cancellation. An optional trailing `&JobContext` refers to the first item. With this argument, empty batches succeed without calling the handler.
 
 Workers can persist job state with `ctx.state.update(...)` and read the state loaded
 at the start of the attempt with `ctx.state.get::<T>()`. This is useful for resumable jobs
@@ -440,7 +436,7 @@ At the deadline, unfinished asynchronous tasks are cancelled and interrupted job
 
 ### Error and Panic Reporting
 
-Library operations return `OxanaError`. The worker macro uses `E` from `Result<(), E>`. For a result alias, it defaults to `oxana::BoxError` unless you set `#[oxana::worker(error = MyError)]`. Custom error types must satisfy `IntoWorkerError + Send + Sync + 'static`; types implementing `std::error::Error + Send + Sync + 'static` meet that requirement automatically.
+Library operations return `OxanaError`. The worker macro infers `E` from `Result<T, E>`, including aliases such as `std::io::Result<()>`. The runtime discards successful values. Direct calls to the handler retain them. Custom error types must satisfy `IntoWorkerError + Send + Sync + 'static`; types implementing `std::error::Error + Send + Sync + 'static` meet that requirement automatically.
 
 Worker errors use their `Debug` representation by default so error types that capture backtraces
 can include them in the dashboard. Applications can override the stored representation when needed:

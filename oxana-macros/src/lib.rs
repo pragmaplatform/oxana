@@ -63,16 +63,21 @@ pub fn derive_job(input: TokenStream) -> TokenStream {
 
 /// Implements `Worker` and `FromContext` and boxes the handler's future.
 ///
-/// Use a unit struct for a stateless worker or a `ctx: oxana::Context<App>`
-/// field with `context = App`. Batch workers implement `process_batch` and
-/// specify both `batch_size` and `batch_timeout_ms`.
+/// Use a unit or empty braced struct for a stateless worker. With `context = App`,
+/// the macro fills a `ctx: oxana::Ctx<App>` field. Set `ctx = state` to rename
+/// the field or `from_context = false` to implement `FromContext` yourself.
+///
+/// Handlers return `Result<T, E>` or an alias. The runtime discards `T`.
+/// Batch workers implement `process_batch` and set `batch_size` and
+/// `batch_timeout_ms`. Both handlers may take a trailing `&oxana::JobContext`.
+/// For batches this uses the first item's context and skips empty batches.
 ///
 /// ```ignore
-/// struct MailWorker { ctx: oxana::Context<App> }
+/// struct MailWorker { ctx: oxana::Ctx<App> }
 ///
 /// #[oxana::worker(context = App, max_retries = 3)]
 /// impl MailWorker {
-///     async fn process(&self, job: MailJob, ctx: &oxana::JobContext) -> Result<(), oxana::BoxError> {
+///     async fn process(&self, job: MailJob) -> Result<(), oxana::BoxError> {
 ///         self.ctx.send(job).await
 ///     }
 /// }

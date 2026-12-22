@@ -11,7 +11,7 @@ struct FooBatchJob {
 }
 
 struct FooBatchWorker {
-    ctx: oxana::Context<WorkerState>,
+    ctx: oxana::Ctx<WorkerState>,
 }
 
 #[oxana::worker(context = WorkerState, registry = None, batch_size = 3, batch_timeout_ms = 100)]
@@ -44,7 +44,7 @@ struct ContextBatchJob {
 }
 
 struct ContextBatchWorker {
-    ctx: oxana::Context<WorkerState>,
+    ctx: oxana::Ctx<WorkerState>,
 }
 
 #[oxana::worker(context = WorkerState, registry = None, batch_size = 2, batch_timeout_ms = 100)]
@@ -107,7 +107,7 @@ struct SizingBatchJob {
 }
 
 struct SizingBatchWorker {
-    ctx: oxana::Context<WorkerState>,
+    ctx: oxana::Ctx<WorkerState>,
 }
 
 #[oxana::worker(context = WorkerState, registry = None, batch_size = 2, batch_timeout_ms = 100)]

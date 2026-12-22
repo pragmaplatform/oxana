@@ -338,7 +338,7 @@ mod tests {
     macro_rules! impl_test_worker {
         ($worker:ty, $job:ty) => {
             impl oxana::FromContext<()> for $worker {
-                fn from_context(_ctx: &crate::Context<()>) -> Self {
+                fn from_context(_ctx: &crate::Ctx<()>) -> Self {
                     Self
                 }
             }
@@ -447,7 +447,7 @@ mod tests {
             "value": "hello",
         });
 
-        let ctx = crate::Context::new(());
+        let ctx = crate::Ctx::new(());
         let canonical = config
             .registry
             .build(PlainJob::name(), job.clone(), &ctx)
@@ -494,7 +494,7 @@ mod tests {
         struct CronCompatWorker;
 
         impl oxana::FromContext<()> for CronCompatWorker {
-            fn from_context(_ctx: &crate::Context<()>) -> Self {
+            fn from_context(_ctx: &crate::Ctx<()>) -> Self {
                 Self
             }
         }
@@ -550,7 +550,7 @@ mod tests {
             .build(
                 std::any::type_name::<CronCompatWorker>(),
                 serde_json::json!({}),
-                &crate::Context::new(()),
+                &crate::Ctx::new(()),
             )
             .expect("legacy cron worker name should build");
         assert_eq!(legacy.len(), 1);
@@ -591,7 +591,7 @@ mod tests {
         struct DynamicCronWorker;
 
         impl oxana::FromContext<()> for DynamicCronWorker {
-            fn from_context(_ctx: &crate::Context<()>) -> Self {
+            fn from_context(_ctx: &crate::Ctx<()>) -> Self {
                 WORKER_BUILDS.fetch_add(1, Ordering::Relaxed);
                 Self
             }

@@ -14,7 +14,7 @@ impl oxana::Job for PanicJob {}
 
 struct PanicWorker<const BATCH: usize>;
 impl<const BATCH: usize> oxana::FromContext<()> for PanicWorker<BATCH> {
-    fn from_context(_: &oxana::Context<()>) -> Self {
+    fn from_context(_: &oxana::Ctx<()>) -> Self {
         Self
     }
 }

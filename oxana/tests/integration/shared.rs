@@ -35,7 +35,7 @@ impl oxana::Worker<WorkerNoopJob> for WorkerNoop {
 }
 
 impl oxana::FromContext<()> for WorkerNoop {
-    fn from_context(_ctx: &oxana::Context<()>) -> Self {
+    fn from_context(_ctx: &oxana::Ctx<()>) -> Self {
         Self
     }
 }
@@ -49,7 +49,7 @@ pub struct WorkerRedisSetJob {
 }
 
 pub struct WorkerRedisSet {
-    pub state: oxana::Context<WorkerState>,
+    pub state: oxana::Ctx<WorkerState>,
 }
 
 impl oxana::Worker<WorkerRedisSetJob> for WorkerRedisSet {
@@ -69,7 +69,7 @@ impl oxana::Worker<WorkerRedisSetJob> for WorkerRedisSet {
 }
 
 impl oxana::FromContext<WorkerState> for WorkerRedisSet {
-    fn from_context(ctx: &oxana::Context<WorkerState>) -> Self {
+    fn from_context(ctx: &oxana::Ctx<WorkerState>) -> Self {
         Self { state: ctx.clone() }
     }
 }

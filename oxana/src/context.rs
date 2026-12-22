@@ -1,4 +1,4 @@
-use std::{any::Any, marker::PhantomData, ops::Deref, sync::Arc};
+use std::{any::Any, fmt, marker::PhantomData, ops::Deref, sync::Arc};
 
 use crate::{job_envelope::JobMeta, job_state::JobState};
 
@@ -22,22 +22,33 @@ impl JobContext {
 }
 
 /// Shared application state. Cloning the handle never clones the application.
-pub struct Context<T> {
+pub struct Ctx<T> {
     inner: Arc<dyn Any + Send + Sync>,
     // Keep T invariant for downcasting without inheriting its auto traits.
     marker: PhantomData<fn(T) -> T>,
 }
 
-impl<T: Send + Sync + 'static> Context<T> {
+impl<T: Send + Sync + 'static> Ctx<T> {
     pub fn new(value: T) -> Self {
+        Self::from_arc(Arc::new(value))
+    }
+
+    /// Shares an existing allocation without wrapping it in another `Arc`.
+    pub fn from_arc(arc: Arc<T>) -> Self {
         Self {
-            inner: Arc::new(value),
+            inner: arc,
             marker: PhantomData,
         }
     }
 }
 
-impl<T> Clone for Context<T> {
+impl<T> fmt::Debug for Ctx<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Ctx").finish_non_exhaustive()
+    }
+}
+
+impl<T> Clone for Ctx<T> {
     fn clone(&self) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
@@ -46,31 +57,31 @@ impl<T> Clone for Context<T> {
     }
 }
 
-impl<T: 'static> Deref for Context<T> {
+impl<T: 'static> Deref for Ctx<T> {
     type Target = T;
 
     fn deref(&self) -> &T {
-        self.inner.downcast_ref().expect("Context::new stores a T")
+        self.inner.downcast_ref().expect("Ctx stores a T")
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Context;
+    use super::Ctx;
 
     #[test]
     fn handles_share_non_clone_state() {
         struct State(u32);
 
         // These bounds must hold without examining the application's fields.
-        fn clone_handle<T>(ctx: &Context<T>) -> impl Send + Sync + std::ops::Deref<Target = T>
+        fn clone_handle<T>(ctx: &Ctx<T>) -> impl Send + Sync + std::ops::Deref<Target = T>
         where
             T: 'static,
         {
             ctx.clone()
         }
 
-        let ctx = Context::new(State(42));
+        let ctx = Ctx::new(State(42));
         let other = clone_handle(&ctx);
         assert!(std::ptr::eq(&*ctx, &*other));
         assert_eq!(other.0, 42);

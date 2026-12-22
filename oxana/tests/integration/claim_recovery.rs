@@ -44,7 +44,7 @@ struct State {
 struct RecoveryWorker(Arc<State>);
 
 impl oxana::FromContext<Arc<State>> for RecoveryWorker {
-    fn from_context(state: &oxana::Context<Arc<State>>) -> Self {
+    fn from_context(state: &oxana::Ctx<Arc<State>>) -> Self {
         Self(Arc::clone(state))
     }
 }
@@ -589,7 +589,7 @@ struct FailureJob {
 impl oxana::Job for FailureJob {}
 struct FailureWorker(bool);
 impl oxana::FromContext<bool> for FailureWorker {
-    fn from_context(fail: &oxana::Context<bool>) -> Self {
+    fn from_context(fail: &oxana::Ctx<bool>) -> Self {
         Self(**fail)
     }
 }
@@ -612,7 +612,7 @@ impl oxana::Worker<FailureJob> for FailureWorker {
 
 struct DeletedJobWorker(Arc<State>);
 impl oxana::FromContext<Arc<State>> for DeletedJobWorker {
-    fn from_context(state: &oxana::Context<Arc<State>>) -> Self {
+    fn from_context(state: &oxana::Ctx<Arc<State>>) -> Self {
         Self(Arc::clone(state))
     }
 }

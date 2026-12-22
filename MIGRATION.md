@@ -1,8 +1,31 @@
-# Migration Guide: Oxanus 1.1.1 -> Oxana 2.0.0
+# Migrating to the unreleased worker API
+
+If you use Oxana 2.9.2, keep your job types, persisted names, queues, and `storage.runtime(app)` call. Move the worker options from the struct to one `#[oxana::worker(...)]` attribute on the inherent impl. The examples below use the checkout because the published crate still uses the derive.
+
+```rust
+struct SendEmailWorker {
+    state: oxana::Ctx<AppContext>,
+}
+
+#[oxana::worker(context = AppContext, ctx = state, max_retries = 3)]
+impl SendEmailWorker {
+    async fn process(&self, job: SendEmailJob) -> Result<(), AppError> {
+        self.state.mailer.send(job.user_id).await
+    }
+}
+```
+
+- Omit `ctx = state` for the default field name `ctx`. The handle dereferences to the application state. Cloning the handle shares the state, so `AppContext` no longer needs `Clone`. Use `Ctx::from_arc` to share an existing allocation.
+- Stateless workers can use `struct W;` or `struct W {}` without `context`. For custom construction, set `from_context = false` and implement `FromContext<AppContext>` with `fn from_context(ctx: &oxana::Ctx<AppContext>) -> Self`. Update manual factories to borrow the handle too.
+- Add a trailing `&oxana::JobContext` only when needed. Batch handlers receive a context in each `BatchItem`. An optional trailing context uses the first item and skips empty batches.
+- The macro infers the job and error types. Result aliases work, and the runtime ignores successful values. For a dynamic timeout use `timeout = Self::timeout` with `fn timeout(&self) -> Option<std::time::Duration>`.
+- Remove `async_trait` from manual `Worker` impls. Keep the trait's job context argument and return a `Send` future.
+
+# Upgrading from Oxanus 1.1.1
+
+The following sections cover the migration to Oxana 2.0. Worker examples use the unreleased API above.
 
 Oxana 2.0 makes `Storage` a focused enqueueing and monitoring handle, and moves worker setup into a typed runtime built with `storage.runtime(ctx)`. It also changes persisted job identity from worker type names to job type names.
-
-This guide is written for applications on Oxanus 1.1.1, the last 1.x release.
 
 ## Before You Upgrade
 
@@ -171,31 +194,13 @@ struct ComponentRegistry(oxanus::ComponentRegistry<AppContext, AppError>);
 struct ComponentRegistry(oxana::ComponentRegistry<AppContext>);
 ```
 
-Workers still choose their own error type. The derive default is `oxana::BoxError`, so most workers no longer need a registry-wide error type:
-
-```rust
-#[derive(oxana::Worker)]
-#[oxana(context = AppContext)]
-struct SendEmailWorker;
-
-impl SendEmailWorker {
-    async fn process(
-        &self,
-        _job: SendEmailJob,
-        _ctx: &oxana::JobContext,
-    ) -> Result<(), AppError> {
-        Ok(())
-    }
-}
-```
-
-Use `#[oxana(error = AppError)]` only when you need the generated `Worker` impl to expose that concrete error type.
+Each handler chooses its own error type, for example `Result<(), oxana::BoxError>` or `std::io::Result<()>`.
 
 ## 5. Move Job Metadata From Workers To Jobs
 
 In Oxanus 1.1.1, `#[derive(oxanus::Worker)]` generated both the worker impl and the job impl. Enqueue-time metadata such as `unique_id`, `on_conflict`, `resurrect`, and `throttle_cost` lived on the worker derive.
 
-In Oxana 2.0, job payloads derive or implement `oxana::Job` directly. Move enqueue-time metadata to the job type. The runtime maps each job type to a worker through registration. The worker derive still infers `SendEmailWorker` -> `SendEmailJob`; keep using `#[oxana(job = CustomJob)]` on the worker when the convention does not match.
+In Oxana 2.0, job payloads derive or implement `oxana::Job` directly. Move enqueue-time metadata to the job type. The runtime maps each job type to a worker through registration.
 
 Before:
 
@@ -218,10 +223,6 @@ After:
 struct SendEmailJob {
     user_id: i64,
 }
-
-#[derive(oxana::Worker)]
-#[oxana(context = AppContext)]
-struct SendEmailWorker;
 
 let runtime = storage
     .runtime(ctx)
@@ -262,16 +263,7 @@ Oxana 2.0 also adds these job attributes:
 - `#[oxana(resume = false)]`
 - `#[oxana(on_demand)]`
 
-Worker attributes remain execution-time metadata:
-
-- `#[oxana(job = SendEmailJob)]`
-- `#[oxana(context = AppContext)]`
-- `#[oxana(error = AppError)]`
-- `#[oxana(registry = ComponentRegistry)]`
-- `#[oxana(max_retries = 3)]`
-- `#[oxana(retry_delay = 5)]`
-- `#[oxana(cron(schedule = "*/5 * * * * *", queue = EmailQueue))]`
-- `#[oxana(batch_size = 100, batch_timeout_ms = 500)]`
+Put execution settings on the worker impl, for example `#[oxana::worker(max_retries = 3, retry_delay = 5)]`. Use `job = SendEmailJob` if a batch alias hides the job type.
 
 ## 6. Update Worker Process Signatures
 
@@ -290,25 +282,20 @@ impl SendEmailWorker {
 }
 
 // After
+#[oxana::worker(context = AppContext, ctx = state)]
 impl SendEmailWorker {
-    async fn process(
-        &self,
-        _job: SendEmailJob,
-        _ctx: &oxana::JobContext,
-    ) -> Result<(), AppError> {
+    async fn process(&self, _job: SendEmailJob) -> Result<(), AppError> {
         Ok(())
     }
 }
 ```
 
-For derived batch workers, implement `process_batch`:
+For batch workers, implement `process_batch`:
 
 ```rust
-#[derive(oxana::Worker)]
-#[oxana(context = AppContext)]
-#[oxana(batch_size = 100, batch_timeout_ms = 500)]
 struct ImportUsersWorker;
 
+#[oxana::worker(batch_size = 100, batch_timeout_ms = 500)]
 impl ImportUsersWorker {
     async fn process_batch(
         &self,
@@ -326,7 +313,12 @@ impl ImportUsersWorker {
 For manual worker implementations, implement `process` for single-job workers or `run_batch` for all-at-once batch workers:
 
 ```rust
-#[async_trait::async_trait]
+impl oxana::FromContext<AppContext> for SendEmailWorker {
+    fn from_context(ctx: &oxana::Ctx<AppContext>) -> Self {
+        Self { state: ctx.clone() }
+    }
+}
+
 impl oxana::Worker<SendEmailJob> for SendEmailWorker {
     type Error = AppError;
 

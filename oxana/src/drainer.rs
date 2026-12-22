@@ -1,7 +1,7 @@
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{Config, RuntimeSettings};
-use crate::context::Context;
+use crate::context::Ctx;
 use crate::error::OxanaError;
 use crate::job_control::{JobControl, job_control};
 use crate::job_state::JobState;
@@ -43,7 +43,7 @@ pub async fn drain<DT>(
     storage: &Storage,
     config: &Config<DT>,
     settings: &RuntimeSettings,
-    ctx: Context<DT>,
+    ctx: Ctx<DT>,
     queue: impl Queue,
 ) -> Result<DrainStats, OxanaError>
 where
@@ -97,7 +97,7 @@ async fn drain_queue<DT>(
     storage: &Storage,
     config: &Config<DT>,
     settings: &RuntimeSettings,
-    ctx: Context<DT>,
+    ctx: Ctx<DT>,
     queue_key: &str,
 ) -> Result<DrainStats, OxanaError>
 where
@@ -123,7 +123,7 @@ async fn process_job<DT>(
     storage: &Storage,
     config: &Config<DT>,
     settings: &RuntimeSettings,
-    ctx: Context<DT>,
+    ctx: Ctx<DT>,
     job_id: JobId,
 ) -> Result<ProcessJobResult, OxanaError>
 where

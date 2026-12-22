@@ -8,13 +8,13 @@ use testresult::TestResult;
 pub struct CronWorkerRedisCounterJob {}
 
 pub struct CronWorkerRedisCounter {
-    state: oxana::Context<WorkerState>,
+    state: oxana::Ctx<WorkerState>,
 }
 
 impl oxana::Job for CronWorkerRedisCounterJob {}
 
 impl oxana::FromContext<WorkerState> for CronWorkerRedisCounter {
-    fn from_context(ctx: &oxana::Context<WorkerState>) -> Self {
+    fn from_context(ctx: &oxana::Ctx<WorkerState>) -> Self {
         Self { state: ctx.clone() }
     }
 }

@@ -6,9 +6,9 @@ All notable changes to this project will be documented in this file.
 
 ### Breaking changes
 
-- Replace the worker derive with `#[oxana::worker]` on the inherent impl. The macro boxes each handler future directly and infers job and error types from its signature.
-- Store shared state in `oxana::Context<T>`. Manual worker constructors and factories now borrow the handle. Application state no longer needs `Clone`.
-- Remove `#[async_trait]` from manual `Worker` implementations. The trait accepts native async methods that return `Send` futures.
+- Replace the worker derive with `#[oxana::worker]` on the inherent impl. Handlers accept an optional `&JobContext`, support result aliases and non-unit success values, and can set a per-attempt limit with `timeout = Self::timeout`.
+- Share application state through `oxana::Ctx<T>` without requiring `T: Clone`. Use `ctx = <field>` to rename the default `ctx` field or `from_context = false` to supply a custom constructor.
+- Manual constructors and factories now borrow `&Ctx<T>`. Remove `#[async_trait]` from manual `Worker` implementations and return `Send` futures.
 
 ## [2.9.2] - 2026-12-20
 

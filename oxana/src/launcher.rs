@@ -4,7 +4,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{Config, RuntimeSettings};
-use crate::context::Context;
+use crate::context::Ctx;
 use crate::coordinator;
 use crate::error::OxanaError;
 use crate::queue::QueueConfig;
@@ -17,7 +17,7 @@ pub(crate) async fn run<DT>(
     storage: Storage,
     config: Config<DT>,
     settings: RuntimeSettings,
-    ctx: Context<DT>,
+    ctx: Ctx<DT>,
 ) -> Result<Stats, OxanaError>
 where
     DT: 'static,
@@ -272,7 +272,7 @@ where
 async fn coordinator_loop<DT>(
     runtime: Arc<Runtime<DT>>,
     stats: Arc<Mutex<Stats>>,
-    ctx: Context<DT>,
+    ctx: Ctx<DT>,
     queue_config: QueueConfig,
 ) -> Result<(), OxanaError>
 where

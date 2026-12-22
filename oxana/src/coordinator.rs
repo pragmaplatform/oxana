@@ -6,7 +6,7 @@ use tokio::task::JoinSet;
 use tokio::time::MissedTickBehavior;
 
 use crate::WorkerBatchConfig;
-use crate::context::Context;
+use crate::context::Ctx;
 use crate::error::OxanaError;
 use crate::executor::ExecutionOutcome;
 use crate::job_envelope::JobEnvelope;
@@ -26,7 +26,7 @@ mod connection_tests;
 pub async fn run<DT>(
     config: Arc<Runtime<DT>>,
     stats: Arc<Mutex<Stats>>,
-    ctx: Context<DT>,
+    ctx: Ctx<DT>,
     queue_config: QueueConfig,
 ) -> Result<(), OxanaError>
 where
@@ -126,7 +126,7 @@ struct PendingJob {
 
 async fn route_job<DT>(
     config: Arc<Runtime<DT>>,
-    ctx: Context<DT>,
+    ctx: Ctx<DT>,
     result_tx: mpsc::Sender<WorkerResult>,
     job_event: WorkerJob,
     batchers: &mut HashMap<BatchKey, mpsc::Sender<PendingJob>>,
@@ -215,7 +215,7 @@ where
 
 async fn process_pending_job<DT>(
     config: Arc<Runtime<DT>>,
-    ctx: Context<DT>,
+    ctx: Ctx<DT>,
     result_tx: mpsc::Sender<WorkerResult>,
     pending: PendingJob,
 ) -> Result<(), OxanaError>
@@ -250,7 +250,7 @@ where
 
 async fn send_to_batcher<DT>(
     config: Arc<Runtime<DT>>,
-    ctx: Context<DT>,
+    ctx: Ctx<DT>,
     result_tx: mpsc::Sender<WorkerResult>,
     batchers: &mut HashMap<BatchKey, mpsc::Sender<PendingJob>>,
     pending: PendingJob,
@@ -286,7 +286,7 @@ async fn send_to_batcher<DT>(
 
 fn spawn_batcher<DT>(
     config: Arc<Runtime<DT>>,
-    ctx: Context<DT>,
+    ctx: Ctx<DT>,
     result_tx: mpsc::Sender<WorkerResult>,
     batch_config: WorkerBatchConfig,
 ) -> mpsc::Sender<PendingJob>
@@ -309,7 +309,7 @@ where
 
 async fn run_batcher<DT>(
     config: Arc<Runtime<DT>>,
-    ctx: Context<DT>,
+    ctx: Ctx<DT>,
     result_tx: mpsc::Sender<WorkerResult>,
     batch_config: WorkerBatchConfig,
     mut rx: mpsc::Receiver<PendingJob>,
@@ -405,7 +405,7 @@ where
 
 async fn flush_batcher<DT>(
     config: Arc<Runtime<DT>>,
-    ctx: Context<DT>,
+    ctx: Ctx<DT>,
     result_tx: mpsc::Sender<WorkerResult>,
     rx: &mut mpsc::Receiver<PendingJob>,
     pending: &mut Vec<PendingJob>,
@@ -427,7 +427,7 @@ async fn flush_batcher<DT>(
 
 fn spawn_batch<DT>(
     config: Arc<Runtime<DT>>,
-    ctx: Context<DT>,
+    ctx: Ctx<DT>,
     result_tx: mpsc::Sender<WorkerResult>,
     pending: &mut Vec<PendingJob>,
 ) where
@@ -450,7 +450,7 @@ fn spawn_batch<DT>(
 
 async fn process_pending_batch<DT>(
     config: Arc<Runtime<DT>>,
-    ctx: Context<DT>,
+    ctx: Ctx<DT>,
     result_tx: mpsc::Sender<WorkerResult>,
     mut pending: Vec<PendingJob>,
 ) -> Result<(), OxanaError>
@@ -770,7 +770,7 @@ mod tests {
     };
     use crate::QueueRuntimeConfig;
     use crate::config::{Config, RuntimeSettings};
-    use crate::context::Context;
+    use crate::context::Ctx;
     use crate::runtime::Runtime;
     use crate::semaphores_map::QueueControlsMap;
     use crate::test_helper::{random_string, redis_pool};
@@ -790,7 +790,7 @@ mod tests {
     struct UnsortedInvalidWorker;
 
     impl crate::FromContext<()> for UnsortedInvalidWorker {
-        fn from_context(_ctx: &crate::Context<()>) -> Self {
+        fn from_context(_ctx: &crate::Ctx<()>) -> Self {
             Self
         }
     }
@@ -808,7 +808,7 @@ mod tests {
 
     fn unsorted_invalid_batch_factory(
         _values: Vec<serde_json::Value>,
-        _ctx: &crate::Context<()>,
+        _ctx: &crate::Ctx<()>,
     ) -> Result<BatchBuild, crate::OxanaError> {
         Ok(BatchBuild {
             job: None,
@@ -990,10 +990,10 @@ mod tests {
         let (tx, _rx) = mpsc::channel(1);
         let result = match dispatch {
             InvalidDispatch::Single => {
-                process_pending_job(runtime, Context::new(()), tx, pending.pop().unwrap()).await
+                process_pending_job(runtime, Ctx::new(()), tx, pending.pop().unwrap()).await
             }
             InvalidDispatch::BatchFactory | InvalidDispatch::BatchItems => {
-                process_pending_batch(runtime, Context::new(()), tx, pending).await
+                process_pending_batch(runtime, Ctx::new(()), tx, pending).await
             }
         };
         assert!(matches!(
@@ -1057,7 +1057,7 @@ mod tests {
                 config,
                 RuntimeSettings::new(),
             )),
-            Context::new(()),
+            Ctx::new(()),
             result_tx,
             pending,
         )
@@ -1083,10 +1083,10 @@ mod tests {
         observed: Arc<Mutex<Vec<(usize, String)>>>,
     }
 
-    struct PermitCheckWorker(Context<PermitCheckContext>);
+    struct PermitCheckWorker(Ctx<PermitCheckContext>);
 
     impl crate::FromContext<PermitCheckContext> for PermitCheckWorker {
-        fn from_context(ctx: &crate::Context<PermitCheckContext>) -> Self {
+        fn from_context(ctx: &crate::Ctx<PermitCheckContext>) -> Self {
             Self(ctx.clone())
         }
     }
@@ -1179,7 +1179,7 @@ mod tests {
                 config,
                 RuntimeSettings::new(),
             )),
-            Context::new(ctx.clone()),
+            Ctx::new(ctx.clone()),
             result_tx,
             pending,
         )

@@ -17,12 +17,12 @@ struct TestJob {
 }
 
 struct TestWorker {
-    ctx: oxana::Context<WorkerContext>,
+    ctx: oxana::Ctx<WorkerContext>,
 }
 
 #[oxana::worker(context = WorkerContext)]
 impl TestWorker {
-    async fn process(&self, job: TestJob, _ctx: &oxana::JobContext) -> Result<(), WorkerError> {
+    async fn process(&self, job: TestJob) -> Result<(), WorkerError> {
         println!("{} sleeping for {}s", self.ctx.label, job.sleep_s);
         tokio::time::sleep(std::time::Duration::from_secs(job.sleep_s)).await;
         Ok(())

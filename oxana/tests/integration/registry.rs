@@ -17,7 +17,7 @@ pub struct WorkerCounterJob {
 }
 
 pub struct WorkerCounter {
-    ctx: oxana::Context<WorkerContext>,
+    ctx: oxana::Ctx<WorkerContext>,
 }
 
 #[oxana::worker(context = WorkerContext)]
@@ -37,7 +37,7 @@ impl WorkerCounter {
 pub struct CronWorkerCounterJob {}
 
 pub struct CronWorkerCounter {
-    ctx: oxana::Context<WorkerContext>,
+    ctx: oxana::Ctx<WorkerContext>,
 }
 
 #[oxana::worker(context = WorkerContext, cron(schedule = "* * * * * *", queue = QueueTwo))]

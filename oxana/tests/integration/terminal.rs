@@ -78,7 +78,7 @@ pub struct WorkerWrappedTerminal;
 impl oxana::Job for WorkerWrappedTerminalJob {}
 
 impl oxana::FromContext<()> for WorkerWrappedTerminal {
-    fn from_context(_ctx: &oxana::Context<()>) -> Self {
+    fn from_context(_ctx: &oxana::Ctx<()>) -> Self {
         Self
     }
 }

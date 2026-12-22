@@ -10,7 +10,7 @@ struct WorkerPanic;
 impl oxana::Job for WorkerPanicJob {}
 
 impl oxana::FromContext<()> for WorkerPanic {
-    fn from_context(_ctx: &oxana::Context<()>) -> Self {
+    fn from_context(_ctx: &oxana::Ctx<()>) -> Self {
         Self
     }
 }

@@ -11,7 +11,7 @@ struct TimeoutJob {
 }
 
 struct TimeoutWorker {
-    ctx: oxana::Context<CancellationToken>,
+    ctx: oxana::Ctx<CancellationToken>,
 }
 
 #[oxana::worker(
@@ -111,7 +111,7 @@ async fn drain_stops_a_timed_out_worker() -> TestResult {
 }
 
 struct CancelDuringBatchWorker {
-    ctx: oxana::Context<oxana::Storage>,
+    ctx: oxana::Ctx<oxana::Storage>,
 }
 
 #[oxana::worker(
@@ -185,7 +185,7 @@ async fn batch_timeout_discards_only_the_cancelled_job() -> TestResult {
 }
 
 struct ZeroTimeoutWorker {
-    ctx: oxana::Context<CancellationToken>,
+    ctx: oxana::Ctx<CancellationToken>,
 }
 
 #[oxana::worker(

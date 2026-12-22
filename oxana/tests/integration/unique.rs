@@ -12,7 +12,7 @@ pub struct WorkerUniqueSkipJob {
 }
 
 pub struct WorkerUniqueSkip {
-    state: oxana::Context<WorkerState>,
+    state: oxana::Ctx<WorkerState>,
 }
 
 impl oxana::Job for WorkerUniqueSkipJob {
@@ -25,7 +25,7 @@ impl oxana::Job for WorkerUniqueSkipJob {
 }
 
 impl oxana::FromContext<WorkerState> for WorkerUniqueSkip {
-    fn from_context(ctx: &oxana::Context<WorkerState>) -> Self {
+    fn from_context(ctx: &oxana::Ctx<WorkerState>) -> Self {
         Self { state: ctx.clone() }
     }
 }
@@ -61,7 +61,7 @@ pub struct WorkerUniqueReplaceJob {
 }
 
 pub struct WorkerUniqueReplace {
-    state: oxana::Context<WorkerState>,
+    state: oxana::Ctx<WorkerState>,
 }
 
 impl oxana::Job for WorkerUniqueReplaceJob {
@@ -74,7 +74,7 @@ impl oxana::Job for WorkerUniqueReplaceJob {
 }
 
 impl oxana::FromContext<WorkerState> for WorkerUniqueReplace {
-    fn from_context(ctx: &oxana::Context<WorkerState>) -> Self {
+    fn from_context(ctx: &oxana::Ctx<WorkerState>) -> Self {
         Self { state: ctx.clone() }
     }
 }
@@ -121,7 +121,7 @@ impl oxana::Job for WorkerUniqueReplaceRetryJob {
 }
 
 impl oxana::FromContext<WorkerState> for WorkerUniqueReplaceRetry {
-    fn from_context(_ctx: &oxana::Context<WorkerState>) -> Self {
+    fn from_context(_ctx: &oxana::Ctx<WorkerState>) -> Self {
         Self
     }
 }

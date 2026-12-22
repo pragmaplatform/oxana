@@ -1,0 +1,11 @@
+error: ctx requires context and a generated FromContext impl
+ --> tests/ui/invalid_worker_context.rs:3:40
+  |
+3 | #[oxana::worker(registry = None, ctx = state)]
+  |                                        ^^^^^
+
+error: expected &JobContext
+  --> tests/ui/invalid_worker_context.rs:14:39
+   |
+14 |     async fn process(&self, _: (), _: oxana::JobContext) -> std::io::Result<()> {
+   |                                       ^^^^^^^^^^^^^^^^^
