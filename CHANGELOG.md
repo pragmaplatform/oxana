@@ -9,7 +9,6 @@ All notable changes to this project will be documented in this file.
 - Replace the worker derive with `#[oxana::worker]` on the inherent impl. Single-job handlers accept an optional `&JobContext`. Batch handlers use `BatchItem.ctx`. Both support result aliases, non-unit success values and per-attempt limits with `timeout = Self::timeout`.
 - Share application state through `oxana::Ctx<T>` without requiring `T: Clone`. Use `ctx = <field>` to rename the default `ctx` field or `from_context = false` to supply a custom constructor.
 - Manual worker constructors now borrow `&Ctx<T>`. Remove `#[async_trait]` from manual `Worker` implementations and return `Send` futures.
-
 - Use `Duration` for `Storage::enqueue_in`, `Worker::retry_delay`, both delay values in `retry_delay_override`, and `QueueThrottle::window`. Replace integer `retry_delay` attributes with `retry_delay_secs` or `retry_delay_ms`. Function paths still use `retry_delay`.
 - Make `BoxError` an alias for `Box<dyn std::error::Error + Send + Sync + 'static>` and replace `IntoWorkerError` with `Into<BoxError>`.
 - Make `JobState::get()` synchronous. It reads the snapshot from the start of the attempt.
@@ -20,6 +19,14 @@ All notable changes to this project will be documented in this file.
 
 - Read current job state from Redis with `JobState::load().await`. The `progress()` method uses this live read.
 - Workers can return `anyhow::Result`. Enable Oxana's optional `anyhow` feature to preserve downcasting for `Terminal` and `Snooze` when Oxana boxes the error. This conversion discards the backtrace captured by anyhow.
+- Pass an existing `Ctx<T>` to `Storage::runtime_with_ctx` to share an application's `Arc<T>` with workers.
+- Workers accept the Rust job type name even when the job has a custom name. Use `#[oxana(aliases("old::Job", "previous.name"))]` to accept other persisted names.
+- Test handlers without Redis using `JobContext::for_test` and `JobState::for_test`.
+
+### Fixed
+
+- On-demand job and dynamic queue derives no longer require a direct dependency on `serde_json`.
+- Worker error inference handles borrowed result aliases with elided lifetimes and `&'_ self`. Hook validation recognizes raw identifiers such as `Self::r#retry_delay`.
 
 ## [2.9.2] - 2026-12-20
 

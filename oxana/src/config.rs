@@ -402,6 +402,51 @@ mod tests {
     }
 
     #[test]
+    fn aliases_support_batches_and_never_override_canonical_names() {
+        #[derive(Serialize, Deserialize)]
+        struct RenamedJob {
+            value: String,
+        }
+
+        impl oxana::Job for RenamedJob {
+            fn name() -> &'static str {
+                "renamed"
+            }
+
+            fn aliases() -> &'static [&'static str] {
+                &["previous"]
+            }
+        }
+        struct RenamedWorker;
+        impl_test_worker!(RenamedWorker, RenamedJob);
+
+        for canonical_first in [true, false] {
+            let mut config = Config::<()>::new();
+            if canonical_first {
+                config = config.register_worker::<PlainWorker, PlainJob>();
+            }
+            config.register_worker_with(
+                WorkerConfig::new::<RenamedWorker, RenamedJob>().legacy_name(PlainJob::name()),
+            );
+            if !canonical_first {
+                config = config.register_worker::<PlainWorker, PlainJob>();
+            }
+            let ctx = crate::Ctx::new(());
+            for (name, expected) in [
+                (PlainJob::name(), PlainJob::name()),
+                ("previous", RenamedJob::name()),
+                (std::any::type_name::<RenamedJob>(), RenamedJob::name()),
+            ] {
+                let batch = config
+                    .registry
+                    .build_batch(name, vec![serde_json::json!({"value": "hello"})], &ctx)
+                    .unwrap();
+                assert_eq!(batch.job.unwrap().job_name(), expected);
+            }
+        }
+    }
+
+    #[test]
     fn worker_registration_accepts_canonical_and_legacy_worker_names() {
         let config = Config::<()>::new().register_worker::<PlainWorker, PlainJob>();
         let job = serde_json::json!({

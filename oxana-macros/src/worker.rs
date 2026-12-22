@@ -3,7 +3,6 @@ use proc_macro_error2::abort;
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::spanned::Spanned;
-use syn::visit_mut::{self, VisitMut};
 use syn::{Expr, FnArg, Ident, ImplItem, ItemImpl, Pat, Path, ReturnType, Type, parse_quote};
 
 #[derive(Debug, FromMeta)]
@@ -172,31 +171,6 @@ pub fn expand_worker(attr: TokenStream, mut input: ItemImpl) -> TokenStream {
     }
 }
 
-// The error bound lives outside the method, where Rust cannot elide
-// lifetimes in borrowed success types like io::Result<&str>.
-struct BindOutputLifetime<'a>(&'a syn::Lifetime);
-
-impl VisitMut for BindOutputLifetime<'_> {
-    // Function types have their own elision rules.
-    fn visit_type_fn_ptr_mut(&mut self, _: &mut syn::TypeFnPtr) {}
-    fn visit_parenthesized_generic_arguments_mut(
-        &mut self,
-        _: &mut syn::ParenthesizedGenericArguments,
-    ) {
-    }
-
-    fn visit_type_reference_mut(&mut self, ty: &mut syn::TypeReference) {
-        ty.lifetime.get_or_insert_with(|| self.0.clone());
-        visit_mut::visit_type_reference_mut(self, ty);
-    }
-
-    fn visit_lifetime_mut(&mut self, lifetime: &mut syn::Lifetime) {
-        if lifetime.ident == "_" {
-            *lifetime = self.0.clone();
-        }
-    }
-}
-
 fn box_handler(method: &mut syn::ImplItemFn) -> (Type, TokenStream, bool) {
     let sig = &mut method.sig;
     if sig.asyncness.take().is_none() {
@@ -205,7 +179,7 @@ fn box_handler(method: &mut syn::ImplItemFn) -> (Type, TokenStream, bool) {
     let ReturnType::Type(_, output) = &sig.output else {
         abort!(sig.ident, "expected a Result return type");
     };
-    let mut output = (**output).clone();
+    let output = (**output).clone();
     let mut inputs = sig.inputs.iter_mut();
     let Some(FnArg::Receiver(receiver)) = inputs.next() else {
         abort!(sig.ident, "expected &self");
@@ -213,6 +187,9 @@ fn box_handler(method: &mut syn::ImplItemFn) -> (Type, TokenStream, bool) {
     let syn::ReceiverKind::Reference(_, lifetime, None) = &mut receiver.kind else {
         abort!(receiver, "expected &self");
     };
+    if lifetime.as_ref().is_some_and(|lt| lt.ident == "_") {
+        *lifetime = None;
+    }
     let lifetime = lifetime.get_or_insert_with(|| parse_quote!('__oxana_worker));
     if sig.generics.params.is_empty() {
         sig.generics.params.push(parse_quote!(#lifetime));
@@ -224,7 +201,11 @@ fn box_handler(method: &mut syn::ImplItemFn) -> (Type, TokenStream, bool) {
     {
         abort!(sig.generics, "only the &self lifetime may be generic");
     }
-    BindOutputLifetime(lifetime).visit_type_mut(&mut output);
+    // Give elided lifetimes a receiver to bind to even in the outer impl
+    // bound. Only Rust can see which lifetime arguments an alias omits.
+    let output_bound = quote! {
+        for<#lifetime> <fn(&#lifetime Self) -> #output as oxana::__private::HandlerSignature>::Output
+    };
     let Some(FnArg::Typed(job)) = inputs.next() else {
         abort!(sig.ident, "expected a job argument");
     };
@@ -257,6 +238,10 @@ fn box_handler(method: &mut syn::ImplItemFn) -> (Type, TokenStream, bool) {
     if let Some(extra) = inputs.next() {
         abort!(extra, "unexpected worker argument");
     }
+    // Boxing names the receiver lifetime even if the user's alias leaves it implicit.
+    method
+        .attrs
+        .push(parse_quote!(#[allow(mismatched_lifetime_syntaxes)]));
     sig.output = parse_quote!(
         -> ::std::pin::Pin<::std::boxed::Box<
             dyn ::std::future::Future<Output = #output> + ::std::marker::Send + #lifetime
@@ -275,7 +260,7 @@ fn box_handler(method: &mut syn::ImplItemFn) -> (Type, TokenStream, bool) {
             #(#body)*
         })
     });
-    ((*job.ty).clone(), quote!(for<#lifetime> #output), takes_ctx)
+    ((*job.ty).clone(), output_bound, takes_ctx)
 }
 
 fn type_argument<'a>(ty: &'a Type, name: &str, index: usize) -> Option<&'a Type> {

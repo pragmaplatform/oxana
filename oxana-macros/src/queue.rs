@@ -196,7 +196,7 @@ pub fn expand_derive_queue(input: DeriveInput) -> TokenStream {
 
     let key_impl = if is_dynamic {
         quote! {
-            let value = serde_json::to_value(self).unwrap_or_default();
+            let value = oxana::__private::serde_json::to_value(self).unwrap_or_default();
             format!("{}#{}", #key, oxana::value_to_queue_key(value))
         }
     } else {

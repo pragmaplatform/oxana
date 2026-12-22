@@ -21,3 +21,15 @@ error: Unexpected meta-item format `word` at name
    |
 15 | struct MissingValue;
    |        ^^^^^^^^^^^^
+
+error: job alias must not be empty or whitespace
+  --> tests/ui/invalid_job_name.rs:20:24
+   |
+20 | #[oxana(aliases("old", " "))]
+   |                        ^^^
+
+error: Unexpected type `int` at aliases
+  --> tests/ui/invalid_job_name.rs:25:8
+   |
+25 | struct NonStringAlias;
+   |        ^^^^^^^^^^^^^^

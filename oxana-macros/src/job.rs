@@ -15,6 +15,7 @@ use syn::{
 #[darling(attributes(oxana), supports(struct_any))]
 struct OxanaJobArgs {
     name: Option<LitStr>,
+    aliases: Option<Vec<LitStr>>,
     unique_id: Option<UniqueIdSpec>,
     on_conflict: Option<Ident>,
     resurrect: Option<bool>,
@@ -144,6 +145,19 @@ pub fn expand_derive_job(input: DeriveInput) -> TokenStream {
         }
     });
 
+    let aliases = args.aliases.map(|aliases| {
+        for alias in &aliases {
+            if alias.value().trim().is_empty() {
+                abort!(alias, "job alias must not be empty or whitespace");
+            }
+        }
+        quote! {
+            fn aliases() -> &'static [&'static str] {
+                &[#(#aliases),*]
+            }
+        }
+    });
+
     let unique_id = match &args.unique_id {
         Some(unique_id) => expand_unique_id(unique_id),
         None => quote!(),
@@ -199,6 +213,8 @@ pub fn expand_derive_job(input: DeriveInput) -> TokenStream {
         #[automatically_derived]
         impl oxana::Job for #struct_ident {
             #name
+
+            #aliases
 
             #unique_id
 
@@ -337,11 +353,11 @@ fn expand_on_demand_args_template(input: &DeriveInput, on_demand: bool) -> Token
     };
 
     quote! {
-        fn on_demand_args_template() -> Option<serde_json::Value>
+        fn on_demand_args_template() -> Option<oxana::__private::serde_json::Value>
         where
             Self: Sized,
         {
-            Some(serde_json::json!(#template))
+            Some(oxana::__private::serde_json::json!(#template))
         }
     }
 }

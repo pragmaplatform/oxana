@@ -35,15 +35,12 @@ impl<DT> RuntimeBuilder<DT>
 where
     DT: 'static,
 {
-    pub(crate) fn new(storage: Storage, ctx: DT) -> Self
-    where
-        DT: Send + Sync,
-    {
+    pub(crate) fn new(storage: Storage, ctx: Ctx<DT>) -> Self {
         Self {
             storage,
             config: Config::new(),
             settings: RuntimeSettings::new(),
-            ctx: Ctx::new(ctx),
+            ctx,
         }
     }
 
@@ -647,6 +644,27 @@ mod tests {
         Storage::builder()
             .build_from_redis_url("redis://127.0.0.1/0")
             .expect("test storage should build")
+    }
+
+    #[test]
+    fn runtime_shares_an_existing_context_without_extra_bounds() {
+        fn assert_runtime_bounds<DT: 'static>(
+            storage: &Storage,
+            ctx: Ctx<DT>,
+        ) -> RuntimeBuilder<DT> {
+            fn send_sync<T: Send + Sync>(_: &T) {}
+            fn send<T: Send>(_: T) {}
+            let runtime = storage.runtime_with_ctx(ctx.clone());
+            send_sync(&runtime);
+            send(runtime.drain(QueueOne));
+            send(storage.runtime_with_ctx(ctx).run());
+            runtime
+        }
+
+        struct App;
+        let app = Arc::new(App);
+        let runtime = assert_runtime_bounds(&test_storage(), Ctx::from_arc(Arc::clone(&app)));
+        assert!(std::ptr::eq(&*runtime.ctx, &*app));
     }
 
     #[test]

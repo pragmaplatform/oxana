@@ -207,9 +207,11 @@ Combine execution options in one attribute, for example `#[oxana::worker(max_ret
 | `#[oxana(resume = false)]` - reset prior-attempt job state on retry | `#[oxana::worker(registry = MyRegistry)]` - choose component registry |
 | `#[oxana(throttle_cost = 2)]` - set per-job throttle cost | `#[oxana::worker(max_retries = 3)]` - set maximum retry attempts |
 | `#[oxana(on_demand)]` - expose the job in the web dashboard for manual enqueueing | `#[oxana::worker(retry_delay_secs = 5)]` or `retry_delay_ms = 500` - set a fixed retry delay |
-|  | `#[oxana::worker(timeout_ms = 5000)]` - limit each job or batch execution to five seconds |
+| `#[oxana(aliases("old::SendEmail", "mail.send"))]` - accept previous job names | `#[oxana::worker(timeout_ms = 5000)]` - limit each job or batch execution to five seconds |
 |  | `#[oxana::worker(cron(schedule = "*/5 * * * * *", queue = MyQueue))]` - schedule periodic jobs |
 |  | `#[oxana::worker(batch_size = 100, batch_timeout_ms = 500)]` - process jobs in batches |
+
+Workers accept the current job and worker type names automatically. Use aliases for older type paths or persisted names. New jobs and unique IDs always use `Job::name()`.
 
 Cron jobs require a static queue and a job type that deserializes from `{}`.
 They may define a `unique_id` to prevent overlapping occurrences. Their conflict strategy
@@ -343,9 +345,11 @@ Application context and job context have separate roles. Pass shared application
 
 For a stateless worker, declare a unit or empty braced struct and use `#[oxana::worker]`. For shared state, declare a `ctx: oxana::Ctx<App>` field and use `#[oxana::worker(context = App)]`. The runtime stores one `App: Send + Sync + 'static`. Each worker gets a cloned handle that dereferences to `App`, so `self.ctx.pool` works without a cast. The application state does not need to implement `Clone`.
 
-Use `#[oxana::worker(context = App, ctx = state)]` to name the field `state`. For additional fields, set `from_context = false` and implement `FromContext<App>` yourself. Its constructor receives `&oxana::Ctx<App>`. To construct a handle from an existing `Arc<App>`, use `Ctx::from_arc(arc)`. Cloning a handle shares the same allocation. Debug formatting omits the application state.
+Use `#[oxana::worker(context = App, ctx = state)]` to name the field `state`. For additional fields, set `from_context = false` and implement `FromContext<App>` yourself. Its constructor receives `&oxana::Ctx<App>`. To share an existing `Arc<App>` with workers, use `storage.runtime_with_ctx(oxana::Ctx::from_arc(arc))`. Cloning a handle shares the same allocation. Debug formatting omits the application state.
 
 In `process`, add `ctx: &oxana::JobContext` after the job argument when you need job metadata or persistent state. In `process_batch`, use each `BatchItem.ctx` for that job's state and cancellation.
+
+For unit tests, create a context with `oxana::JobContext::for_test(oxana::JobMeta::new("one".into(), 0))`. Each context stores updates in memory. Clone the context before passing it into a batch to inspect progress afterward.
 
 Use `ctx.state.get::<T>()?` to read the snapshot taken at the start of the attempt.
 It does no I/O and stays unchanged after `ctx.state.update(value).await?`.

@@ -30,3 +30,16 @@ impl MissingDelay {
 struct MissingJobHooks;
 
 fn main() {}
+
+struct MissingRawTimeout;
+
+#[oxana::worker(registry = None, timeout = Self::r#timeout)]
+impl MissingRawTimeout {
+    async fn process(&self, _: ()) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(serde::Serialize, oxana::Job)]
+#[oxana(unique_id = Self::r#unique_id)]
+struct MissingRawUniqueId;

@@ -82,9 +82,15 @@ impl<DT: 'static> WorkerConfig<DT> {
             };
             Box::new((queue, cron))
         });
+        let legacy_names = [std::any::type_name::<W>(), std::any::type_name::<A>()]
+            .into_iter()
+            .chain(A::aliases().iter().copied())
+            .filter(|alias| *alias != name)
+            .map(str::to_owned)
+            .collect();
         Self {
             name,
-            legacy_names: vec![std::any::type_name::<W>().to_owned()],
+            legacy_names,
             factories: WorkerFactories {
                 factory: job_factory::<W, A, DT>,
                 batch_factory: job_batch_factory::<W, A, DT>,

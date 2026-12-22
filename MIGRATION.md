@@ -21,6 +21,8 @@ impl SendEmailWorker {
 - The macro infers the job and error types. Result aliases work, and the runtime ignores successful values. For a dynamic timeout use `timeout = Self::timeout` with `fn timeout(&self) -> Option<std::time::Duration>`.
 - Remove `async_trait` from manual `Worker` impls. Keep the trait's job context argument and return a `Send` future.
 
+If `app` is an `Arc<AppContext>`, build the runtime with `storage.runtime_with_ctx(oxana::Ctx::from_arc(app.clone()))`. The workers receive `Ctx<AppContext>` and share the original allocation. For an owned `AppContext`, keep using `storage.runtime(app)`.
+
 ## Delays and throttling
 
 Use `std::time::Duration` in Rust code. Persisted job timestamps and Redis keys keep their existing formats.
@@ -56,9 +58,34 @@ assert_eq!(ctx.state.get::<u64>()?, initial);
 
 Use `ctx.state.progress().await?` for live `JobProgress`. Both live reads return `None` when the job or its state is missing.
 
+To unit test a handler, pass `&ctx` to `process` or put a separate context in each `BatchItem`. You can seed the state to simulate a retry.
+
+```rust
+let mut meta = oxana::JobMeta::new("one".into(), 0);
+meta.state = Some(3.into());
+let ctx = oxana::JobContext::for_test(meta);
+ctx.state.update(4_u64).await?;
+assert_eq!(ctx.state.get::<u64>()?, Some(3));
+assert_eq!(ctx.state.load::<u64>().await?, Some(4));
+```
+
+Use `JobState::for_test(&meta)` when the test only needs state. Each constructor creates independent in-memory state. Clones share live updates. These tests run without Redis or a cancellation heartbeat.
+
 ## Registration and metadata
 
-Use `.worker::<SendEmailWorker, SendEmailJob>()` for ordinary registration. Replace manual `WorkerConfig` literals and factory pointers with a typed config when you need extra legacy names.
+Use `.worker::<SendEmailWorker, SendEmailJob>()` for ordinary registration. Workers automatically accept the current Rust type names of both the worker and the job. If you move a job to another module or change its persisted name, list the old names on the job.
+
+```rust
+#[derive(serde::Serialize, serde::Deserialize, oxana::Job)]
+#[oxana(name = "email.send", aliases("old::SendEmailJob", "mail.send"))]
+struct SendEmailJob {
+    user_id: u64,
+}
+```
+
+Manual `Job` implementations can override `aliases()`. Canonical names take precedence over aliases. Keep aliases until old jobs have drained, including scheduled jobs, retries, and dead jobs you may revive. Aliases only affect lookup. New jobs and unique IDs use the canonical name, so a unique job under the old name can coexist with one under the new name.
+
+Replace manual `WorkerConfig` literals and factory pointers with a typed config when you need an alias for a specific registration.
 
 ```rust
 let worker = oxana::WorkerConfig::new::<SendEmailWorker, SendEmailJob>()
@@ -67,6 +94,8 @@ let runtime = storage.runtime(app).worker_with(worker);
 ```
 
 Both registration paths derive batch, on-demand, and cron behavior from the worker and job. Remove any `Worker::to_config` implementation and use the worker's `cron_schedule` and `cron_queue_config` hooks.
+
+You can remove a direct `serde_json` dependency if you added it solely for the on-demand job or dynamic queue derives.
 
 When destructuring `RunStats`, `DrainStats`, monitoring statistics, `JobContext`, or `JobMeta`, add `..` to the pattern. For manual envelopes, start with `JobMeta::new(id, created_at_micros)` and set any custom fields.
 

@@ -10,13 +10,13 @@ use worker::*;
 
 use proc_macro::TokenStream;
 use proc_macro_error2::proc_macro_error;
-use syn::{DeriveInput, parse_macro_input};
+use syn::{DeriveInput, ext::IdentExt, parse_macro_input};
 
 // An inherent method wins over trait methods. If it is missing, make the
 // fallback to the generated trait method ambiguous instead of recursive.
 fn hook(path: &syn::Path, name: &str) -> proc_macro2::TokenStream {
     let method = &path.segments.last().unwrap().ident;
-    if method != name {
+    if method.unraw() != name {
         return quote::quote!(#path);
     }
     quote::quote!(({
@@ -48,7 +48,8 @@ pub fn derive_queue(input: TokenStream) -> TokenStream {
 /// Generates impl for `oxana::Job`.
 ///
 /// Use `#[oxana(name = "send_email")]` to override the Rust type name used
-/// for worker lookup and as the prefix for unique job IDs.
+/// for worker lookup and as the prefix for unique job IDs. Use
+/// `#[oxana(aliases("old::Job", "older.name"))]` to consume older names.
 ///
 /// Example usage:
 /// ```ignore

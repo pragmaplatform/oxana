@@ -6,6 +6,7 @@ use std::{
 
 use crate::{
     config::DEFAULT_DEAD_PROCESS_THRESHOLD,
+    context::Ctx,
     error::OxanaError,
     job_envelope::{JobEnvelope, JobId, UniqueJobId},
     metrics::{
@@ -105,6 +106,12 @@ impl Storage {
     where
         DT: Send + Sync + 'static,
     {
+        self.runtime_with_ctx(Ctx::new(ctx))
+    }
+
+    /// Builds a runtime with an existing context, for example one created by
+    /// [`Ctx::from_arc`]. Workers share the original application allocation.
+    pub fn runtime_with_ctx<DT: 'static>(&self, ctx: Ctx<DT>) -> RuntimeBuilder<DT> {
         let mut storage = self.clone();
         storage.internal = self.internal.for_new_process();
         RuntimeBuilder::new(storage, ctx)

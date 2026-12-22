@@ -16,7 +16,7 @@ heck = { version = "0.5", default-features = false }
 proc-macro-error2 = "2.0"
 proc-macro2 = "1.0"
 quote = "1.0"
-syn = { version = "3", features = ["full", "visit-mut"] }
+syn = { version = "3", features = ["full"] }
 
 [features]
 default = []
