@@ -7,36 +7,31 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  REDIS_URL: redis://localhost:6379
+  RUST_LOG: trace
 
 jobs:
-  test:
+  features:
     runs-on: ubuntu-latest
-
     timeout-minutes: 15
-
-    services:
+    services: &services
       redis:
         image: redis:8
         command: redis-server --save "" --appendonly no
         ports:
           - 6379:6379
 
-    env:
-      CARGO_TERM_COLOR: always
-      REDIS_URL: redis://localhost:6379
-      RUST_LOG: trace
-
     steps:
       - uses: actions/checkout@v6
 
-      - uses: Swatinem/rust-cache@v2
-
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: nextest
-
       - name: Format
         run: cargo fmt --all --check
+
+      - name: Charts
+        run: node --test oxana-web/tests/charts.test.mjs
+
+      - uses: Swatinem/rust-cache@v2
 
       - name: Feature dependencies
         run: |
@@ -45,9 +40,8 @@ jobs:
           cargo tree -p oxana -p oxana-web -p oxana-mcp -e features,no-dev > workspace-features.txt
           if grep -q 'oxana feature "sentry-panic"' workspace-features.txt; then exit 1; fi
 
-      - name: Test
+      - name: Test feature combinations
         run: |
-          node --test oxana-web/tests/charts.test.mjs
           cargo check -p oxana --no-default-features
           cargo test -p oxana --lib --test panic_reporting --no-default-features
           cargo check -p oxana --no-default-features --features sentry
@@ -57,6 +51,21 @@ jobs:
           cargo check -p oxana --no-default-features --features sentry,sentry-panic
           cargo test -p oxana --lib --test panic_reporting --no-default-features --features sentry,sentry-panic
           cargo test -p oxana --lib --test panic_reporting
+
+  workspace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services: *services
+
+    steps:
+      - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+
+      - name: Test workspace
+        run: |
           cargo check --workspace --all-features
           cargo test -p oxana-mcp --all-targets
           cargo nextest run --workspace --all-features --no-fail-fast
@@ -64,10 +73,45 @@ jobs:
       - name: Lint
         run: cargo clippy --all-features --workspace --all-targets -- -D warnings
 
-      - name: Benchmark
-        run: cargo bench
-        env:
-          RUST_LOG: "off"
+  benchmark:
+    name: benchmark (${{ matrix.cases }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services: *services
+    strategy:
+      fail-fast: false
+      matrix:
+        # The 10 ms cases take about as long as all other cases combined.
+        include:
+          - cases: 10 ms
+            flag: ''
+          - cases: other
+            flag: --skip
+    env:
+      RUST_LOG: "off"
+
+    steps:
+      - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ strategy.job-index == 0 }}
+      - run: cargo bench -- ${{ matrix.flag }} run_1000_jobs_taking_10_ms
+
+  # Keep the existing test check and publish only after every job passes.
+  test:
+    needs: [features, workspace, benchmark]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Require all checks to pass
+        run: |
+          test "${{ needs.features.result }}" = success
+          test "${{ needs.workspace.result }}" = success
+          test "${{ needs.benchmark.result }}" = success
+
+      - uses: actions/checkout@v6
+        if: github.ref == 'refs/heads/main'
 
       - name: Publish
         if: github.ref == 'refs/heads/main'
