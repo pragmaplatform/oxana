@@ -283,6 +283,7 @@ For custom dynamic queues, implement `Queue::key(&self) -> Result<String, oxana:
 Queue attributes:
 
 - `#[oxana(key = "my_queue")]` - Set static queue key
+- `#[oxana(groups(Notifications, Background))]` - Join one or more typed queue groups
 - `#[oxana(prefix = "dynamic")]` - Set prefix for dynamic queues
 - `#[oxana(concurrency = 2)]` - Set a fixed concurrency limit
 - `#[oxana(concurrency = Dynamic(2))]` - Set a runtime-adjustable concurrency limit with default `2`
@@ -421,8 +422,7 @@ runtime.run().await?;
 ```
 
 Selecting a dynamic queue processes all of its discovered subqueues. Cron jobs
-for unselected queues are not scheduled. Without any `only_queue` calls, all
-registered queues run as usual.
+for unselected queues are not scheduled.
 
 To run every registered queue except specific ones, call `except_queue` once
 for each queue to exclude:
@@ -439,6 +439,39 @@ runtime.run().await?;
 
 Excluding a dynamic queue excludes all of its discovered subqueues. Cron jobs
 for excluded queues are not scheduled.
+
+#### Typed queue groups
+
+Use marker structs to run the same application on instances with different workloads. Each queue can belong to several groups. For example, an interactive instance can process email while a background instance handles digests.
+
+```rust
+#[derive(oxana::QueueGroup)]
+struct Notifications;
+
+#[derive(oxana::QueueGroup)]
+struct Background;
+
+#[derive(oxana::Queue)]
+#[oxana(registry = None, groups(Notifications))]
+struct Email;
+
+#[derive(oxana::Queue)]
+#[oxana(registry = None, groups(Notifications, Background))]
+struct Digest;
+
+let interactive = storage.runtime(ctx)
+    .queue::<Email>()
+    .queue::<Digest>()
+    .worker::<MailWorker>()
+    .only_group::<Notifications>()
+    .except_group::<Background>();
+```
+
+- `only_group` and `only_queue` combine their selections. Without either, the instance starts with every registered queue. `except_group` and `except_queue` always take precedence. If exclusions remove every selected queue, the instance stays running without processing jobs.
+- `run()` resolves groups after registration, including registry and implicit cron queues. A selected or excluded group with no registered queues returns `OxanaError::ConfigError`.
+- Dynamic subqueues follow their parent. The instance only schedules cron jobs for included queues. `catalog()` still lists all registrations, and explicit `drain(queue)` calls are independent of these filters.
+
+For manual configuration, use `impl oxana::QueueGroup for Background {}` and `QueueConfig::as_static("digest").group::<Background>()`. Groups need no separate registration. Run the [two-instance example](https://github.com/pragmaplatform/oxana/blob/main/oxana/examples/queue_groups.rs) with `REDIS_URL=redis://127.0.0.1/ cargo run -p oxana --example queue_groups`.
 
 `Storage` remains the enqueueing and monitoring handle; `RuntimeBuilder<C>` is the worker setup and execution handle for app context type `C`.
 

@@ -6,8 +6,11 @@ use testresult::TestResult;
 #[derive(oxana::Registry)]
 struct ComponentRegistry(oxana::ComponentRegistry<WorkerContext>);
 
+#[derive(oxana::QueueGroup)]
+struct Scheduled;
+
 #[derive(Serialize, oxana::Queue)]
-#[oxana(key = "two")]
+#[oxana(key = "two", groups(Scheduled))]
 struct QueueTwo;
 
 #[derive(Debug, Serialize, Deserialize, oxana::Job)]
@@ -81,6 +84,7 @@ pub async fn test_registry() -> TestResult {
 
     let runtime = storage
         .runtime(ctx)
+        .only_group::<Scheduled>()
         .register::<ComponentRegistry>()
         .exit_when_processed(2);
 

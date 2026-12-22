@@ -40,13 +40,7 @@ pub struct QueueOne;
 
 impl oxana::Queue for QueueOne {
     fn to_config() -> oxana::QueueConfig {
-        oxana::QueueConfig {
-            kind: oxana::QueueKind::Static {
-                key: "one".to_string(),
-            },
-            concurrency: oxana::QueueConcurrency::Fixed(1),
-            throttle: None,
-        }
+        oxana::QueueConfig::as_static("one")
     }
 }
 

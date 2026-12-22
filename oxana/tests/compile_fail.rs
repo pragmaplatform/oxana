@@ -6,6 +6,7 @@ fn macro_validation_errors() {
     t.compile_fail("tests/ui/batch_timeout_requires_size.rs");
     t.compile_fail("tests/ui/cron_replace_conflict.rs");
     t.compile_fail("tests/ui/invalid_job_name.rs");
+    t.compile_fail("tests/ui/invalid_queue_group.rs");
     t.compile_fail("tests/ui/invalid_worker_context.rs");
     t.compile_fail("tests/ui/missing_hooks.rs");
     t.compile_fail("tests/ui/retry_delay_units.rs");

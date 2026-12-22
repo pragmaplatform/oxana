@@ -9,6 +9,7 @@ use syn::{Data, DeriveInput, Expr, ExprCall, ExprLit, ExprPath, Fields, Lit, Pat
 #[darling(attributes(oxana), supports(struct_any))]
 struct OxanaArgs {
     registry: Option<Path>,
+    groups: Option<Vec<Path>>,
     key: Option<String>,
     prefix: Option<String>,
     concurrency: Option<ConcurrencyArg>,
@@ -146,6 +147,7 @@ pub fn expand_derive_queue(input: DeriveInput) -> TokenStream {
         },
     };
 
+    let groups = args.groups.unwrap_or_default();
     let concurrency = match args.concurrency {
         Some(ConcurrencyArg::Fixed(v)) => quote!(.concurrency(#v)),
         Some(ConcurrencyArg::Dynamic(v)) => quote!(.dynamic_concurrency(#v)),
@@ -217,6 +219,7 @@ pub fn expand_derive_queue(input: DeriveInput) -> TokenStream {
                     #concurrency
                     #discovery_interval
                     #throttle
+                    #(.group::<#groups>())*
             }
         }
 
