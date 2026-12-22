@@ -69,7 +69,7 @@ pub async fn test_retry() -> TestResult {
         .runtime(ctx)
         .queue::<QueueOne>()
         .worker::<WorkerRedisSetWithRetry, WorkerRedisSetWithRetryJob>()
-        .dequeue_timeout(Duration::from_millis(50))
+        .idle_poll_interval(Duration::from_millis(50))
         .exit_when_processed(2);
 
     let random_key = uuid::Uuid::new_v4().to_string();
@@ -401,7 +401,7 @@ pub async fn test_retry_delay_override_receives_downcastable_error() -> TestResu
             );
             Some(Duration::ZERO)
         })
-        .dequeue_timeout(Duration::from_millis(50))
+        .idle_poll_interval(Duration::from_millis(50))
         .exit_when_processed(2);
 
     storage.enqueue(QueueOne, WorkerAlwaysFailJob {}).await?;
@@ -436,7 +436,7 @@ pub async fn test_retry_uses_custom_error_formatter() -> TestResult {
             Some(Duration::from_millis(60_125))
         })
         .error_formatter(|error| format!("diagnostic:\n{error:?}"))
-        .dequeue_timeout(Duration::from_millis(50))
+        .idle_poll_interval(Duration::from_millis(50))
         .exit_when_processed(1);
 
     storage.enqueue(QueueOne, WorkerAlwaysFailJob {}).await?;

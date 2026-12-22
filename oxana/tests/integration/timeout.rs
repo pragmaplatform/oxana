@@ -58,10 +58,13 @@ async fn timeout_drops_worker_retries_and_releases_claims() -> TestResult {
             tx.send(report.metadata.will_retry).unwrap();
         })
         .heartbeat_interval(Duration::from_millis(10))
-        .dequeue_timeout(Duration::from_millis(50))
+        .idle_poll_interval(Duration::from_millis(50))
         .exit_when_processed(3);
 
-    let id = storage.enqueue(QueueOne, TimeoutJob { hang: true }).await?;
+    let id = storage
+        .enqueue(QueueOne, TimeoutJob { hang: true })
+        .await?
+        .into_id();
     storage
         .enqueue(QueueOne, TimeoutJob { hang: false })
         .await?;
@@ -150,7 +153,7 @@ async fn batch_timeout_discards_only_the_cancelled_job() -> TestResult {
         .queue_with_concurrency::<QueueOne>(2)
         .worker::<CancelDuringBatchWorker, WorkerNoopJob>()
         .heartbeat_interval(Duration::from_millis(20))
-        .dequeue_timeout(Duration::from_millis(50))
+        .idle_poll_interval(Duration::from_millis(50))
         .exit_when_processed(2);
     storage.enqueue(QueueOne, WorkerNoopJob {}).await?;
     storage.enqueue(QueueOne, WorkerNoopJob {}).await?;

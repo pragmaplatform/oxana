@@ -13,12 +13,14 @@ use crate::{
         JobMetricsDetail, JobMetricsQuery, JobMetricsSnapshot, MetricIdentity,
         QueueLengthMetricsSnapshot,
     },
-    queue::{Queue, QueueConcurrency, QueueKind, QueueRuntimeConfig, QueueState},
+    queue::{
+        Queue, QueueConcurrency, QueueConfig, QueueKey, QueueKind, QueueRuntimeConfig, QueueState,
+    },
     runtime::RuntimeBuilder,
     stats::{Process, QueueStats, Stats},
     storage_builder::StorageBuilder,
     storage_internal::StorageInternal,
-    storage_types::QueueListOpts,
+    storage_types::{EnqueueOutcome, QueueListOpts},
     worker::Job,
 };
 
@@ -126,10 +128,7 @@ impl Storage {
     ///
     /// # Returns
     ///
-    /// A [`JobId`] that can be used to track the job, or an [`OxanaError`] if the operation fails.
-    /// Skipped unique jobs also return their existing ID. Use
-    /// [`try_enqueue`](Self::try_enqueue) to distinguish a skip from an insert
-    /// or replacement.
+    /// The [`EnqueueOutcome`] for this attempt, or an error if the operation fails.
     ///
     /// # Examples
     ///
@@ -137,7 +136,7 @@ impl Storage {
     /// use oxana::{Storage, Queue, Job};
     ///
     /// async fn example(storage: &Storage) -> Result<(), oxana::OxanaError> {
-    ///     let job_id = storage.enqueue(MyQueue, MyJob { data: "hello" }).await?;
+    ///     let outcome = storage.enqueue(MyQueue, MyJob { data: "hello" }).await?;
     ///     Ok(())
     /// }
     /// ```
@@ -145,41 +144,14 @@ impl Storage {
         &self,
         queue: impl Queue,
         job: T,
-    ) -> Result<JobId, OxanaError> {
+    ) -> Result<EnqueueOutcome, OxanaError> {
         self.enqueue_in(queue, job, Duration::ZERO).await
-    }
-
-    /// Enqueues a job for immediate processing and reports whether it was written.
-    ///
-    /// Uses the same uniqueness and conflict rules as [`enqueue`](Self::enqueue).
-    ///
-    /// # Returns
-    ///
-    /// - `Ok(Some(job_id))` when the job was inserted or replaced an existing job
-    ///   using [`JobConflictStrategy::Replace`](crate::JobConflictStrategy::Replace).
-    /// - `Ok(None)` when an existing unique job caused the attempt to be skipped
-    ///   using [`JobConflictStrategy::Skip`](crate::JobConflictStrategy::Skip),
-    ///   or when the job is already claimed and cannot safely be replaced.
-    /// - `Err(error)` when serialization or a storage operation fails.
-    ///
-    /// The result describes this enqueue attempt, not whether the job is still
-    /// pending when the call returns. A worker may already have processed it.
-    pub async fn try_enqueue<T: Job + 'static>(
-        &self,
-        queue: impl Queue,
-        job: T,
-    ) -> Result<Option<JobId>, OxanaError> {
-        let envelope = JobEnvelope::new(queue.key(), job)?;
-        tracing::trace!("Enqueuing job: {:?}", envelope);
-        self.internal.try_enqueue(envelope).await
     }
 
     /// Enqueues multiple jobs to the same queue for immediate processing.
     ///
-    /// The returned job IDs are in the same order as the input jobs. Unique-job
-    /// conflict handling is the same as [`enqueue`](Self::enqueue): skipped jobs
-    /// return their existing deterministic job ID, and replace conflicts update
-    /// the stored job before enqueueing it again.
+    /// Each input gets its own outcome, in input order, including repeated
+    /// unique IDs. Conflict handling follows [`Self::enqueue`].
     ///
     /// # Arguments
     ///
@@ -188,8 +160,7 @@ impl Storage {
     ///
     /// # Returns
     ///
-    /// A vector of [`JobId`]s that can be used to track the jobs, or an
-    /// [`OxanaError`] if the operation fails.
+    /// An [`EnqueueOutcome`] for each job, or an error if the operation fails.
     ///
     /// # Examples
     ///
@@ -197,7 +168,7 @@ impl Storage {
     /// use oxana::{Storage, Queue, Job};
     ///
     /// async fn example(storage: &Storage) -> Result<(), oxana::OxanaError> {
-    ///     let job_ids = storage
+    ///     let outcomes = storage
     ///         .enqueue_list(
     ///             MyQueue,
     ///             vec![
@@ -213,12 +184,12 @@ impl Storage {
         &self,
         queue: impl Queue,
         jobs: Jobs,
-    ) -> Result<Vec<JobId>, OxanaError>
+    ) -> Result<Vec<EnqueueOutcome>, OxanaError>
     where
         T: Job + 'static,
         Jobs: IntoIterator<Item = T>,
     {
-        let queue_key = queue.key();
+        let queue_key = queue.key()?;
         let envelopes = jobs
             .into_iter()
             .map(|job| JobEnvelope::new(queue_key.clone(), job))
@@ -243,7 +214,7 @@ impl Storage {
     ///
     /// # Returns
     ///
-    /// A [`JobId`] that can be used to track the job, or an [`OxanaError`] if the operation fails.
+    /// The [`EnqueueOutcome`] for this attempt, or an error if the operation fails.
     ///
     /// # Examples
     ///
@@ -252,7 +223,7 @@ impl Storage {
     ///
     /// async fn example(storage: &Storage) -> Result<(), oxana::OxanaError> {
     ///     // Schedule a job to run in 5 minutes
-    ///     let job_id = storage.enqueue_in(MyQueue, MyJob { data: "delayed" }, std::time::Duration::from_secs(300)).await?;
+    ///     let outcome = storage.enqueue_in(MyQueue, MyJob { data: "delayed" }, std::time::Duration::from_secs(300)).await?;
     ///     Ok(())
     /// }
     /// ```
@@ -261,8 +232,8 @@ impl Storage {
         queue: impl Queue,
         job: T,
         delay: Duration,
-    ) -> Result<JobId, OxanaError> {
-        let envelope = JobEnvelope::new(queue.key().clone(), job)?;
+    ) -> Result<EnqueueOutcome, OxanaError> {
+        let envelope = JobEnvelope::new(queue.key()?, job)?;
 
         tracing::trace!("Enqueuing job: {:?}", envelope);
 
@@ -279,7 +250,7 @@ impl Storage {
     ///
     /// # Returns
     ///
-    /// A [`JobId`] that can be used to track the job, or an [`OxanaError`] if the operation fails.
+    /// The [`EnqueueOutcome`] for this attempt, or an error if the operation fails.
     ///
     /// # Examples
     ///
@@ -289,7 +260,7 @@ impl Storage {
     ///
     /// async fn example(storage: &Storage) -> Result<(), oxana::OxanaError> {
     ///     let time = Utc::now() + Duration::minutes(5);
-    ///     let job_id = storage.enqueue_at(MyQueue, MyJob { data: "scheduled" }, time).await?;
+    ///     let outcome = storage.enqueue_at(MyQueue, MyJob { data: "scheduled" }, time).await?;
     ///     Ok(())
     /// }
     /// ```
@@ -298,8 +269,8 @@ impl Storage {
         queue: impl Queue,
         job: T,
         time: DateTime<Utc>,
-    ) -> Result<JobId, OxanaError> {
-        let envelope = JobEnvelope::new_scheduled(queue.key().clone(), job, time)?;
+    ) -> Result<EnqueueOutcome, OxanaError> {
+        let envelope = JobEnvelope::new_scheduled(queue.key()?, job, time)?;
 
         tracing::trace!("Scheduling job {:?} at {}", envelope, time);
 
@@ -315,8 +286,8 @@ impl Storage {
     /// # Returns
     ///
     /// The number of enqueued jobs, or an [`OxanaError`] if the operation fails.
-    pub async fn enqueued_count(&self, queue: impl Queue) -> Result<usize, OxanaError> {
-        self.internal.enqueued_count(&queue.key()).await
+    pub async fn enqueued_count(&self, queue: impl QueueKey) -> Result<usize, OxanaError> {
+        self.internal.enqueued_count(&queue.queue_key()?).await
     }
 
     /// Returns the latency of the queue (The age of the oldest job in the queue).
@@ -328,8 +299,8 @@ impl Storage {
     /// # Returns
     ///
     /// The latency of the queue in milliseconds, or an [`OxanaError`] if the operation fails.
-    pub async fn latency_ms(&self, queue: impl Queue) -> Result<f64, OxanaError> {
-        self.internal.latency_ms(&queue.key()).await
+    pub async fn latency_ms(&self, queue: impl QueueKey) -> Result<f64, OxanaError> {
+        self.internal.latency_ms(&queue.queue_key()?).await
     }
 
     /// Returns the number of jobs that have failed and moved to the dead queue.
@@ -515,24 +486,28 @@ impl Storage {
         self.internal.queue_length_metrics(query).await
     }
 
-    /// Returns the effective persisted runtime config for a queue, if one exists.
+    /// Returns the persisted runtime config, if one exists. Typed queues apply
+    /// their configured concurrency. A string key returns the stored values.
     pub async fn queue_config(
         &self,
-        queue: impl Queue,
+        queue: impl QueueKey,
     ) -> Result<Option<QueueRuntimeConfig>, OxanaError> {
-        let queue_key = queue.key();
-        let concurrency = queue.config().concurrency;
+        let queue_key = queue.queue_key()?;
+        let concurrency = queue.queue_concurrency();
         Ok(self
             .internal
             .queue_config(&queue_key)
             .await?
-            .map(|config| concurrency.effective_runtime_config(config)))
+            .map(|config| match concurrency {
+                Some(limit) => limit.effective_runtime_config(config),
+                None => config,
+            }))
     }
 
     /// Returns persisted runtime configs for the provided queue keys.
     pub async fn queue_configs(
         &self,
-        queues: &[String],
+        queues: &[impl AsRef<str>],
     ) -> Result<std::collections::HashMap<String, QueueRuntimeConfig>, OxanaError> {
         self.internal.queue_configs(queues).await
     }
@@ -543,14 +518,14 @@ impl Storage {
         queue: impl Queue,
         config: &QueueRuntimeConfig,
     ) -> Result<(), OxanaError> {
-        let queue_key = queue.key();
+        let queue_key = queue.key()?;
         validate_runtime_concurrency(&queue_key, queue.config().concurrency, config)?;
         self.internal.set_queue_config(&queue_key, config).await
     }
 
     /// Removes any persisted runtime config for a queue.
-    pub async fn reset_queue_config(&self, queue: impl Queue) -> Result<(), OxanaError> {
-        self.internal.reset_queue_config(&queue.key()).await
+    pub async fn reset_queue_config(&self, queue: impl QueueKey) -> Result<(), OxanaError> {
+        self.internal.reset_queue_config(&queue.queue_key()?).await
     }
 
     /// Updates the runtime concurrency for a queue without restarting workers.
@@ -559,16 +534,26 @@ impl Storage {
         queue: impl Queue,
         concurrency: usize,
     ) -> Result<(), OxanaError> {
-        let queue_key = queue.key();
-        let queue_config = queue.config();
+        let queue_key = queue.key()?;
+        self.set_queue_concurrency_by_key(&queue_key, &queue.config(), concurrency)
+            .await
+    }
+
+    /// Updates concurrency using the queue's registered configuration and exact key.
+    pub async fn set_queue_concurrency_by_key(
+        &self,
+        queue_key: &str,
+        queue_config: &QueueConfig,
+        concurrency: usize,
+    ) -> Result<(), OxanaError> {
         let queue_concurrency = queue_config.concurrency;
-        validate_dynamic_concurrency(&queue_key, queue_concurrency)?;
+        validate_dynamic_concurrency(queue_key, queue_concurrency)?;
 
         let default_concurrency = self
-            .runtime_concurrency_reset_default(&queue_key, &queue_config.kind, queue_concurrency)
+            .runtime_concurrency_reset_default(queue_key, &queue_config.kind, queue_concurrency)
             .await?;
         self.internal
-            .change_queue_config(&queue_key, concurrency == default_concurrency, |config| {
+            .change_queue_config(queue_key, concurrency == default_concurrency, |config| {
                 config.concurrency = (concurrency != default_concurrency).then_some(concurrency);
             })
             .await
@@ -603,14 +588,24 @@ impl Storage {
         queue: impl Queue,
         state: QueueState,
     ) -> Result<(), OxanaError> {
-        let queue_key = queue.key();
-        let concurrency = queue.config().concurrency;
-        if concurrency.is_dynamic() {
-            return self.internal.set_queue_state(&queue_key, state).await;
+        let queue_key = queue.key()?;
+        self.set_queue_state_by_key(&queue_key, &queue.config(), state)
+            .await
+    }
+
+    /// Updates processing state using the queue's registered configuration and exact key.
+    pub async fn set_queue_state_by_key(
+        &self,
+        queue_key: &str,
+        queue_config: &QueueConfig,
+        state: QueueState,
+    ) -> Result<(), OxanaError> {
+        if queue_config.concurrency.is_dynamic() {
+            return self.internal.set_queue_state(queue_key, state).await;
         }
 
         self.internal
-            .change_queue_config(&queue_key, false, |config| {
+            .change_queue_config(queue_key, false, |config| {
                 config.concurrency = None;
                 config.state = state;
             })
@@ -657,10 +652,12 @@ impl Storage {
     /// A vector of [`JobEnvelope`]s, or an [`OxanaError`] if the operation fails.
     pub async fn list_queue_jobs(
         &self,
-        queue: impl Queue,
+        queue: impl QueueKey,
         opts: &QueueListOpts,
     ) -> Result<Vec<JobEnvelope>, OxanaError> {
-        self.internal.list_queue_jobs(&queue.key(), opts).await
+        self.internal
+            .list_queue_jobs(&queue.queue_key()?, opts)
+            .await
     }
 
     /// Returns a list of dead jobs.
@@ -726,8 +723,11 @@ impl Storage {
     ///
     /// # Returns
     ///
-    /// The [`JobId`] of the enqueued job, or an [`OxanaError`] if the operation fails.
-    pub async fn enqueue_envelope(&self, envelope: JobEnvelope) -> Result<JobId, OxanaError> {
+    /// The [`EnqueueOutcome`] for this attempt, or an error if the operation fails.
+    pub async fn enqueue_envelope(
+        &self,
+        envelope: JobEnvelope,
+    ) -> Result<EnqueueOutcome, OxanaError> {
         self.internal.enqueue(envelope).await
     }
 
@@ -740,8 +740,8 @@ impl Storage {
     /// # Returns
     ///
     /// An [`OxanaError`] if the operation fails.
-    pub async fn wipe_queue(&self, queue: impl Queue) -> Result<(), OxanaError> {
-        self.internal.wipe_queue(&queue.key()).await
+    pub async fn wipe_queue(&self, queue: impl QueueKey) -> Result<(), OxanaError> {
+        self.internal.wipe_queue(&queue.queue_key()?).await
     }
 
     /// Removes all jobs from the dead queue.
@@ -864,9 +864,9 @@ mod tests {
         assert_eq!(settings.cron_initial_offset, Duration::from_secs(3));
         assert_eq!(settings.cron_lookahead, Duration::from_secs(30));
         assert_eq!(settings.cron_tick_interval, Duration::from_secs(1));
-        assert_eq!(settings.dequeue_timeout, Duration::from_secs(1));
+        assert_eq!(settings.idle_poll_interval, Duration::from_secs(1));
         assert_eq!(settings.prefetch_limit, 1);
-        assert_eq!(settings.dispatcher_idle_sleep, Duration::from_secs(1));
+        assert_eq!(settings.redis_error_backoff, Duration::from_secs(1));
         assert_eq!(
             settings.throttled_queue_fallback_wait,
             Duration::from_millis(100)
@@ -879,7 +879,7 @@ mod tests {
     fn high_throughput_settings_can_be_overridden_independently() {
         let storage = test_storage();
         let preset = storage.runtime(()).high_throughput().settings();
-        assert_eq!(preset.dequeue_timeout, Duration::from_millis(100));
+        assert_eq!(preset.idle_poll_interval, Duration::from_millis(100));
         assert_eq!(preset.prefetch_limit, 32);
 
         let single = storage
@@ -888,15 +888,15 @@ mod tests {
             .prefetch_limit(1)
             .settings();
         assert_eq!(single.prefetch_limit, 1);
-        assert_eq!(single.dequeue_timeout, preset.dequeue_timeout);
+        assert_eq!(single.idle_poll_interval, preset.idle_poll_interval);
 
         let slower = storage
             .runtime(())
             .high_throughput()
-            .dequeue_timeout(Duration::from_secs(1))
+            .idle_poll_interval(Duration::from_secs(1))
             .settings();
         assert_eq!(slower.prefetch_limit, preset.prefetch_limit);
-        assert_eq!(slower.dequeue_timeout, Duration::from_secs(1));
+        assert_eq!(slower.idle_poll_interval, Duration::from_secs(1));
     }
 
     #[test]
@@ -923,8 +923,8 @@ mod tests {
             .cron_initial_offset(Duration::from_millis(17))
             .cron_lookahead(Duration::from_millis(18))
             .cron_tick_interval(Duration::from_millis(19))
-            .dequeue_timeout(Duration::from_millis(20))
-            .dispatcher_idle_sleep(Duration::from_millis(21))
+            .idle_poll_interval(Duration::from_millis(20))
+            .redis_error_backoff(Duration::from_millis(21))
             .throttled_queue_fallback_wait(Duration::from_millis(22))
             .shutdown_timeout(Duration::from_millis(23))
             .exit_when_processed(24);
@@ -940,8 +940,8 @@ mod tests {
         assert_eq!(settings.cron_initial_offset, Duration::from_millis(17));
         assert_eq!(settings.cron_lookahead, Duration::from_millis(18));
         assert_eq!(settings.cron_tick_interval, Duration::from_millis(19));
-        assert_eq!(settings.dequeue_timeout, Duration::from_millis(20));
-        assert_eq!(settings.dispatcher_idle_sleep, Duration::from_millis(21));
+        assert_eq!(settings.idle_poll_interval, Duration::from_millis(20));
+        assert_eq!(settings.redis_error_backoff, Duration::from_millis(21));
         assert_eq!(
             settings.throttled_queue_fallback_wait,
             Duration::from_millis(22)
@@ -998,12 +998,14 @@ mod tests {
                 .cron_tick_interval(Duration::ZERO);
         });
         assert_zero_duration_panics(|| {
-            let _runtime = test_storage().runtime(()).dequeue_timeout(Duration::ZERO);
+            let _runtime = test_storage()
+                .runtime(())
+                .idle_poll_interval(Duration::ZERO);
         });
         assert_zero_duration_panics(|| {
             let _runtime = test_storage()
                 .runtime(())
-                .dispatcher_idle_sleep(Duration::ZERO);
+                .redis_error_backoff(Duration::ZERO);
         });
         assert_zero_duration_panics(|| {
             let _runtime = test_storage()

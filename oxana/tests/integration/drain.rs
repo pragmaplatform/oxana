@@ -15,11 +15,11 @@ struct QueueDynamic(i32);
 struct QueueStatic;
 
 impl oxana::Queue for QueueDynamic {
-    fn key(&self) -> String {
-        format!(
+    fn key(&self) -> Result<String, oxana::OxanaError> {
+        Ok(format!(
             "dynamic#{}",
-            oxana::value_to_queue_key(serde_json::to_value(self).unwrap_or_default())
-        )
+            oxana::value_to_queue_key(serde_json::to_value(self)?)
+        ))
     }
 
     fn to_config() -> oxana::QueueConfig {

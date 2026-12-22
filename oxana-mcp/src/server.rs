@@ -13,19 +13,6 @@ pub(crate) struct OxanaMcp {
     storage: Storage,
 }
 
-// Storage's job-list API accepts a Queue, while MCP clients supply its key.
-struct QueueKey(String);
-
-impl oxana::Queue for QueueKey {
-    fn key(&self) -> String {
-        self.0.clone()
-    }
-
-    fn to_config() -> oxana::QueueConfig {
-        oxana::QueueConfig::as_static("")
-    }
-}
-
 #[derive(Deserialize, schemars::JsonSchema)]
 struct JobRequest {
     /// Exact job ID, including the worker prefix for unique jobs.
@@ -158,9 +145,7 @@ impl OxanaMcp {
         let options = request.options()?;
         let result = match (request.list, request.queue) {
             (JobList::Queue, Some(queue)) if !queue.is_empty() => {
-                self.storage
-                    .list_queue_jobs(QueueKey(queue), &options)
-                    .await
+                self.storage.list_queue_jobs(queue.as_str(), &options).await
             }
             (JobList::Queue, _) => {
                 return Err(ErrorData::invalid_params("queue is required", None));

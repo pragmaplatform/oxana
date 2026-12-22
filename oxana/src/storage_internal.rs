@@ -16,7 +16,7 @@ use crate::{
     result_collector::QueueResultStats,
     stats::{Process, QueueRateStats, QueueStats, Stats, StatsGlobal, StatsProcessing},
     storage_keys::StorageKeys,
-    storage_types::QueueListOpts,
+    storage_types::{EnqueueOutcome, QueueListOpts},
     worker_registry::CronJob,
 };
 
@@ -97,6 +97,23 @@ struct RunningJob {
     id: JobId,
     created_at: i64,
     token: Weak<CancellationToken>,
+}
+
+#[derive(Clone, Copy)]
+enum EnqueueStatus {
+    Enqueued,
+    Replaced,
+    Skipped,
+}
+
+impl EnqueueStatus {
+    fn with_id(self, id: JobId) -> EnqueueOutcome {
+        match self {
+            Self::Enqueued => EnqueueOutcome::Enqueued(id),
+            Self::Replaced => EnqueueOutcome::Replaced(id),
+            Self::Skipped => EnqueueOutcome::Skipped(id),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -404,19 +421,24 @@ impl StorageInternal {
 
     pub async fn queue_configs(
         &self,
-        queues: &[String],
+        queues: &[impl AsRef<str>],
     ) -> Result<HashMap<String, QueueRuntimeConfig>, OxanaError> {
         if queues.is_empty() {
             return Ok(HashMap::new());
         }
 
         let mut redis = self.connection().await?;
-        let configs: Vec<Option<String>> = redis.hmget(&self.keys.queue_configs, queues).await?;
+        let mut command = redis::cmd("HMGET");
+        command.arg(&self.keys.queue_configs);
+        for queue in queues {
+            command.arg(queue.as_ref());
+        }
+        let configs: Vec<Option<String>> = command.query_async(&mut redis).await?;
         let mut map = HashMap::new();
 
         for (queue, config) in queues.iter().zip(configs) {
             if let Some(config) = config {
-                map.insert(queue.clone(), serde_json::from_str(&config)?);
+                map.insert(queue.as_ref().to_owned(), serde_json::from_str(&config)?);
             }
         }
 
@@ -547,49 +569,43 @@ impl StorageInternal {
         Ok(queues)
     }
 
-    pub async fn enqueue(&self, envelope: JobEnvelope) -> Result<JobId, OxanaError> {
+    pub async fn enqueue(&self, envelope: JobEnvelope) -> Result<EnqueueOutcome, OxanaError> {
         let mut redis = self.connection().await?;
         self.enqueue_w_conn(&mut redis, envelope, JobDestination::Queue)
             .await
     }
 
-    pub async fn try_enqueue(&self, envelope: JobEnvelope) -> Result<Option<JobId>, OxanaError> {
-        let mut redis = self.connection().await?;
-        let mut written_unique = HashSet::new();
-        self.enqueue_chunk_w_conn(
-            &mut redis,
-            std::slice::from_ref(&envelope),
-            JobDestination::Queue,
-            &mut written_unique,
-        )
-        .await?;
-
-        // Unique IDs are recorded only when the atomic enqueue actually writes.
-        // Ordinary jobs always write; neither path needs a follow-up Redis read.
-        let written = !envelope.meta.unique || written_unique.contains(&envelope.id);
-        Ok(written.then_some(envelope.id))
-    }
-
     pub async fn enqueue_list(
         &self,
         envelopes: Vec<JobEnvelope>,
-    ) -> Result<Vec<JobId>, OxanaError> {
+    ) -> Result<Vec<EnqueueOutcome>, OxanaError> {
         if envelopes.is_empty() {
             return Ok(Vec::new());
         }
 
         let mut redis = self.connection().await?;
         let mut written_unique = HashSet::new();
-        for chunk in envelopes.chunks(ENQUEUE_LIST_CHUNK_SIZE) {
+        // Filtered duplicates keep their initial status. The remaining entries
+        // get the result of the atomic write at their original input position.
+        let mut statuses = vec![EnqueueStatus::Skipped; envelopes.len()];
+        for (chunk, results) in envelopes
+            .chunks(ENQUEUE_LIST_CHUNK_SIZE)
+            .zip(statuses.chunks_mut(ENQUEUE_LIST_CHUNK_SIZE))
+        {
             self.enqueue_chunk_w_conn(
                 &mut redis,
                 chunk,
                 JobDestination::Queue,
                 &mut written_unique,
+                results,
             )
             .await?;
         }
-        Ok(envelopes.into_iter().map(|envelope| envelope.id).collect())
+        Ok(envelopes
+            .into_iter()
+            .zip(statuses)
+            .map(|(job, status)| status.with_id(job.id))
+            .collect())
     }
 
     async fn enqueue_w_conn(
@@ -597,15 +613,17 @@ impl StorageInternal {
         redis: &mut deadpool_redis::Connection,
         envelope: JobEnvelope,
         destination: JobDestination,
-    ) -> Result<JobId, OxanaError> {
+    ) -> Result<EnqueueOutcome, OxanaError> {
+        let mut status = EnqueueStatus::Skipped;
         self.enqueue_chunk_w_conn(
             redis,
             std::slice::from_ref(&envelope),
             destination,
             &mut HashSet::new(),
+            std::slice::from_mut(&mut status),
         )
         .await?;
-        Ok(envelope.id)
+        Ok(status.with_id(envelope.id))
     }
 
     async fn enqueue_ordinary(
@@ -682,21 +700,25 @@ impl StorageInternal {
         envelopes: &[JobEnvelope],
         destination: JobDestination,
         written_unique: &mut HashSet<JobId>,
+        statuses: &mut [EnqueueStatus],
     ) -> Result<(), OxanaError> {
         static ENQUEUE: std::sync::LazyLock<redis::Script> =
             std::sync::LazyLock::new(|| redis::Script::new(include_str!("enqueue.lua")));
 
         if envelopes.iter().all(|job| !job.meta.unique) {
-            return self.enqueue_ordinary(redis, envelopes, destination).await;
+            self.enqueue_ordinary(redis, envelopes, destination).await?;
+            statuses.fill(EnqueueStatus::Enqueued);
+            return Ok(());
         }
 
         // Retain request-wide Skip semantics even if a worker finishes a job
         // between chunks. Within an atomic chunk, an earlier occurrence always
         // leaves the ID present, so later Skip occurrences can also be omitted.
         let mut seen = HashSet::new();
-        let pending: Vec<_> = envelopes
-            .iter()
-            .filter(|envelope| {
+        let pending: Vec<_> = statuses
+            .iter_mut()
+            .zip(envelopes)
+            .filter(|(_, envelope)| {
                 if envelope.meta.unique
                     && envelope.meta.on_conflict != Some(JobConflictStrategy::Replace)
                     && (written_unique.contains(&envelope.id) || seen.contains(&envelope.id))
@@ -720,7 +742,7 @@ impl StorageInternal {
         // replacements. Otherwise snapshot each replaced ID just once.
         let mut overwritten = HashSet::new();
         let mut replacement_ids = HashSet::new();
-        for envelope in &pending {
+        for (_, envelope) in &pending {
             if (!envelope.meta.unique
                 || envelope.meta.on_conflict == Some(JobConflictStrategy::Replace))
                 && overwritten.insert(&envelope.id)
@@ -747,7 +769,7 @@ impl StorageInternal {
         let mut existing_skips = HashSet::new();
         let mut skip_ids = Vec::new();
         let mut existence = redis::pipe();
-        for envelope in &pending {
+        for (_, envelope) in &pending {
             if envelope.meta.unique
                 && envelope.meta.on_conflict != Some(JobConflictStrategy::Replace)
             {
@@ -771,7 +793,7 @@ impl StorageInternal {
         }
         let pending: Vec<_> = pending
             .into_iter()
-            .filter(|envelope| {
+            .filter(|(_, envelope)| {
                 let skip = envelope.meta.unique
                     && envelope.meta.on_conflict != Some(JobConflictStrategy::Replace)
                     && existing_skips.contains(&envelope.id);
@@ -780,7 +802,9 @@ impl StorageInternal {
                 }
                 !skip
             })
-            .map(|envelope| serde_json::to_string(envelope).map(|payload| (envelope, payload)))
+            .map(|(status, envelope)| {
+                serde_json::to_string(envelope).map(|payload| (status, envelope, payload))
+            })
             .collect::<Result<_, _>>()?;
         if pending.is_empty() {
             return Ok(());
@@ -796,7 +820,7 @@ impl StorageInternal {
             let mut queues = HashMap::new();
             for queue in pending
                 .iter()
-                .map(|(envelope, _)| envelope.queue.as_str())
+                .map(|(_, envelope, _)| envelope.queue.as_str())
                 .chain(
                     snapshots
                         .values()
@@ -831,7 +855,7 @@ impl StorageInternal {
                     invocation.arg(0).arg("").arg(0);
                 }
             }
-            for (envelope, payload) in &pending {
+            for (_, envelope, payload) in &pending {
                 let conflict = if !envelope.meta.unique {
                     "default"
                 } else if envelope.meta.on_conflict == Some(JobConflictStrategy::Replace) {
@@ -854,16 +878,30 @@ impl StorageInternal {
             let (changed, outcomes): (Vec<(JobId, Option<String>)>, Vec<u8>) =
                 invocation.invoke_async(&mut *redis).await?;
             if changed.is_empty() {
-                for ((envelope, _), outcome) in pending.iter().zip(outcomes) {
-                    if outcome == 0 {
-                        tracing::warn!("Unique job {} already exists, skipping", envelope.id);
-                    } else {
-                        if outcome == 2 {
+                if outcomes.len() != pending.len() {
+                    return Err(OxanaError::GenericError(
+                        "Missing or extra enqueue outcomes".into(),
+                    ));
+                }
+                for ((status, envelope, _), outcome) in pending.into_iter().zip(outcomes) {
+                    *status = match outcome {
+                        0 => {
+                            tracing::warn!("Unique job {} already exists, skipping", envelope.id);
+                            continue;
+                        }
+                        1 => EnqueueStatus::Enqueued,
+                        2 => {
                             tracing::warn!("Unique job {} already exists, replacing", envelope.id);
+                            EnqueueStatus::Replaced
                         }
-                        if envelope.meta.unique {
-                            written_unique.insert(envelope.id.clone());
+                        _ => {
+                            return Err(OxanaError::GenericError(format!(
+                                "Invalid enqueue outcome {outcome}"
+                            )));
                         }
+                    };
+                    if envelope.meta.unique {
+                        written_unique.insert(envelope.id.clone());
                     }
                 }
                 return Ok(());
@@ -881,7 +919,7 @@ impl StorageInternal {
         &self,
         envelope: JobEnvelope,
         delay: Duration,
-    ) -> Result<JobId, OxanaError> {
+    ) -> Result<EnqueueOutcome, OxanaError> {
         if delay.is_zero() {
             self.enqueue(envelope).await
         } else {
@@ -893,7 +931,7 @@ impl StorageInternal {
         }
     }
 
-    pub async fn enqueue_at(&self, envelope: JobEnvelope) -> Result<JobId, OxanaError> {
+    pub async fn enqueue_at(&self, envelope: JobEnvelope) -> Result<EnqueueOutcome, OxanaError> {
         if envelope.meta.scheduled_at <= chrono::Utc::now().timestamp_micros() {
             return self.enqueue(envelope).await;
         }
@@ -4391,10 +4429,12 @@ mod tests {
         let queue = random_string();
         let first = storage
             .enqueue(JobEnvelope::new(queue.clone(), TestJob {})?)
-            .await?;
+            .await?
+            .into_id();
         let last = storage
             .enqueue(JobEnvelope::new(queue.clone(), TestJob {})?)
-            .await?;
+            .await?
+            .into_id();
         let mut redis = storage.connection().await?;
         let mut pipe = redis::pipe();
         pipe.lpush(storage.namespace_queue(&queue), "missing");
@@ -4465,7 +4505,14 @@ mod tests {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let mut expected: Vec<_> = envelopes.iter().map(|job| job.id.clone()).collect();
-        assert_eq!(storage.enqueue_list(envelopes).await?, expected);
+        assert_eq!(
+            storage.enqueue_list(envelopes).await?,
+            expected
+                .iter()
+                .cloned()
+                .map(EnqueueOutcome::Enqueued)
+                .collect::<Vec<_>>()
+        );
         let other = expected.remove(2);
         assert_eq!(storage.dequeue("other").await?, Some(other));
         let opts = QueueListOpts {
@@ -4758,7 +4805,7 @@ mod tests {
             },
         };
 
-        let returned_id = storage.enqueue(envelope).await?;
+        let returned_id = storage.enqueue(envelope).await?.into_id();
         assert_eq!(returned_id, id);
         assert_eq!(storage.enqueued_count(&queue).await?, 1);
 
@@ -4803,7 +4850,7 @@ mod tests {
         };
         let delay = Duration::from_micros(750_123);
         let before = chrono::Utc::now().timestamp_micros();
-        let returned_id = storage.enqueue_in(envelope, delay).await?;
+        let returned_id = storage.enqueue_in(envelope, delay).await?.into_id();
         let after = chrono::Utc::now().timestamp_micros();
         assert_eq!(returned_id, id);
         assert_eq!(storage.enqueued_count(&queue).await?, 0);
@@ -4894,7 +4941,8 @@ mod tests {
             .await?;
         let returned_id = storage
             .enqueue_at(envelope.with_scheduled_at(second_at))
-            .await?;
+            .await?
+            .into_id();
 
         assert_eq!(returned_id, id);
         assert_eq!(storage.scheduled_count().await?, 1);

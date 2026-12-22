@@ -459,7 +459,8 @@ pub async fn test_batch_worker_receives_context_per_job() -> TestResult {
                 value: "first".to_string(),
             },
         )
-        .await?;
+        .await?
+        .into_id();
     let second_id = storage
         .enqueue(
             QueueBatch,
@@ -468,7 +469,8 @@ pub async fn test_batch_worker_receives_context_per_job() -> TestResult {
                 value: "second".to_string(),
             },
         )
-        .await?;
+        .await?
+        .into_id();
 
     runtime.run().await?;
 

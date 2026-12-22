@@ -50,7 +50,7 @@ pub async fn drain<DT>(
 where
     DT: 'static,
 {
-    let queue_key = queue.key();
+    let queue_key = queue.key()?;
     // Each drain owns its process record and processing list, even when other
     // drains or runtimes use clones of the caller's storage.
     let mut storage = storage.clone();

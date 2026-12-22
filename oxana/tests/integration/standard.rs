@@ -28,8 +28,8 @@ impl oxana::Queue for DynamicConcurrencyQueue {
 struct DynamicTenantBase;
 
 impl oxana::Queue for DynamicTenantBase {
-    fn key(&self) -> String {
-        "tenant".to_string()
+    fn key(&self) -> Result<String, oxana::OxanaError> {
+        Ok("tenant".to_string())
     }
 
     fn to_config() -> oxana::QueueConfig {
@@ -43,11 +43,11 @@ struct DynamicTenantQueue {
 }
 
 impl oxana::Queue for DynamicTenantQueue {
-    fn key(&self) -> String {
-        format!(
+    fn key(&self) -> Result<String, oxana::OxanaError> {
+        Ok(format!(
             "tenant#{}",
-            oxana::value_to_queue_key(serde_json::to_value(self).unwrap_or_default())
-        )
+            oxana::value_to_queue_key(serde_json::to_value(self)?)
+        ))
     }
 
     fn to_config() -> oxana::QueueConfig {
@@ -275,7 +275,7 @@ pub async fn test_enqueue_list() -> TestResult {
     let key2 = random_string();
     let key3 = random_string();
 
-    let job_ids = storage
+    let outcomes = storage
         .enqueue_list(
             QueueOne,
             vec![
@@ -295,7 +295,7 @@ pub async fn test_enqueue_list() -> TestResult {
         )
         .await?;
 
-    assert_eq!(job_ids.len(), 3);
+    assert_eq!(outcomes.len(), 3);
     assert_eq!(storage.enqueued_count(QueueOne).await?, 3);
 
     runtime.run().await?;
@@ -335,7 +335,10 @@ pub async fn test_shutdown_keeps_heartbeat_until_workers_finish() -> TestResult 
                 .await
                 .map_err(|_| std::io::Error::other("shutdown sender dropped"))
         });
-    let job_id = storage.enqueue(QueueOne, ShutdownProgressJob).await?;
+    let job_id = storage
+        .enqueue(QueueOne, ShutdownProgressJob)
+        .await?
+        .into_id();
     let old_worker = tokio::spawn(async move { runtime.run().await });
 
     state.started.notified().await;
@@ -483,8 +486,18 @@ async fn bounded_shutdown<const BATCH: bool>(trigger: ShutdownTrigger) -> TestRe
     let batch_size = if BATCH { 2 } else { 1 };
     let mut job_ids = Vec::new();
     for _ in 0..batch_size {
-        job_ids.push(storage.enqueue(QueueOne, BlockedShutdownJob).await?);
-        job_ids.push(storage.enqueue(QueueTwo, BlockedShutdownJob).await?);
+        job_ids.push(
+            storage
+                .enqueue(QueueOne, BlockedShutdownJob)
+                .await?
+                .into_id(),
+        );
+        job_ids.push(
+            storage
+                .enqueue(QueueTwo, BlockedShutdownJob)
+                .await?
+                .into_id(),
+        );
     }
     let mut runner = tokio::spawn(runtime.run());
     for _ in 0..2 {
@@ -603,7 +616,7 @@ async fn bounded_shutdown<const BATCH: bool>(trigger: ShutdownTrigger) -> TestRe
         .heartbeat_interval(Duration::from_millis(25))
         .dead_process_threshold(Duration::from_millis(200))
         .resurrect_scan_interval(Duration::from_millis(25))
-        .dequeue_timeout(Duration::from_millis(25))
+        .idle_poll_interval(Duration::from_millis(25))
         .exit_when_processed(job_ids.len() as u64);
     let mut replacement_runner = tokio::spawn(runtime.run());
     let stats = tokio::time::timeout(Duration::from_secs(5), &mut replacement_runner).await???;
@@ -676,7 +689,12 @@ async fn unbounded_shutdown<const BATCH: bool>(timeout: Option<Duration>) -> Tes
     let batch_size = if BATCH { 2 } else { 1 };
     let mut job_ids = Vec::new();
     for _ in 0..batch_size {
-        job_ids.push(storage.enqueue(QueueOne, BlockedShutdownJob).await?);
+        job_ids.push(
+            storage
+                .enqueue(QueueOne, BlockedShutdownJob)
+                .await?
+                .into_id(),
+        );
     }
     let mut runner = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(runtime.run()));
     assert_eq!(
@@ -880,7 +898,7 @@ pub async fn test_dynamic_child_queue_unsets_runtime_concurrency_when_inherited_
     let child_queue = DynamicTenantQueue {
         tenant: "acme".to_string(),
     };
-    let child_queue_key = child_queue.key();
+    let child_queue_key = child_queue.key()?;
 
     storage.set_queue_concurrency(DynamicTenantBase, 5).await?;
     storage.set_queue_concurrency(child_queue, 5).await?;
@@ -946,7 +964,7 @@ pub async fn test_legacy_worker_named_envelope_is_processed() -> TestResult {
         .runtime(())
         .queue::<QueueOne>()
         .worker::<WorkerNoop, WorkerNoopJob>()
-        .dequeue_timeout(Duration::from_millis(50))
+        .idle_poll_interval(Duration::from_millis(50))
         .exit_when_processed(1);
 
     storage
@@ -1002,7 +1020,7 @@ async fn renamed_jobs_reach_the_shared_app_under_all_previous_names() -> TestRes
     assert_eq!(catalog.workers.len(), 1);
     assert_eq!(catalog.workers[0].name, Email::name());
 
-    let id = storage.enqueue(QueueOne, Email { id: 1 }).await?;
+    let id = storage.enqueue(QueueOne, Email { id: 1 }).await?.into_id();
     assert_eq!(id, "email.send/1");
     let canonical = storage.get_job(&id).await?.unwrap();
     assert_eq!(canonical.job.name, "email.send");

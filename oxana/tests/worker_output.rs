@@ -93,7 +93,7 @@ fn derives_resolve_json_through_oxana() {
 
     let template = Request::on_demand_args_template().unwrap();
     assert_eq!(template["id"], 0);
-    assert_eq!(Tenant(42).key(), "tenant#42");
+    assert_eq!(Tenant(42).key().unwrap(), "tenant#42");
 }
 
 #[tokio::test]

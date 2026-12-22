@@ -32,10 +32,13 @@ pub async fn test_terminal_error_kills_job_on_first_run() -> TestResult {
         .runtime(())
         .queue::<QueueOne>()
         .worker::<WorkerTerminal, WorkerTerminalJob>()
-        .dequeue_timeout(Duration::from_millis(50))
+        .idle_poll_interval(Duration::from_millis(50))
         .exit_when_processed(1);
 
-    let id = storage.enqueue(QueueOne, WorkerTerminalJob {}).await?;
+    let id = storage
+        .enqueue(QueueOne, WorkerTerminalJob {})
+        .await?
+        .into_id();
     runtime.run().await?;
 
     assert_eq!(storage.retries_count().await?, 0);
@@ -114,7 +117,7 @@ pub async fn test_terminal_error_found_in_source_chain_kills_job() -> TestResult
         .runtime(())
         .queue::<QueueOne>()
         .worker::<WorkerWrappedTerminal, WorkerWrappedTerminalJob>()
-        .dequeue_timeout(Duration::from_millis(50))
+        .idle_poll_interval(Duration::from_millis(50))
         .exit_when_processed(1);
 
     storage

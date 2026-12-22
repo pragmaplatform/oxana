@@ -74,7 +74,6 @@ async fn main() -> Result<(), oxana::OxanaError> {
     let runtime = storage
         .runtime(WorkerContext)
         .register::<ComponentRegistry>()
-        .shutdown_on_ctrl_c()
         // One terminal failure, one snooze, and one successful resumed run.
         .exit_when_processed(3);
 
@@ -85,7 +84,8 @@ async fn main() -> Result<(), oxana::OxanaError> {
                 recipient: String::new(),
             },
         )
-        .await?;
+        .await?
+        .into_id();
     storage
         .enqueue(
             MessageQueue,

@@ -25,8 +25,8 @@ impl oxana::Job for RecoveryJob {}
 struct RecoveryQueue(String);
 
 impl oxana::Queue for RecoveryQueue {
-    fn key(&self) -> String {
-        self.0.clone()
+    fn key(&self) -> Result<String, oxana::OxanaError> {
+        Ok(self.0.clone())
     }
 
     fn to_config() -> QueueConfig {
@@ -89,7 +89,8 @@ async fn shutdown_during_prefetch_recovers_unstarted_claims() -> TestResult {
         ids.push(
             storage
                 .enqueue(RecoveryQueue(queue.clone()), RecoveryJob { block: false })
-                .await?,
+                .await?
+                .into_id(),
         );
     }
 
@@ -172,7 +173,8 @@ async fn throttle_state_error_before_claim_is_retried() -> TestResult {
         .build_from_pool(pool)?;
     let job_id = storage
         .enqueue(RecoveryQueue(queue.clone()), RecoveryJob { block: false })
-        .await?;
+        .await?
+        .into_id();
     let proxy = RedisProxy::start(throttle_prefix(&queue, 1), false).await?;
     let runtime_storage = Storage::builder()
         .namespace(storage.namespace())
@@ -185,7 +187,7 @@ async fn throttle_state_error_before_claim_is_retried() -> TestResult {
             window: Duration::from_secs(1),
         }))
         .worker::<RecoveryWorker, RecoveryJob>()
-        .dispatcher_idle_sleep(Duration::from_millis(10))
+        .redis_error_backoff(Duration::from_millis(10))
         .exit_when_processed(1);
     let stats = tokio::time::timeout(WAIT, runtime.run()).await??;
     assert!(proxy.injected());
@@ -238,7 +240,8 @@ async fn shared_brief_outage_recovers_claimed_jobs_without_restarting_runtimes()
         expected.push(
             storage
                 .enqueue(RecoveryQueue(queue.clone()), RecoveryJob { block: false })
-                .await?,
+                .await?
+                .into_id(),
         );
     }
     let proxy = RedisProxy::failing_reads(vec!["HGET".into(), format!("{namespace}:jobs")]).await?;
@@ -311,14 +314,16 @@ async fn recovers_after_claim_error(fault: Fault, active_handler: bool) -> TestR
         Some(
             storage
                 .enqueue(RecoveryQueue(queue.clone()), RecoveryJob { block: true })
-                .await?,
+                .await?
+                .into_id(),
         )
     } else {
         None
     };
     let job_id = storage
         .enqueue(RecoveryQueue(queue.clone()), RecoveryJob { block: false })
-        .await?;
+        .await?
+        .into_id();
     let prefix = match fault {
         Fault::ClaimReply => vec!["LMOVE".into(), format!("{namespace}:queue:{queue}")],
         Fault::Payload | Fault::ThrottledPayload => {
@@ -345,7 +350,7 @@ async fn recovers_after_claim_error(fault: Fault, active_handler: bool) -> TestR
         .queue_with(queue_config.clone())
         .worker::<RecoveryWorker, RecoveryJob>()
         .heartbeat_interval(Duration::from_millis(20))
-        .dequeue_timeout(Duration::from_millis(10))
+        .idle_poll_interval(Duration::from_millis(10))
         .shutdown_timeout(WAIT);
     let mut runners = tokio::task::JoinSet::new();
     runners.spawn(runtime.run());
@@ -425,7 +430,8 @@ async fn recovers_transient_payload_read(throttled: bool) -> TestResult {
         .build_from_pool(setup())?;
     let job_id = storage
         .enqueue(RecoveryQueue(queue.clone()), RecoveryJob { block: false })
-        .await?;
+        .await?
+        .into_id();
     let proxy = RedisProxy::start(
         vec!["HGET".into(), format!("{namespace}:jobs"), job_id.clone()],
         true,
@@ -465,7 +471,8 @@ async fn interrupted_payload_read_retains_claim(cancel: bool, throttled: bool) -
         .build_from_pool(pool.clone())?;
     let job_id = storage
         .enqueue(RecoveryQueue(queue.clone()), RecoveryJob { block: false })
-        .await?;
+        .await?
+        .into_id();
     let proxy = RedisProxy::failing_reads(vec![
         "HGET".into(),
         format!("{namespace}:jobs"),
@@ -579,7 +586,7 @@ async fn run_replacement(
         .runtime(state)
         .queue_with(queue_config)
         .worker::<RecoveryWorker, RecoveryJob>()
-        .dequeue_timeout(Duration::from_millis(10))
+        .idle_poll_interval(Duration::from_millis(10))
         .resurrect_scan_interval(Duration::from_millis(20))
         .exit_when_processed(count);
     Ok(tokio::time::timeout(WAIT, replacement.run()).await??)
@@ -646,16 +653,18 @@ async fn regression_deleting_running_job_does_not_stop_runtime_on_failure() -> T
         .build_from_pool(pool.clone())?;
     let deleted = storage
         .enqueue(RecoveryQueue(queue.clone()), RecoveryJob { block: true })
-        .await?;
+        .await?
+        .into_id();
     let healthy = storage
         .enqueue(RecoveryQueue(queue.clone()), RecoveryJob { block: false })
-        .await?;
+        .await?
+        .into_id();
     let state = Arc::new(State::default());
     let runtime = storage
         .runtime(Arc::clone(&state))
         .queue_with(QueueConfig::as_static(&queue).concurrency(1))
         .worker::<DeletedJobWorker, RecoveryJob>()
-        .dequeue_timeout(Duration::from_millis(10))
+        .idle_poll_interval(Duration::from_millis(10))
         .exit_when_processed(2);
     let (result, deletion) = tokio::join!(tokio::time::timeout(WAIT, runtime.run()), async {
         tokio::time::timeout(WAIT, state.started.notified()).await?;
@@ -690,7 +699,8 @@ async fn failed_handoff_retains_recoverable_work_before_or_after_commit() -> Tes
                 .build_from_pool(pool.clone())?;
             let id = storage
                 .enqueue(RecoveryQueue(queue.clone()), FailureJob { terminal })
-                .await?;
+                .await?
+                .into_id();
             let script = deadpool_redis::redis::Script::new(if terminal {
                 include_str!("../../src/finish_dead.lua")
             } else {
@@ -716,7 +726,7 @@ async fn failed_handoff_retains_recoverable_work_before_or_after_commit() -> Tes
                     .runtime(true)
                     .queue_with(QueueConfig::as_static(&queue).concurrency(1))
                     .worker::<FailureWorker, FailureJob>()
-                    .dequeue_timeout(Duration::from_millis(10))
+                    .idle_poll_interval(Duration::from_millis(10))
                     .run(),
             )
             .await?;
@@ -738,7 +748,7 @@ async fn failed_handoff_retains_recoverable_work_before_or_after_commit() -> Tes
                         .queue_with(QueueConfig::as_static(&queue).concurrency(1))
                         .worker::<FailureWorker, FailureJob>()
                         .resurrect_scan_interval(Duration::from_millis(10))
-                        .dequeue_timeout(Duration::from_millis(10))
+                        .idle_poll_interval(Duration::from_millis(10))
                         .exit_when_processed(1)
                         .run(),
                 )
@@ -770,7 +780,8 @@ async fn acknowledgment_failure_stops_runtime_and_recovers_only_uncommitted_work
             .build_from_pool(pool.clone())?;
         let id = storage
             .enqueue(RecoveryQueue(queue.clone()), RecoveryJob { block: false })
-            .await?;
+            .await?
+            .into_id();
         let script =
             deadpool_redis::redis::Script::new(include_str!("../../src/finish_success.lua"));
         let prefix = vec![
@@ -795,7 +806,7 @@ async fn acknowledgment_failure_stops_runtime_and_recovers_only_uncommitted_work
                 .runtime(Arc::clone(&state))
                 .queue_with(queue_config.clone())
                 .worker::<RecoveryWorker, RecoveryJob>()
-                .dequeue_timeout(Duration::from_millis(10))
+                .idle_poll_interval(Duration::from_millis(10))
                 .run(),
         )
         .await?;

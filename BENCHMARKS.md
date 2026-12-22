@@ -25,7 +25,7 @@ The default profile uses one claim per fetch and a 1 s delay after an empty poll
 - **Prefetch** grows from one to at most 32 claims per fetch using available queue permits. Busy queues pipeline LMOVE and read payloads with HMGET. Throttled queues still claim singly. More payloads can be buffered up to queue concurrency, and one process can take more of a burst.
 - **Recovery** still uses the processing list. Shutdown drains running handlers, but unstarted claims may wait for a recovery scan. After a crash, allow for heartbeat expiry (5 s by default), the next scan (every 2 s) and queue delay. Side effects can repeat after a crash before acknowledgment. With `resurrect = false`, even unstarted claims may be discarded on shutdown or crash.
 
-Use the preset for short, idempotent jobs with recovery enabled. Set `.prefetch_limit(32)` alone to keep the 1 s poll or `.dequeue_timeout(Duration::from_millis(100))` alone for quicker pickup with single claims. Either setter can override the preset when called after it.
+Use the preset for short, idempotent jobs with recovery enabled. Set `.prefetch_limit(32)` alone to keep the 1 s poll or `.idle_poll_interval(Duration::from_millis(100))` alone for quicker pickup with single claims. Either setter can override the preset when called after it.
 
 ## Cases
 

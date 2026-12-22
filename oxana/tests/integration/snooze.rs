@@ -33,11 +33,11 @@ pub async fn test_snooze_reschedules_same_job_without_spending_a_retry() -> Test
         .runtime(())
         .queue::<QueueOne>()
         .worker::<WorkerSnooze, WorkerSnoozeJob>()
-        .dequeue_timeout(Duration::from_millis(50))
+        .idle_poll_interval(Duration::from_millis(50))
         .exit_when_processed(1);
 
     let before = chrono::Utc::now().timestamp_micros();
-    let id = storage.enqueue(QueueOne, WorkerSnoozeJob).await?;
+    let id = storage.enqueue(QueueOne, WorkerSnoozeJob).await?.into_id();
     let stats = runtime.run().await?;
     assert_eq!(stats.processed, 1);
     assert_eq!(stats.succeeded, 0);
@@ -142,7 +142,7 @@ pub async fn test_snoozed_job_runs_again_after_delay() -> TestResult {
         .runtime(ctx)
         .queue::<QueueOne>()
         .worker::<WorkerShortSnooze, WorkerShortSnoozeJob>()
-        .dequeue_timeout(Duration::from_millis(50))
+        .idle_poll_interval(Duration::from_millis(50))
         .exit_when_processed(2);
 
     let attempts_key = uuid::Uuid::new_v4().to_string();
@@ -240,7 +240,8 @@ async fn test_drain_snooze_preserves_job_and_state() -> TestResult {
                     wrapped,
                 },
             )
-            .await?;
+            .await?
+            .into_id();
         let runtime = storage
             .runtime(())
             .queue::<QueueOne>()

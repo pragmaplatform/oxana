@@ -43,7 +43,6 @@ pub async fn main() -> Result<(), oxana::OxanaError> {
     let runtime = storage
         .runtime(ctx)
         .register::<ComponentRegistry>()
-        .shutdown_on_ctrl_c()
         .exit_when_processed(2);
 
     let now = Utc::now();

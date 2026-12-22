@@ -1,4 +1,5 @@
 use super::*;
+use crate::EnqueueOutcome::{Enqueued, Replaced, Skipped};
 use crate::test_helper::{random_string, redis_pool, redis_proxy::RedisProxy};
 use testresult::TestResult;
 
@@ -55,7 +56,12 @@ async fn bulk_skip_remembers_jobs_it_wrote_after_workers_finish_between_chunks()
         );
         storage.finish_with_success(&original).await?;
         proxy.resume();
-        assert_eq!(enqueue.await??, vec![original.id.clone(); 101]);
+        let mut expected = vec![Skipped(original.id.clone()); 100];
+        expected.insert(
+            if initially_present { 100 } else { 0 },
+            Enqueued(original.id.clone()),
+        );
+        assert_eq!(enqueue.await??, expected);
 
         // Only writes made by this request suppress later occurrences. A job
         // that already existed before the request may be enqueued after it finishes.
@@ -98,7 +104,7 @@ async fn concurrent_replacements_across_queues_all_succeed() -> TestResult {
                 });
             }
             while let Some(result) = tasks.join_next().await {
-                assert_eq!(result??, original.id);
+                assert_eq!(result??.into_id(), original.id);
             }
             let saved = storage.get_job(&original.id).await?.unwrap();
             assert_eq!(storage.enqueued_count(&original.queue).await?, 0);
@@ -126,7 +132,7 @@ async fn skipping_duplicates_does_not_transfer_the_stored_payload() -> TestResul
 
     assert_eq!(
         through_proxy.enqueue_list(vec![duplicate; 100]).await?,
-        vec![original.id.clone(); 100]
+        vec![Skipped(original.id.clone()); 100]
     );
 
     let (request_bytes, response_bytes) = proxy.traffic_bytes();
@@ -153,7 +159,8 @@ async fn skipping_existing_jobs_does_not_transfer_incoming_payloads() -> TestRes
             envelope
         })
         .collect();
-    let expected_ids = storage.enqueue_list(existing.clone()).await?;
+    storage.enqueue_list(existing.clone()).await?;
+    let expected: Vec<_> = existing.iter().map(|job| Skipped(job.id.clone())).collect();
     let incoming = existing
         .iter()
         .map(|envelope| {
@@ -166,7 +173,7 @@ async fn skipping_existing_jobs_does_not_transfer_incoming_payloads() -> TestRes
     let mut through_proxy = storage.clone();
     through_proxy.pool = proxy.pool.clone();
 
-    assert_eq!(through_proxy.enqueue_list(incoming).await?, expected_ids);
+    assert_eq!(through_proxy.enqueue_list(incoming).await?, expected);
 
     let (request_bytes, response_bytes) = proxy.traffic_bytes();
     assert!(request_bytes < 64 * 1024, "sent {request_bytes} bytes");
@@ -205,7 +212,7 @@ async fn replacement_snapshots_do_not_retransmit_large_arguments_or_state() -> T
 
         assert_eq!(
             through_proxy.enqueue(replacement.clone()).await?,
-            original.id
+            Replaced(original.id.clone())
         );
 
         let (request_bytes, response_bytes) = proxy.traffic_bytes();
@@ -244,7 +251,7 @@ async fn replacement_does_not_retry_for_saved_state_changes_with_the_same_queue(
         .await?;
     proxy.resume();
 
-    assert_eq!(enqueue.await??, original.id);
+    assert_eq!(enqueue.await??, Replaced(original.id.clone()));
     let (request_bytes, response_bytes) = proxy.traffic_bytes();
     assert!(request_bytes < 64 * 1024, "sent {request_bytes} bytes");
     // One initial read is required. A retry would return another large snapshot.
@@ -286,7 +293,11 @@ async fn concurrent_unique_skip_keeps_one_destination() -> TestResult {
             });
         }
         while let Some(result) = tasks.join_next().await {
-            assert!(result??.iter().all(|id| id == &envelope.id));
+            assert!(
+                result??
+                    .into_iter()
+                    .all(|outcome| outcome.into_id() == envelope.id)
+            );
         }
 
         let saved = storage.get_job(&envelope.id).await?.unwrap();
@@ -328,7 +339,7 @@ async fn skip_rechecks_absence_before_inserting() -> TestResult {
     storage.enqueue_at(concurrent.clone()).await?;
     proxy.resume();
 
-    assert_eq!(enqueue.await??, original.id);
+    assert_eq!(enqueue.await??, Skipped(original.id.clone()));
     assert_eq!(storage.enqueued_count(&original.queue).await?, 0);
     assert_eq!(storage.scheduled_count().await?, 1);
     assert_eq!(
@@ -339,13 +350,13 @@ async fn skip_rechecks_absence_before_inserting() -> TestResult {
 }
 
 #[tokio::test]
-async fn try_enqueue_reports_skip_when_another_producer_wins_after_preflight() -> TestResult {
+async fn enqueue_reports_skip_when_another_producer_wins_after_preflight() -> TestResult {
     let (storage, original) = fixture(JobConflictStrategy::Skip).await?;
     let proxy = RedisProxy::pause_once(vec!["HEXISTS".into(), storage.keys.jobs.clone()]).await?;
     let mut through_proxy = storage.clone();
     through_proxy.pool = proxy.pool.clone();
     let incoming = original.clone();
-    let enqueue = tokio::spawn(async move { through_proxy.try_enqueue(incoming).await });
+    let enqueue = tokio::spawn(async move { through_proxy.enqueue(incoming).await });
     tokio::time::timeout(Duration::from_secs(5), proxy.wait_until_paused()).await?;
 
     let mut winner = original.clone();
@@ -353,7 +364,7 @@ async fn try_enqueue_reports_skip_when_another_producer_wins_after_preflight() -
     storage.enqueue(winner.clone()).await?;
     proxy.resume();
 
-    assert_eq!(enqueue.await??, None);
+    assert_eq!(enqueue.await??, Skipped(original.id.clone()));
     assert_eq!(storage.enqueued_count(&original.queue).await?, 1);
     assert_eq!(
         storage.get_job(&original.id).await?.unwrap().job.args,
@@ -363,14 +374,14 @@ async fn try_enqueue_reports_skip_when_another_producer_wins_after_preflight() -
 }
 
 #[tokio::test]
-async fn try_enqueue_preserves_skip_after_the_existing_job_finishes() -> TestResult {
+async fn enqueue_preserves_skip_after_the_existing_job_finishes() -> TestResult {
     let (storage, original) = fixture(JobConflictStrategy::Skip).await?;
     storage.enqueue(original.clone()).await?;
     let proxy = RedisProxy::pause_once(vec!["HEXISTS".into(), storage.keys.jobs.clone()]).await?;
     let mut through_proxy = storage.clone();
     through_proxy.pool = proxy.pool.clone();
     let incoming = original.clone();
-    let enqueue = tokio::spawn(async move { through_proxy.try_enqueue(incoming).await });
+    let enqueue = tokio::spawn(async move { through_proxy.enqueue(incoming).await });
     tokio::time::timeout(Duration::from_secs(5), proxy.wait_until_paused()).await?;
 
     assert_eq!(
@@ -380,14 +391,14 @@ async fn try_enqueue_preserves_skip_after_the_existing_job_finishes() -> TestRes
     storage.finish_with_success(&original).await?;
     proxy.resume();
 
-    assert_eq!(enqueue.await??, None);
+    assert_eq!(enqueue.await??, Skipped(original.id.clone()));
     assert!(storage.get_job(&original.id).await?.is_none());
     assert_eq!(storage.enqueued_count(&original.queue).await?, 0);
     Ok(())
 }
 
 #[tokio::test]
-async fn try_enqueue_preserves_success_after_the_written_job_finishes() -> TestResult {
+async fn enqueue_preserves_success_after_the_written_job_finishes() -> TestResult {
     for strategy in [
         None,
         Some(JobConflictStrategy::Skip),
@@ -408,7 +419,7 @@ async fn try_enqueue_preserves_success_after_the_written_job_finishes() -> TestR
         let mut through_proxy = storage.clone();
         through_proxy.pool = proxy.pool.clone();
         let incoming = original.clone();
-        let enqueue = tokio::spawn(async move { through_proxy.try_enqueue(incoming).await });
+        let enqueue = tokio::spawn(async move { through_proxy.enqueue(incoming).await });
         tokio::time::timeout(Duration::from_secs(5), proxy.wait_until_paused()).await?;
 
         assert_eq!(
@@ -418,7 +429,14 @@ async fn try_enqueue_preserves_success_after_the_written_job_finishes() -> TestR
         storage.finish_with_success(&original).await?;
         proxy.resume();
 
-        assert_eq!(enqueue.await??, Some(original.id.clone()));
+        assert_eq!(
+            enqueue.await??,
+            if strategy == Some(JobConflictStrategy::Replace) {
+                Replaced(original.id.clone())
+            } else {
+                Enqueued(original.id.clone())
+            }
+        );
         assert!(storage.get_job(&original.id).await?.is_none());
         assert_eq!(storage.enqueued_count(&original.queue).await?, 0);
     }
@@ -447,7 +465,11 @@ async fn concurrent_unique_replace_keeps_the_last_payload_of_one_batch() -> Test
         });
     }
     while let Some(result) = tasks.join_next().await {
-        assert!(result??.iter().all(|id| id == &envelope.id));
+        assert!(
+            result??
+                .into_iter()
+                .all(|outcome| outcome.into_id() == envelope.id)
+        );
     }
     assert_eq!(storage.enqueued_count(&envelope.queue).await?, 1);
     let saved = storage.get_job(&envelope.id).await?.unwrap();
@@ -475,7 +497,16 @@ async fn replacement_retries_changed_snapshots_without_reordering_the_batch() ->
         } else {
             vec![last.clone()]
         };
-        let expected_ids: Vec<_> = envelopes.iter().map(|job| job.id.clone()).collect();
+        let expected: Vec<_> = envelopes
+            .iter()
+            .map(|job| {
+                if job.meta.unique {
+                    Replaced(job.id.clone())
+                } else {
+                    Enqueued(job.id.clone())
+                }
+            })
+            .collect();
         let replacement = tokio::spawn(async move {
             if bulk {
                 through_proxy.enqueue_list(envelopes).await
@@ -492,7 +523,7 @@ async fn replacement_retries_changed_snapshots_without_reordering_the_batch() ->
         concurrent.queue = random_string();
         storage.enqueue(concurrent.clone()).await?;
         proxy.resume();
-        assert_eq!(replacement.await??, expected_ids);
+        assert_eq!(replacement.await??, expected);
 
         for queue in [&original.queue, &concurrent.queue, &first.queue] {
             assert_eq!(storage.enqueued_count(queue).await?, 0);
@@ -552,7 +583,7 @@ async fn replacement_validates_the_root_queue_across_json_layouts() -> TestResul
         storage.enqueue(concurrent.clone()).await?;
         proxy.resume();
 
-        assert_eq!(enqueue.await??, original.id);
+        assert_eq!(enqueue.await??, Replaced(original.id.clone()));
         for queue in [&original.queue, &concurrent.queue] {
             assert_eq!(storage.enqueued_count(queue).await?, 0);
         }
@@ -601,7 +632,14 @@ async fn replacement_retries_jobs_created_or_finished_after_its_snapshot() -> Te
             }
             proxy.resume();
 
-            assert_eq!(enqueue.await??, replacement.id);
+            assert_eq!(
+                enqueue.await??,
+                if initially_present {
+                    Enqueued(replacement.id.clone())
+                } else {
+                    Replaced(replacement.id.clone())
+                }
+            );
             assert_eq!(storage.enqueued_count(&original.queue).await?, 0);
             assert_eq!(
                 storage.enqueued_count(&replacement.queue).await?,
@@ -750,7 +788,13 @@ async fn retrying_unique_enqueue_after_a_lost_reply_does_not_duplicate_jobs() ->
         assert!(proxy.injected());
         assert_eq!(
             storage.enqueue_list(batch).await?,
-            vec![first.id.clone(), first.id.clone()]
+            vec![
+                match strategy {
+                    JobConflictStrategy::Skip => Skipped(first.id.clone()),
+                    JobConflictStrategy::Replace => Replaced(first.id.clone()),
+                };
+                2
+            ]
         );
         assert_eq!(storage.enqueued_count(&first.queue).await?, 1);
         let expected = if strategy == JobConflictStrategy::Skip {
@@ -828,14 +872,17 @@ async fn replace_skips_claim_even_before_started_at_is_set() -> TestResult {
     storage.dequeue(&original.queue).await?;
     let mut replacement = original.clone();
     replacement.queue = random_string();
-    assert_eq!(storage.try_enqueue(replacement.clone()).await?, None);
+    assert_eq!(
+        storage.enqueue(replacement.clone()).await?,
+        Skipped(original.id.clone())
+    );
     assert_eq!(
         storage.get_job(&original.id).await?.unwrap().queue,
         original.queue
     );
     assert_eq!(storage.enqueued_count(&replacement.queue).await?, 0);
     storage.finish_with_success(&original).await?;
-    assert_eq!(storage.try_enqueue(replacement).await?, Some(original.id));
+    assert_eq!(storage.enqueue(replacement).await?, Enqueued(original.id));
     Ok(())
 }
 
@@ -864,6 +911,7 @@ async fn replacement_keeps_the_last_position_and_schedule_in_a_mixed_chunk() -> 
             &batch,
             JobDestination::Schedule,
             &mut HashSet::new(),
+            &mut [EnqueueStatus::Skipped; 4],
         )
         .await?;
     assert_eq!(storage.scheduled_count().await?, 3);

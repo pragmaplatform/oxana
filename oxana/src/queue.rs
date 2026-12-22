@@ -1,5 +1,7 @@
+use crate::OxanaError;
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     hash::{Hash, Hasher},
     time::Duration,
 };
@@ -8,14 +10,15 @@ pub trait Queue: Send + Sync {
     /// Dynamic keys use `prefix#instance`. Legacy `prefix-instance` keys without
     /// a `#` are also discovered. Exact static registrations take precedence,
     /// followed by the longest matching dynamic prefix.
-    fn key(&self) -> String {
+    ///
+    /// Derived dynamic queues return [`OxanaError::JsonError`] if serialization
+    /// fails. Manual dynamic queues must implement this method.
+    fn key(&self) -> Result<String, OxanaError> {
         match Self::to_config().kind {
-            QueueKind::Static { key } => key,
-            QueueKind::Dynamic { prefix, .. } => {
-                panic!(
-                    "Dynamic queue {prefix} must implement Queue::key() with an instance-specific suffix"
-                )
-            }
+            QueueKind::Static { key } => Ok(key),
+            QueueKind::Dynamic { prefix, .. } => Err(OxanaError::ConfigError(format!(
+                "Dynamic queue {prefix} must implement Queue::key() with an instance-specific suffix"
+            ))),
         }
     }
 
@@ -23,6 +26,32 @@ pub trait Queue: Send + Sync {
 
     fn config(&self) -> QueueConfig {
         Self::to_config()
+    }
+}
+
+/// A typed queue or an exact Redis queue name without the storage namespace.
+pub trait QueueKey: Send + Sync {
+    fn queue_key(&self) -> Result<Cow<'_, str>, OxanaError>;
+
+    /// Typed queues supply their configured concurrency for effective config reads.
+    fn queue_concurrency(&self) -> Option<QueueConcurrency> {
+        None
+    }
+}
+
+impl<Q: Queue> QueueKey for Q {
+    fn queue_key(&self) -> Result<Cow<'_, str>, OxanaError> {
+        self.key().map(Cow::Owned)
+    }
+
+    fn queue_concurrency(&self) -> Option<QueueConcurrency> {
+        Some(self.config().concurrency)
+    }
+}
+
+impl QueueKey for &str {
+    fn queue_key(&self) -> Result<Cow<'_, str>, OxanaError> {
+        Ok(Cow::Borrowed(self))
     }
 }
 
@@ -332,11 +361,11 @@ mod tests {
     }
 
     impl Queue for TestDynamicQueue {
-        fn key(&self) -> String {
-            format!(
+        fn key(&self) -> Result<String, OxanaError> {
+            Ok(format!(
                 "test_dynamic_queue#{}",
-                value_to_queue_key(serde_json::to_value(self).unwrap_or_default())
-            )
+                value_to_queue_key(serde_json::to_value(self)?)
+            ))
         }
 
         fn to_config() -> QueueConfig {
@@ -362,18 +391,15 @@ mod tests {
             is_student: true,
         };
 
-        assert_eq!(static_queue.key(), "test_static_queue");
+        assert_eq!(static_queue.key().unwrap(), "test_static_queue");
         assert_eq!(
-            dynamic_queue.key(),
+            dynamic_queue.key().unwrap(),
             "test_dynamic_queue#name=John:age=30:is_student=true"
         );
     }
 
     #[test]
-    #[should_panic(
-        expected = "Dynamic queue manual_dynamic must implement Queue::key() with an instance-specific suffix"
-    )]
-    fn default_dynamic_queue_key_panics() {
+    fn default_dynamic_queue_key_returns_config_error() {
         struct ManualDynamicQueue;
 
         impl Queue for ManualDynamicQueue {
@@ -382,7 +408,10 @@ mod tests {
             }
         }
 
-        let _key = ManualDynamicQueue.key();
+        assert!(matches!(
+            ManualDynamicQueue.key(),
+            Err(OxanaError::ConfigError(_))
+        ));
     }
 
     #[cfg(feature = "macros")]
@@ -397,7 +426,7 @@ mod tests {
         #[derive(Serialize, oxana::Queue)]
         struct DefaultQueue;
 
-        assert_eq!(DefaultQueue.key(), "default_queue");
+        assert_eq!(DefaultQueue.key().unwrap(), "default_queue");
         assert_eq!(
             DefaultQueue.config().concurrency,
             QueueConcurrency::Fixed(1)
@@ -407,7 +436,7 @@ mod tests {
         #[oxana(key = "static_queue")]
         struct QueueWithKey;
 
-        assert_eq!(QueueWithKey.key(), "static_queue");
+        assert_eq!(QueueWithKey.key().unwrap(), "static_queue");
         assert_eq!(
             QueueWithKey.config().concurrency,
             QueueConcurrency::Fixed(1)
@@ -417,7 +446,10 @@ mod tests {
         #[oxana(concurrency = 2)]
         struct QueueWithConcurrency;
 
-        assert_eq!(QueueWithConcurrency.key(), "queue_with_concurrency");
+        assert_eq!(
+            QueueWithConcurrency.key().unwrap(),
+            "queue_with_concurrency"
+        );
         assert_eq!(
             QueueWithConcurrency.config().concurrency,
             QueueConcurrency::Fixed(2)
@@ -446,7 +478,7 @@ mod tests {
         #[oxana(throttle(window_ms = 3, limit = 4))]
         struct QueueWithThrottle;
 
-        assert_eq!(QueueWithThrottle.key(), "queue_with_throttle");
+        assert_eq!(QueueWithThrottle.key().unwrap(), "queue_with_throttle");
         assert_eq!(
             QueueWithThrottle.config().concurrency,
             QueueConcurrency::Fixed(2)
@@ -462,7 +494,10 @@ mod tests {
         #[oxana(concurrency = 2)]
         struct QueueWithKeyAndConcurrency;
 
-        assert_eq!(QueueWithKeyAndConcurrency.key(), "static_queue_key");
+        assert_eq!(
+            QueueWithKeyAndConcurrency.key().unwrap(),
+            "static_queue_key"
+        );
         assert_eq!(
             QueueWithKeyAndConcurrency.config().concurrency,
             QueueConcurrency::Fixed(2)
@@ -472,7 +507,10 @@ mod tests {
         #[oxana(key = "static_queue_key", concurrency = 3)]
         struct QueueWithKeyAndConcurrency1 {}
 
-        assert_eq!(QueueWithKeyAndConcurrency1 {}.key(), "static_queue_key");
+        assert_eq!(
+            QueueWithKeyAndConcurrency1 {}.key().unwrap(),
+            "static_queue_key"
+        );
         assert_eq!(
             QueueWithKeyAndConcurrency1 {}.config().concurrency,
             QueueConcurrency::Fixed(3)
@@ -484,7 +522,7 @@ mod tests {
             i: i32,
         }
 
-        assert_eq!(DynQueue { i: 2 }.key(), "dyn_queue#i=2");
+        assert_eq!(DynQueue { i: 2 }.key().unwrap(), "dyn_queue#i=2");
         assert_eq!(
             DynQueue::to_config().concurrency,
             QueueConcurrency::Fixed(2)
@@ -501,7 +539,7 @@ mod tests {
         #[oxana(key = "runtime_queue", concurrency = Dynamic(4))]
         struct RuntimeQueue;
 
-        assert_eq!(RuntimeQueue.key(), "runtime_queue");
+        assert_eq!(RuntimeQueue.key().unwrap(), "runtime_queue");
         assert_eq!(
             RuntimeQueue.config().concurrency,
             QueueConcurrency::Dynamic { default: 4 }

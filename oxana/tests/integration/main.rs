@@ -5,6 +5,7 @@ mod cron;
 mod dead;
 mod drain;
 mod dynamic;
+mod enqueue_outcome;
 mod metrics;
 mod panic;
 #[cfg(feature = "macros")]
@@ -16,5 +17,4 @@ mod standard;
 mod stats;
 mod terminal;
 mod timeout;
-mod try_enqueue;
 mod unique;
