@@ -46,6 +46,12 @@ configuration. This uses a preconfigured bearer token, not OAuth: no
 
 ## Embed in an Axum app
 
+Add both crates at the same beta version so the router accepts your application's `Storage` handle.
+
+```sh
+cargo add oxana@3.0.0-beta.1 oxana-mcp@3.0.0-beta.1
+```
+
 ```rust,no_run
 use oxana_mcp::{router, StreamableHttpServerConfig};
 

@@ -1,6 +1,10 @@
-# Migrating to the unreleased worker API
+# Migrating from Oxana 2 to 3
 
-If you use Oxana 2.9.2, keep your job types, persisted names, queues, and `storage.runtime(app)` call. Move the worker options from the struct to one `#[oxana::worker(...)]` attribute on the inherent impl. The examples below use the checkout because the published crate still uses the derive.
+Set the version of `oxana` in your `Cargo.toml` to `"3.0.0-beta.1"` and keep your existing features. Update `oxana-web`, `oxana-mcp`, and any direct `oxana-macros` dependency to the same version. Cargo requires an explicit prerelease version to opt in to the beta.
+
+## Worker definitions
+
+Keep your job types, persisted names, queues, and `storage.runtime(app)` call. Replace `#[derive(oxana::Worker)]` and the worker options on the struct with one `#[oxana::worker(...)]` attribute on the inherent impl.
 
 ```rust
 struct SendEmailWorker {
@@ -201,7 +205,7 @@ When destructuring `RunStats`, `DrainStats`, monitoring statistics, `JobContext`
 
 # Upgrading from Oxanus 1.1.1
 
-The following sections cover the migration to Oxana 2.0. Worker examples use the unreleased API above.
+The following sections cover the migration to Oxana 2.0. Worker examples use the 3.0 beta API above.
 
 Oxana 2.0 makes `Storage` a focused enqueueing and monitoring handle, and moves worker setup into a typed runtime built with `storage.runtime(ctx)`. It also changes persisted job identity from worker type names to job type names.
 
@@ -308,7 +312,7 @@ let runtime = storage
     .worker::<SendEmailWorker>();
 ```
 
-For the unreleased API, follow [Registration and metadata](#registration-and-metadata) above.
+For the 3.0 beta, follow [Registration and metadata](#registration-and-metadata) above.
 
 ## 3. Move Runtime Settings
 
