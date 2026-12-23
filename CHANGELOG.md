@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Check explicit `Job::aliases()` for unique job conflicts. `Replace` consolidates pending matches under the canonical ID unless any match is claimed. `Skipped` reports the requested ID even when only an alias exists.
+
 ## [3.0.0-beta.1] - 2026-12-22
 
 This first 3.0 beta changes how you define workers, register jobs, and handle enqueue results. See the [migration guide](MIGRATION.md) for the upgrade from Oxana 2 to 3.

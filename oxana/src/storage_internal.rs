@@ -99,6 +99,23 @@ struct RunningJob {
     token: Weak<CancellationToken>,
 }
 
+// Keep the fixed-width enqueue protocol for chunks without aliases. Both
+// scripts validate the same replacement snapshots before planning any writes.
+static ENQUEUE: std::sync::LazyLock<redis::Script> = std::sync::LazyLock::new(|| {
+    redis::Script::new(concat!(
+        include_str!("enqueue_snapshots.lua"),
+        "\n",
+        include_str!("enqueue.lua")
+    ))
+});
+static ENQUEUE_ALIASES: std::sync::LazyLock<redis::Script> = std::sync::LazyLock::new(|| {
+    redis::Script::new(concat!(
+        include_str!("enqueue_snapshots.lua"),
+        "\n",
+        include_str!("enqueue_aliases.lua")
+    ))
+});
+
 #[derive(Clone, Copy)]
 enum EnqueueStatus {
     Enqueued,
@@ -702,9 +719,6 @@ impl StorageInternal {
         written_unique: &mut HashSet<JobId>,
         statuses: &mut [EnqueueStatus],
     ) -> Result<(), OxanaError> {
-        static ENQUEUE: std::sync::LazyLock<redis::Script> =
-            std::sync::LazyLock::new(|| redis::Script::new(include_str!("enqueue.lua")));
-
         if envelopes.iter().all(|job| !job.meta.unique) {
             self.enqueue_ordinary(redis, envelopes, destination).await?;
             statuses.fill(EnqueueStatus::Enqueued);
@@ -743,17 +757,19 @@ impl StorageInternal {
         let mut overwritten = HashSet::new();
         let mut replacement_ids = HashSet::new();
         for (_, envelope) in &pending {
-            if (!envelope.meta.unique
-                || envelope.meta.on_conflict == Some(JobConflictStrategy::Replace))
-                && overwritten.insert(&envelope.id)
-                && envelope.meta.unique
-            {
-                replacement_ids.insert(envelope.id.clone());
+            if !envelope.meta.unique {
+                overwritten.insert(&envelope.id);
+            } else if envelope.meta.on_conflict == Some(JobConflictStrategy::Replace) {
+                for id in envelope.conflict_ids() {
+                    if !overwritten.contains(id) {
+                        replacement_ids.insert(id);
+                    }
+                }
             }
         }
         let mut snapshots = HashMap::new();
         if !replacement_ids.is_empty() {
-            let ids: Vec<_> = replacement_ids.into_iter().collect();
+            let ids: Vec<_> = replacement_ids.into_iter().cloned().collect();
             let payloads: Vec<Option<String>> = redis::cmd("HMGET")
                 .arg(&self.keys.jobs)
                 .arg(&ids)
@@ -773,13 +789,15 @@ impl StorageInternal {
             if envelope.meta.unique
                 && envelope.meta.on_conflict != Some(JobConflictStrategy::Replace)
             {
-                if let Some(snapshot) = snapshots.get(&envelope.id) {
-                    if snapshot.is_some() {
-                        existing_skips.insert(&envelope.id);
+                for id in envelope.conflict_ids() {
+                    if let Some(snapshot) = snapshots.get(id) {
+                        if snapshot.is_some() {
+                            existing_skips.insert(&envelope.id);
+                        }
+                    } else {
+                        skip_ids.push(&envelope.id);
+                        existence.hexists(&self.keys.jobs, id);
                     }
-                } else {
-                    skip_ids.push(&envelope.id);
-                    existence.hexists(&self.keys.jobs, &envelope.id);
                 }
             }
         }
@@ -810,8 +828,16 @@ impl StorageInternal {
             return Ok(());
         }
 
+        let has_aliases = pending
+            .iter()
+            .any(|(_, job, _)| !job.meta.alias_ids.is_empty());
+        let script = if has_aliases {
+            &ENQUEUE_ALIASES
+        } else {
+            &ENQUEUE
+        };
         loop {
-            let mut invocation = ENQUEUE.prepare_invoke();
+            let mut invocation = script.prepare_invoke();
             invocation
                 .key(&self.keys.jobs)
                 .key(&self.keys.schedule)
@@ -873,6 +899,11 @@ impl StorageInternal {
                     )
                     .arg(conflict)
                     .arg(envelope.meta.scheduled_at);
+                if has_aliases {
+                    invocation
+                        .arg(envelope.meta.alias_ids.len())
+                        .arg(&envelope.meta.alias_ids);
+                }
             }
 
             let (changed, outcomes): (Vec<(JobId, Option<String>)>, Vec<u8>) =
@@ -2432,9 +2463,36 @@ impl StorageInternal {
         }
     }
 
+    async fn unique_cron_exists(&self, job: &JobEnvelope) -> Result<bool, OxanaError> {
+        if job.meta.alias_ids.is_empty() {
+            return Ok(self.get_job(&job.id).await?.is_some());
+        }
+        let mut redis = self.connection().await?;
+        let mut pipe = redis::pipe();
+        for id in job.conflict_ids() {
+            pipe.hexists(&self.keys.jobs, id);
+        }
+        let exists: Vec<bool> = pipe.query_async(&mut redis).await?;
+        Ok(exists.into_iter().any(|present| present))
+    }
+
     async fn enqueue_cron(&self, job: &JobEnvelope, occurrence: i64) -> Result<(), OxanaError> {
         static ENQUEUE_CRON: std::sync::LazyLock<redis::Script> =
             std::sync::LazyLock::new(|| redis::Script::new(include_str!("enqueue_cron.lua")));
+        static ENQUEUE_CRON_ALIASES: std::sync::LazyLock<redis::Script> =
+            std::sync::LazyLock::new(|| {
+                redis::Script::new(concat!(
+                    "for i = 5, #ARGV do\n",
+                    "    if redis.call('hexists', KEYS[1], ARGV[i]) == 1 then return nil end\n",
+                    "end\n",
+                    include_str!("enqueue_cron.lua")
+                ))
+            });
+        let script = if job.meta.alias_ids.is_empty() {
+            &ENQUEUE_CRON
+        } else {
+            &ENQUEUE_CRON_ALIASES
+        };
         let mut redis = self.connection().await?;
         let now = chrono::Utc::now().timestamp_micros();
         let scheduled = job.meta.scheduled_at > now;
@@ -2448,7 +2506,7 @@ impl StorageInternal {
         let marker = format!("{}:cron:{}:{occurrence}", self.keys.namespace, job.job.name);
         let until_due = u64::try_from(occurrence - now).unwrap_or_default();
         let ttl_secs = until_due.div_ceil(1_000_000) + 3600;
-        let _: () = ENQUEUE_CRON
+        let _: () = script
             .key(&self.keys.jobs)
             .key(destination)
             .key(marker)
@@ -2456,6 +2514,7 @@ impl StorageInternal {
             .arg(serde_json::to_string(job)?)
             .arg(if scheduled { job.meta.scheduled_at } else { 0 })
             .arg(ttl_secs)
+            .arg(&job.meta.alias_ids)
             .invoke_async(&mut *redis)
             .await?;
         Ok(())
@@ -2519,11 +2578,10 @@ impl StorageInternal {
                         return Ok(());
                     }
                     let action = match self.track_redis_result(
-                        self.get_job(&envelope.id).await,
+                        self.unique_cron_exists(&envelope).await,
                         settings.redis_failure_tolerance,
                     )? {
-                        Some(existing) => {
-                            let existing_job = existing.is_some();
+                        Some(existing_job) => {
                             let action = unique_cron_action(
                                 existing_job,
                                 observed_existing_job,
@@ -4794,6 +4852,7 @@ mod tests {
                 on_demand: None,
                 retries: 0,
                 unique: false,
+                alias_ids: Vec::new(),
                 on_conflict: None,
                 created_at: now,
                 scheduled_at: now,
@@ -4838,6 +4897,7 @@ mod tests {
                 on_demand: None,
                 retries: 0,
                 unique: false,
+                alias_ids: Vec::new(),
                 on_conflict: None,
                 created_at: now,
                 scheduled_at: now,
@@ -4922,6 +4982,7 @@ mod tests {
                 on_demand: None,
                 retries: 0,
                 unique: true,
+                alias_ids: Vec::new(),
                 on_conflict: Some(JobConflictStrategy::Replace),
                 created_at: now,
                 scheduled_at: now,
