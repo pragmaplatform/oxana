@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [3.0.0-beta.2] - 2026-12-23
+
 ### Changed
 
 - Check explicit `Job::aliases()` for unique job conflicts. `Replace` consolidates pending matches under the canonical ID unless any match is claimed. `Skipped` reports the requested ID even when only an alias exists.
