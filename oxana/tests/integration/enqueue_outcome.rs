@@ -259,3 +259,55 @@ async fn repeated_ids_keep_each_attempt_in_input_order() -> TestResult {
     assert_eq!(storage.enqueue_envelope(envelope).await?, Skipped(id));
     Ok(())
 }
+
+#[cfg(feature = "macros")]
+#[tokio::test]
+async fn explicit_aliases_share_unique_conflicts_and_return_the_requested_id() -> TestResult {
+    #[derive(Serialize, oxana::Job)]
+    #[oxana(name = "old/mail", unique_id = "{key}")]
+    struct OldMail {
+        key: &'static str,
+    }
+
+    #[derive(Serialize, oxana::Job)]
+    #[oxana(name = "new/mail", aliases("older", "old/mail"), unique_id = "{key}")]
+    struct Mail {
+        key: &'static str,
+    }
+
+    #[derive(Serialize, oxana::Job)]
+    #[oxana(name = "new/mail", aliases("older", "old/mail"), unique_id = "{key}", on_conflict = Replace)]
+    struct Replacement {
+        key: &'static str,
+    }
+
+    let storage = storage()?;
+    let key = "tenant/42";
+    let old = storage.enqueue(QueueOne, OldMail { key }).await?.into_id();
+    let id = "new/mail/tenant/42".to_owned();
+    assert_eq!(
+        storage
+            .enqueue_list(QueueOne, [Mail { key }, Mail { key }, Mail { key: "43" }])
+            .await?,
+        [
+            Skipped(id.clone()),
+            Skipped(id.clone()),
+            Enqueued("new/mail/43".into())
+        ]
+    );
+    assert!(storage.get_job(&id).await?.is_none());
+    assert_eq!(storage.get_job(&old).await?.unwrap().job.name, "old/mail");
+    assert_eq!(
+        storage
+            .enqueue_in(QueueOne, Replacement { key }, Duration::from_secs(60))
+            .await?,
+        Replaced(id.clone())
+    );
+    assert!(storage.get_job(&old).await?.is_none());
+    let saved = storage.get_job(&id).await?.unwrap();
+    assert_eq!(saved.job.name, "new/mail");
+    assert_eq!(saved.meta.id, id);
+    assert_eq!(storage.enqueued_count(QueueOne).await?, 1);
+    assert_eq!(storage.scheduled_count().await?, 1);
+    Ok(())
+}

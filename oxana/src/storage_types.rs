@@ -9,7 +9,7 @@ use crate::{JobEnvelope, JobId, OxanaError};
 pub enum EnqueueOutcome {
     /// A new job was inserted.
     Enqueued(JobId),
-    /// An existing pending job was replaced.
+    /// One or more pending jobs were replaced under the requested ID.
     Replaced(JobId),
     /// A unique job already existed and was left untouched. Claimed jobs
     /// are skipped even when their conflict strategy is Replace.
@@ -17,7 +17,7 @@ pub enum EnqueueOutcome {
 }
 
 impl EnqueueOutcome {
-    /// Returns the job ID, including the existing ID for skipped jobs.
+    /// Returns the requested ID. A skipped job may exist only under an alias.
     pub fn into_id(self) -> JobId {
         match self {
             Self::Enqueued(id) | Self::Replaced(id) | Self::Skipped(id) => id,

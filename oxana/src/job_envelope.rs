@@ -22,8 +22,29 @@ impl UniqueJobId for JobId {
 impl<T: Job + 'static> UniqueJobId for T {
     fn unique_job_id(&self) -> Option<JobId> {
         self.unique_id()
-            .map(|unique_id| format!("{}/{}", T::name(), unique_id))
+            .map(|unique_id| named_id(T::name(), &unique_id))
     }
+}
+
+fn named_id(name: &str, unique_id: &str) -> JobId {
+    format!("{name}/{unique_id}")
+}
+
+// Evaluate a custom unique_id hook only once, including for names and keys containing '/'.
+fn enqueue_ids<T: Job + 'static>(job: &T) -> (Option<JobId>, Vec<JobId>) {
+    let Some(key) = job.unique_id() else {
+        return (None, Vec::new());
+    };
+    let mut aliases = Vec::new();
+    for &name in T::aliases() {
+        if name != T::name() {
+            let id = named_id(name, &key);
+            if !aliases.contains(&id) {
+                aliases.push(id);
+            }
+        }
+    }
+    (Some(named_id(T::name(), &key)), aliases)
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -53,6 +74,9 @@ pub struct JobMeta {
     pub on_demand: Option<bool>,
     pub retries: u32,
     pub unique: bool,
+    // Only the incoming job type defines conflicts. Persisted jobs carry no alias policy.
+    #[serde(skip)]
+    pub(crate) alias_ids: Vec<JobId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_conflict: Option<JobConflictStrategy>,
     pub created_at: i64,
@@ -75,14 +99,19 @@ pub struct JobMeta {
 pub enum JobConflictStrategy {
     #[default]
     Skip,
-    /// Replace a pending job. Already claimed jobs are skipped.
+    /// Replace all pending matches under the canonical ID. If any match
+    /// is claimed, leave all of them untouched.
     Replace,
 }
 
 impl JobEnvelope {
+    pub(crate) fn conflict_ids(&self) -> impl Iterator<Item = &JobId> {
+        std::iter::once(&self.id).chain(&self.meta.alias_ids)
+    }
+
     pub(crate) fn new<T: Job + 'static>(queue: String, job: T) -> Result<Self, OxanaError> {
         let job_name = T::name().to_string();
-        let unique_job_id = job.unique_job_id();
+        let (unique_job_id, alias_ids) = enqueue_ids(&job);
         let unique = unique_job_id.is_some();
         let resurrect = T::should_resurrect();
         let id = unique_job_id.unwrap_or_else(|| Uuid::new_v4().to_string());
@@ -95,6 +124,7 @@ impl JobEnvelope {
             },
             meta: JobMeta {
                 unique,
+                alias_ids,
                 on_conflict: unique.then(|| job.on_conflict()),
                 resurrect,
                 throttle_cost: job.throttle_cost(),
@@ -126,7 +156,8 @@ impl JobEnvelope {
                 "{name}: cron jobs do not support `on_conflict = Replace`; use `Skip`"
             )));
         }
-        let (id, on_conflict, declared_unique) = match job.unique_job_id() {
+        let (unique_job_id, alias_ids) = enqueue_ids(job);
+        let (id, on_conflict, declared_unique) = match unique_job_id {
             Some(unique_job_id) => (unique_job_id, on_conflict, true),
             None => (occurrence_id, JobConflictStrategy::Skip, false),
         };
@@ -140,6 +171,7 @@ impl JobEnvelope {
                 },
                 meta: JobMeta {
                     unique: true,
+                    alias_ids,
                     on_conflict: Some(on_conflict),
                     scheduled_at: scheduled_at.max(now),
                     resurrect,
@@ -178,6 +210,7 @@ impl JobMeta {
             on_demand: None,
             retries: 0,
             unique: false,
+            alias_ids: Vec::new(),
             on_conflict: None,
             created_at,
             scheduled_at: created_at,
@@ -236,6 +269,7 @@ mod tests {
             on_demand: None,
             retries: 0,
             unique: false,
+            alias_ids: Vec::new(),
             on_conflict: None,
             created_at: scheduled_at,
             scheduled_at,
@@ -340,6 +374,7 @@ mod tests {
                 on_demand: None,
                 retries: 0,
                 unique: false,
+                alias_ids: Vec::new(),
                 on_conflict: None,
                 created_at: 1_000_000,
                 scheduled_at: 1_000_000,
@@ -371,6 +406,7 @@ mod tests {
                 on_demand: None,
                 retries: 0,
                 unique: false,
+                alias_ids: Vec::new(),
                 on_conflict: None,
                 created_at: 1_000_000,
                 scheduled_at: 1_000_000,

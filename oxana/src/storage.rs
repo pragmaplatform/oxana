@@ -383,6 +383,9 @@ impl Storage {
 
     /// Deletes a unique job identified by either its [`JobId`] or its [`Job`] value.
     ///
+    /// A job value targets only its canonical ID. To delete a job stored under
+    /// an alias, pass its actual ID to [`Self::delete_job`].
+    ///
     /// # Errors
     ///
     /// Returns [`OxanaError::ConfigError`] when the provided job does not define
@@ -715,7 +718,8 @@ impl Storage {
     ///
     /// Unlike [`enqueue`](Self::enqueue), this accepts a raw [`JobEnvelope`] directly,
     /// which is useful for re-enqueueing jobs from the dead queue or other sources
-    /// where the original worker type is not available.
+    /// where the original worker type is not available. Deserialized envelopes
+    /// check only their own ID because alias definitions come from the job type.
     ///
     /// # Arguments
     ///
@@ -755,6 +759,7 @@ impl Storage {
 
     /// Revives the selected dead entry once, preserving its job policy and saved state.
     /// Returns false if the entry disappeared or the ID is already active.
+    /// Only the stored ID is checked. A job under a different name can still be active.
     pub async fn revive_dead_job(
         &self,
         id: &str,
@@ -769,6 +774,7 @@ impl Storage {
     }
 
     /// Moves all dead jobs back to their queues for immediate processing.
+    /// Like [`Self::revive_dead_job`], this checks only each entry's stored ID.
     ///
     /// # Returns
     ///

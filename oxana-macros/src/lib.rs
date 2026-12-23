@@ -100,7 +100,8 @@ pub fn derive_queue(input: TokenStream) -> TokenStream {
 ///
 /// Use `#[oxana(name = "send_email")]` to override the Rust type name used
 /// for worker lookup and as the prefix for unique job IDs. Use
-/// `#[oxana(aliases("old::Job", "older.name"))]` to consume older names.
+/// `#[oxana(aliases("old::Job", "older.name"))]` to consume older names
+/// and check those names for unique job conflicts.
 ///
 /// Example usage:
 /// ```ignore

@@ -51,8 +51,15 @@ pub trait Job: Send + serde::Serialize {
         std::any::type_name::<Self>()
     }
 
-    /// Previous persisted names accepted during worker lookup. New jobs
-    /// always use [`Job::name`]. The job and worker type names are automatic.
+    /// Previous names accepted for worker lookup and unique job conflicts.
+    /// New jobs use [`Job::name`]. Automatic job and worker type names only
+    /// affect lookup unless also listed here.
+    ///
+    /// Only list names that belong to this job. Producers check these names
+    /// independently of worker registration. A replacement can remove a pending
+    /// job under an alias even if the registry rejects that alias for lookup.
+    /// If unique keys can contain `/`, avoid overlapping names such as `a` and
+    /// `a/b`. Keys `b/c` and `c` then produce the same ID under those names.
     fn aliases() -> &'static [&'static str]
     where
         Self: Sized,

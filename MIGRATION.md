@@ -109,11 +109,11 @@ use oxana::EnqueueOutcome;
 match storage.enqueue(queue, job).await? {
     EnqueueOutcome::Enqueued(id) => println!("Inserted {id}"),
     EnqueueOutcome::Replaced(id) => println!("Replaced {id}"),
-    EnqueueOutcome::Skipped(id) => println!("Kept existing job {id}"),
+    EnqueueOutcome::Skipped(id) => println!("Skipped enqueue of {id}"),
 }
 ```
 
-A claimed unique job yields `Skipped` even with `Replace`. The ID identifies the existing job. Serialization and storage errors still return `Err`. For `enqueue_list`, each input has its own outcome in input order, including repeated IDs. To collect just the IDs, use `outcomes.into_iter().map(EnqueueOutcome::into_id).collect::<Vec<_>>()`.
+A claimed unique job yields `Skipped` even with `Replace`. The result always carries the requested ID, even when the existing job is stored under an alias. Serialization and storage errors still return `Err`. For `enqueue_list`, each input has its own outcome in input order, including repeated IDs. To collect just the IDs, use `outcomes.into_iter().map(EnqueueOutcome::into_id).collect::<Vec<_>>()`.
 
 ## Delays and throttling
 
@@ -175,7 +175,15 @@ struct SendEmailJob {
 }
 ```
 
-Manual `Job` implementations can override `aliases()`. Canonical names take precedence over aliases. Keep aliases until old jobs have drained, including scheduled jobs, retries, and dead jobs you may revive. Aliases only affect lookup. New jobs and unique IDs use the canonical name, so a unique job under the old name can coexist with one under the new name.
+Manual `Job` implementations can override `aliases()`. Canonical names take precedence over aliases during worker lookup. Keep aliases until old jobs have drained, including scheduled jobs, retries, and dead jobs you may revive. Revival checks only the stored ID, so reviving `old/42` while `new/42` is active can run the job twice.
+
+For unique jobs, producers check the canonical name and every explicit `Job::aliases()` entry with the same unique key. Automatic type names and `WorkerConfig::legacy_name` only affect worker lookup. With `aliases("old")`, a request for `new/42` returns `Skipped("new/42")` if `old/42` exists and the strategy is `Skip`. The old job keeps its ID. `Replace` consolidates all ready, scheduled, and retrying matches into `new/42`. If a worker has claimed any match, the whole replacement is skipped.
+
+Only declare aliases that belong to this job. Producers can enqueue without a worker registry, so `Replace` can remove a pending job even if the registry rejects the alias because of a name collision. During a rolling upgrade, an old producer that doesn't know the new name can still enqueue a duplicate.
+
+Oxana joins names and unique keys with a literal `/`. If keys can contain `/`, avoid names where one starts with another followed by `/`. For example, with name `a` and alias `a/b`, replacing key `c` also targets `a/b/c`, the canonical ID for key `b/c`.
+
+To look up, cancel, or delete a skipped job that still uses `old/42`, pass that stored ID. Calling `delete_unique_job` with the new job value targets only `new/42`.
 
 Replace manual `WorkerConfig` literals and factory pointers with a typed config when you need an alias for a specific registration.
 

@@ -215,6 +215,8 @@ Combine execution options in one attribute, for example `#[oxana::worker(max_ret
 
 Workers accept the current job and worker type names automatically. Use aliases for older type paths or persisted names. New jobs and unique IDs always use `Job::name()`.
 
+For unique jobs, `Skip` and `Replace` also check the same unique key under each explicit `Job::aliases()` name. `Skip` leaves existing jobs untouched and returns the requested canonical ID. `Replace` consolidates all pending matches into one canonical job unless any match is claimed, in which case it skips the entire replacement. Automatic type names and worker registration aliases only affect worker lookup.
+
 Manual workers can return `Some(oxana::CronConfig::new::<MyQueue>("*/5 * * * * *"))` from `Worker::cron()`. Cron jobs require a static queue and a job type that deserializes from `{}`.
 They may define a `unique_id` to prevent overlapping occurrences. Their conflict strategy
 must be `Skip`; `on_conflict = Replace` is rejected because replacing an in-flight occurrence can

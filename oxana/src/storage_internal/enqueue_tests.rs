@@ -16,7 +16,7 @@ async fn fixture(strategy: JobConflictStrategy) -> TestResult<(StorageInternal, 
 }
 
 async fn enqueue_script_prefix(storage: &StorageInternal) -> TestResult<Vec<String>> {
-    let script = redis::Script::new(include_str!("../enqueue.lua"));
+    let script = &*ENQUEUE;
     script.load_async(&mut *storage.connection().await?).await?;
     Ok(vec!["EVALSHA".into(), script.get_hash().into()])
 }
@@ -1011,5 +1011,186 @@ async fn lost_ordinary_push_reply_preserves_the_job_and_payload() -> TestResult 
     assert!(proxy.injected());
     assert!(storage.get_job(&job.id).await?.is_some());
     assert_eq!(storage.dequeue(&job.queue).await?, Some(job.id));
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
+struct RenamedJob;
+
+impl crate::Job for RenamedJob {
+    fn name() -> &'static str {
+        "new"
+    }
+
+    fn aliases() -> &'static [&'static str] {
+        &["old", "older", "old", "new"]
+    }
+
+    fn unique_id(&self) -> Option<String> {
+        Some("42".into())
+    }
+}
+
+#[test]
+fn only_explicit_aliases_participate_in_conflicts_and_stay_out_of_redis() -> TestResult {
+    let job = JobEnvelope::new(random_string(), RenamedJob)?;
+    assert_eq!(
+        job.conflict_ids().map(String::as_str).collect::<Vec<_>>(),
+        ["new/42", "old/42", "older/42"]
+    );
+    let payload = serde_json::to_value(&job)?;
+    assert!(payload.pointer("/meta/alias_ids").is_none());
+    let stored: JobEnvelope = serde_json::from_value(payload)?;
+    assert_eq!(stored.conflict_ids().count(), 1);
+    Ok(())
+}
+
+fn previous_job(name: &str) -> TestResult<JobEnvelope> {
+    let mut job = JobEnvelope::new(random_string(), EnqueueJob)?;
+    job.job.name = name.into();
+    job.id = format!("{name}/42");
+    job.meta.id.clone_from(&job.id);
+    job.meta.unique = true;
+    Ok(job)
+}
+
+#[tokio::test]
+async fn bulk_replace_consolidates_aliases_and_keeps_the_last_position() -> TestResult {
+    let storage = StorageInternal::new(redis_pool().await?, Some(random_string()));
+    let old = previous_job("old")?;
+    storage.enqueue(old.clone()).await?;
+
+    let queue = random_string();
+    let mut first = JobEnvelope::new(queue.clone(), RenamedJob)?;
+    first.meta.on_conflict = Some(JobConflictStrategy::Replace);
+    let middle = JobEnvelope::new(queue.clone(), EnqueueJob)?;
+    let mut last = first.clone();
+    last.job.args = serde_json::json!({"last": true});
+
+    let outcomes = storage
+        .enqueue_list(vec![first, middle.clone(), last.clone()])
+        .await?;
+    assert_eq!(
+        outcomes,
+        [
+            Replaced(last.id.clone()),
+            Enqueued(middle.id.clone()),
+            Replaced(last.id.clone()),
+        ]
+    );
+    assert!(storage.get_job(&old.id).await?.is_none());
+    assert_eq!(storage.enqueued_count(&old.queue).await?, 0);
+    assert_eq!(
+        storage.get_job(&last.id).await?.unwrap().job.args,
+        last.job.args
+    );
+    assert_eq!(storage.dequeue(&queue).await?, Some(middle.id));
+    assert_eq!(storage.dequeue(&queue).await?, Some(last.id));
+    assert_eq!(storage.dequeue(&queue).await?, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn claimed_alias_protects_all_matches_until_it_returns_to_retry() -> TestResult {
+    let storage = StorageInternal::new(redis_pool().await?, Some(random_string()));
+    let ready = previous_job("new")?;
+    let scheduled = previous_job("old")?;
+    let claimed = previous_job("older")?;
+    storage.enqueue(ready.clone()).await?;
+    storage
+        .enqueue_in(scheduled.clone(), Duration::from_secs(60))
+        .await?;
+    storage.enqueue(claimed.clone()).await?;
+    assert_eq!(
+        storage.dequeue(&claimed.queue).await?,
+        Some(claimed.id.clone())
+    );
+
+    let mut replacement = JobEnvelope::new(random_string(), RenamedJob)?;
+    replacement.meta.on_conflict = Some(JobConflictStrategy::Replace);
+    assert_eq!(
+        storage.enqueue(replacement.clone()).await?,
+        Skipped(ready.id.clone())
+    );
+    assert_eq!(storage.jobs_count().await?, 3);
+    assert_eq!(storage.enqueued_count(&ready.queue).await?, 1);
+    assert_eq!(storage.scheduled_count().await?, 1);
+    assert_eq!(storage.enqueued_count(&replacement.queue).await?, 0);
+
+    storage
+        .retry_in(claimed.id.clone(), Duration::from_secs(60), "retry".into())
+        .await?;
+    assert_eq!(storage.retries_count().await?, 1);
+    assert_eq!(
+        storage.enqueue(replacement.clone()).await?,
+        Replaced(ready.id.clone())
+    );
+    assert_eq!(storage.jobs_count().await?, 1);
+    assert_eq!(storage.enqueued_count(&ready.queue).await?, 0);
+    assert_eq!(storage.scheduled_count().await?, 0);
+    assert_eq!(storage.retries_count().await?, 0);
+    assert_eq!(storage.dequeue(&replacement.queue).await?, Some(ready.id));
+    Ok(())
+}
+
+#[tokio::test]
+async fn alias_inserted_after_preflight_is_checked_atomically() -> TestResult {
+    for strategy in [JobConflictStrategy::Skip, JobConflictStrategy::Replace] {
+        let storage = StorageInternal::new(redis_pool().await?, Some(random_string()));
+        let mut job = JobEnvelope::new(random_string(), RenamedJob)?;
+        let replace = strategy == JobConflictStrategy::Replace;
+        job.meta.on_conflict = Some(strategy);
+        let command = if replace { "HMGET" } else { "HEXISTS" };
+        let proxy = RedisProxy::pause_once(vec![command.into(), storage.keys.jobs.clone()]).await?;
+        let mut through_proxy = storage.clone();
+        through_proxy.pool = proxy.pool.clone();
+        let incoming = job.clone();
+        let enqueue = tokio::spawn(async move { through_proxy.enqueue(incoming).await });
+        tokio::time::timeout(Duration::from_secs(5), proxy.wait_until_paused()).await?;
+
+        let old = previous_job("old")?;
+        storage.enqueue(old.clone()).await?;
+        proxy.resume();
+        let expected = if replace {
+            Replaced(job.id)
+        } else {
+            Skipped(job.id)
+        };
+        assert_eq!(enqueue.await??, expected);
+        assert_eq!(storage.jobs_count().await?, 1);
+        assert_eq!(
+            storage.enqueued_count(&old.queue).await?,
+            usize::from(!replace)
+        );
+        assert_eq!(
+            storage.enqueued_count(&job.queue).await?,
+            usize::from(replace)
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn unique_cron_checks_aliases_while_waiting_and_on_insert() -> TestResult {
+    let storage = StorageInternal::new(redis_pool().await?, Some(random_string()));
+    let occurrence = chrono::Utc::now().timestamp_micros() + 60_000_000;
+    let (job, _) = JobEnvelope::new_cron(
+        random_string(),
+        random_string(),
+        &RenamedJob,
+        occurrence,
+        true,
+    )?;
+    let old = previous_job("old")?;
+    storage.enqueue(old.clone()).await?;
+    assert!(storage.unique_cron_exists(&job).await?);
+    storage.enqueue_cron(&job, occurrence).await?;
+    assert_eq!(storage.scheduled_count().await?, 0);
+
+    storage.dequeue(&old.queue).await?;
+    storage.finish_with_success(&old).await?;
+    assert!(!storage.unique_cron_exists(&job).await?);
+    storage.enqueue_cron(&job, occurrence).await?;
+    assert_eq!(storage.scheduled_count().await?, 1);
     Ok(())
 }
