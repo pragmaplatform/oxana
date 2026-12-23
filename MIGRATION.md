@@ -1,6 +1,6 @@
 # Migrating from Oxana 2 to 3
 
-Set the version of `oxana` in your `Cargo.toml` to `"3.0.0-beta.1"` and keep your existing features. Update `oxana-web`, `oxana-mcp`, and any direct `oxana-macros` dependency to the same version. Cargo requires an explicit prerelease version to opt in to the beta.
+Set the version of `oxana` in your `Cargo.toml` to `"3.0.0-beta.2"` and keep your existing features. Update `oxana-web`, `oxana-mcp`, and any direct `oxana-macros` dependency to the same version. Cargo requires an explicit prerelease version to opt in to the beta.
 
 ## Worker definitions
 

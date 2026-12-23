@@ -7,9 +7,9 @@
 Oxana is a Redis-backed job queue for Rust. Async workers process typed jobs on Tokio.
 Retries and crash recovery can run a job more than once, so handlers should be idempotent.
 
-[Website](https://oxana.run/) · [Quick start](#quick-start) · [Examples](https://github.com/pragmaplatform/oxana/tree/main/oxana/examples) · [Benchmarks](#benchmarks) · [Web dashboard](#web-dashboard) · [Core concepts](#core-concepts) · [Beta API docs](https://docs.rs/oxana/3.0.0-beta.1/oxana/)
+[Website](https://oxana.run/) · [Quick start](#quick-start) · [Examples](https://github.com/pragmaplatform/oxana/tree/main/oxana/examples) · [Benchmarks](#benchmarks) · [Web dashboard](#web-dashboard) · [Core concepts](#core-concepts) · [Beta API docs](https://docs.rs/oxana/3.0.0-beta.2/oxana/)
 
-This README covers **Oxana 3.0.0-beta.1**. Upgrading from 2.x? See the [migration guide](https://github.com/pragmaplatform/oxana/blob/main/MIGRATION.md). For the stable release, use `cargo add oxana@2 --features registry` and follow the [2.9.2 documentation](https://docs.rs/oxana/2.9.2/oxana/).
+This README covers **Oxana 3.0.0-beta.2**. Upgrading from 2.x? See the [migration guide](https://github.com/pragmaplatform/oxana/blob/main/MIGRATION.md). For the stable release, use `cargo add oxana@2 --features registry` and follow the [2.9.2 documentation](https://docs.rs/oxana/2.9.2/oxana/).
 
 ![Oxana dashboard with demo job counts, an hour of queue lengths, and active and paused queues](https://raw.githubusercontent.com/pragmaplatform/oxana/refs/heads/main/web.png)
 
@@ -39,7 +39,7 @@ This README covers **Oxana 3.0.0-beta.1**. Upgrading from 2.x? See the [migratio
 Start with Rust 1.89 or newer and a running Redis instance. In a new binary project, add the beta with the `registry` feature for automatic worker and queue registration.
 
 ```bash
-cargo add oxana@3.0.0-beta.1 --features registry
+cargo add oxana@3.0.0-beta.2 --features registry
 cargo add serde --features derive
 cargo add tokio --features macros,rt-multi-thread
 ```
@@ -150,7 +150,7 @@ PYTHON
 
 ## Web Dashboard
 
-The `oxana-web` crate includes the dashboard and its assets. Add it to your Axum application with `cargo add oxana-web@3.0.0-beta.1` and nest its router under the same path you pass to `OxanaWebState`.
+The `oxana-web` crate includes the dashboard and its assets. Add it to your Axum application with `cargo add oxana-web@3.0.0-beta.2` and nest its router under the same path you pass to `OxanaWebState`.
 
 ```rust
 use oxana_web::OxanaWebState;
