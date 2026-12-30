@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Test job producers without Redis using `oxana::Enqueue` and `oxana::testing::EnqueueRecorder`. Inspect typed payloads, counts, queue keys and scheduled times.
+
 ## [3.0.0-beta.3] - 2026-12-30
 
 ### Added

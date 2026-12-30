@@ -183,6 +183,14 @@ impl JobEnvelope {
         ))
     }
 
+    pub(crate) fn with_delay(self, delay: std::time::Duration) -> Result<Self, OxanaError> {
+        let time = chrono::TimeDelta::from_std(delay)
+            .ok()
+            .and_then(|delay| Utc::now().checked_add_signed(delay))
+            .ok_or_else(|| OxanaError::ConfigError("Job delay is out of range".into()))?;
+        Ok(self.with_scheduled_at(time))
+    }
+
     pub(crate) fn with_scheduled_at(mut self, scheduled_at: DateTime<Utc>) -> Self {
         let now = chrono::Utc::now().timestamp_micros();
         self.meta.scheduled_at = scheduled_at.timestamp_micros().max(now);

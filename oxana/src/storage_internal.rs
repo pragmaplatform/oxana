@@ -954,11 +954,7 @@ impl StorageInternal {
         if delay.is_zero() {
             self.enqueue(envelope).await
         } else {
-            let time = chrono::TimeDelta::from_std(delay)
-                .ok()
-                .and_then(|delay| chrono::Utc::now().checked_add_signed(delay))
-                .ok_or_else(|| OxanaError::ConfigError("Job delay is out of range".into()))?;
-            self.enqueue_at(envelope.with_scheduled_at(time)).await
+            self.enqueue_at(envelope.with_delay(delay)?).await
         }
     }
 
