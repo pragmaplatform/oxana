@@ -87,8 +87,7 @@ pub struct JobMeta {
     pub created_at: i64,
     #[serde(default)]
     pub scheduled_at: i64,
-    /// Exclusive latest start in UTC Unix microseconds, fixed at initial enqueue.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub deadline_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<i64>,
