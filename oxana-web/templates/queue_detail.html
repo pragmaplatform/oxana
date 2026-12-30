@@ -54,9 +54,20 @@
     <div><small>ETA</small><strong>{{ qs.rate.eta_s|format_eta_s }}</strong></div>
 </div>
 {% endif %}
+<section class="panel">
+    <div class="row heading">
+        <h2>Queue length</h2>
+        <form method="GET" action="{{ base_path }}/queues/{{ queue_key|urlencode_strict }}" class="actions">
+            <input type="hidden" name="page" value="{{ page.number }}">
+            {% let minutes = queue_lengths.minutes %}
+            {% include "_window.html" %}
+        </form>
+    </div>
+    <div class="plot" id="queue-length-chart" data-chart="{{ self.queue_length_chart_data_json() }}"></div>
+</section>
+{% let delete_query = "page={}&minutes={}"|format(page.number, queue_lengths.minutes) %}
 {% if !active_jobs.is_empty() %}
 {% let processing_jobs = &active_jobs %}
-{% let delete_query = "page={}"|format(page.number) %}
 {% include "_processing.html" %}
 {% endif %}
 <section class="panel">
@@ -80,7 +91,7 @@
         </dl>
         {% let processing = false %}
         {% include "_job_payload.html" %}
-        <form method="POST" class="actions end" action="{{ base_path }}/queues/{{ queue_key|urlencode_strict }}/jobs/{{ job.id|urlencode_strict }}/delete?created_at={{ job.meta.created_at }}&amp;page={{ page.number }}" data-job-id="{{ job.id }}" onsubmit="return confirmDeleteJob(this.dataset.jobId)">
+        <form method="POST" class="actions end" action="{{ base_path }}/queues/{{ queue_key|urlencode_strict }}/jobs/{{ job.id|urlencode_strict }}/delete?created_at={{ job.meta.created_at }}&amp;{{ delete_query }}" data-job-id="{{ job.id }}" onsubmit="return confirmDeleteJob(this.dataset.jobId)">
             <button type="submit" class="danger">Delete Job</button>
         </form>
     </article>
@@ -91,6 +102,7 @@
     </div>
     {% endif %}
 </section>
+<script src="{{ base_path }}/assets/charts.js" type="module"></script>
 <script>
     function promptConcurrency(form) {
         var current = form.dataset.currentConcurrency || '';

@@ -291,13 +291,16 @@ pub(crate) async fn job_detail(
 pub(crate) async fn queue_detail(
     Extension(state): Extension<OxanaWebState>,
     Path(queue_key): Path<String>,
-    Query(params): Query<PaginationParams>,
+    Query(params): Query<QueueDetailParams>,
 ) -> Result<Response, OxanaWebError> {
     if is_dynamic_parent_queue(&state.catalog, &queue_key) {
         return Ok(child_redirect(&state.base_path, "/queues").into_response());
     }
 
     let stats = state.storage.stats().await?;
+    let query = oxana::JobMetricsQuery::new(params.minutes.unwrap_or(0));
+    let queue_lengths =
+        queue_detail_lengths(state.storage.queue_length_metrics(query).await?, &queue_key);
     let queue_config = queue_runtime_config_for(&state, &queue_key).await?;
     let live_enqueued = state.storage.enqueued_count(queue_key.as_str()).await?;
     let page_number = JobPage::clamp_number(params.page, live_enqueued);
@@ -320,6 +323,7 @@ pub(crate) async fn queue_detail(
         base_path: state.base_path,
         active_tab: "/queues",
         queue_key,
+        queue_lengths,
         queue_stats,
         queue_config,
         active_jobs,
@@ -335,6 +339,14 @@ fn is_dynamic_parent_queue(catalog: &oxana::Catalog, queue_key: &str) -> bool {
             .queues
             .iter()
             .any(|queue| queue.key == queue_key && queue.dynamic)
+}
+
+fn queue_detail_lengths(
+    mut snapshot: oxana::QueueLengthMetricsSnapshot,
+    queue_key: &str,
+) -> oxana::QueueLengthMetricsSnapshot {
+    snapshot.queues.retain(|queue| queue.queue == queue_key);
+    snapshot
 }
 
 fn queue_detail_queue_stats(
@@ -468,11 +480,15 @@ fn delete_job_redirect(base_path: &str, queue_key: &str, params: &DeleteJobParam
     if params.busy {
         Redirect::to(&format!("{base_path}/busy"))
     } else {
-        Redirect::to(&format!(
+        let mut path = format!(
             "{base_path}/queues/{}?page={}",
             urlencoding::encode(queue_key),
             params.page.max(1)
-        ))
+        );
+        if let Some(minutes) = params.minutes {
+            path.push_str(&format!("&minutes={minutes}"));
+        }
+        Redirect::to(&path)
     }
 }
 
@@ -538,8 +554,16 @@ pub(crate) struct PaginationParams {
 }
 
 #[derive(Deserialize)]
+pub(crate) struct QueueDetailParams {
+    #[serde(default = "default_page")]
+    page: usize,
+    minutes: Option<usize>,
+}
+
+#[derive(Deserialize)]
 pub(crate) struct DeleteJobParams {
     created_at: Option<i64>,
+    minutes: Option<usize>,
     #[serde(default = "default_page")]
     page: usize,
     #[serde(default)]
@@ -1377,6 +1401,37 @@ mod tests {
     }
 
     #[test]
+    fn queue_detail_history_matches_only_the_exact_queue_key() {
+        let snapshot = oxana::QueueLengthMetricsSnapshot {
+            starts_at: 60,
+            ends_at: 60,
+            minutes: 1,
+            queues: [("tenant#10", 19), ("tenant#1", 3)]
+                .into_iter()
+                .map(|(key, enqueued)| oxana::QueueLengthMetricsSeries {
+                    queue: key.to_owned(),
+                    series: vec![oxana::QueueLengthMetricsPoint {
+                        timestamp: 60,
+                        enqueued,
+                    }],
+                })
+                .collect(),
+        };
+
+        let detail = super::queue_detail_lengths(snapshot.clone(), "tenant#1");
+        assert_eq!(detail.queues.len(), 1);
+        assert_eq!(detail.queues[0].queue, "tenant#1");
+        assert_eq!(detail.queues[0].series[0].enqueued, 3);
+
+        let missing = super::queue_detail_lengths(snapshot, "tenant#2");
+        assert!(missing.queues.is_empty());
+        assert_eq!(
+            (missing.starts_at, missing.ends_at, missing.minutes),
+            (60, 60, 1)
+        );
+    }
+
+    #[test]
     fn queue_detail_queue_stats_uses_live_enqueued_for_static_queue() {
         let mut queue = queue_with_eta("default", None);
         queue.enqueued = 42;
@@ -1950,6 +2005,7 @@ mod tests {
                     page: 1,
                     busy: false,
                     created_at: timestamp,
+                    minutes: None,
                 }),
             )
             .await
@@ -1964,21 +2020,20 @@ mod tests {
 
     #[test]
     fn delete_job_returns_to_source_page() {
-        for (page, busy, expected) in [
-            (3, false, "/admin/queues/tenant%23acme?page=3"),
-            (0, false, "/admin/queues/tenant%23acme?page=1"),
-            (3, true, "/admin/busy"),
+        for (query, expected) in [
+            ("page=3", "/admin/queues/tenant%23acme?page=3"),
+            ("page=0", "/admin/queues/tenant%23acme?page=1"),
+            (
+                "page=3&minutes=120",
+                "/admin/queues/tenant%23acme?page=3&minutes=120",
+            ),
+            ("busy=true", "/admin/busy"),
+            ("busy=true&minutes=120", "/admin/busy"),
         ] {
-            let response = super::delete_job_redirect(
-                "/admin",
-                "tenant#acme",
-                &super::DeleteJobParams {
-                    page,
-                    busy,
-                    created_at: None,
-                },
-            )
-            .into_response();
+            let uri = format!("/delete?{query}").parse().unwrap();
+            let params = axum::extract::Query::try_from_uri(&uri).unwrap();
+            let response =
+                super::delete_job_redirect("/admin", "tenant#acme", &params.0).into_response();
             assert_eq!(response.headers()[header::LOCATION], expected);
         }
     }
