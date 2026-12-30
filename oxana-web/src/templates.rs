@@ -270,33 +270,36 @@ impl QueuesTemplate {
     }
 
     pub fn queue_length_chart_data_json(&self) -> String {
-        let timestamps: Vec<i64> = self.queue_lengths.queues.first().map_or_else(
-            || {
-                (0..self.queue_lengths.minutes)
-                    .map(|idx| self.queue_lengths.starts_at + i64::try_from(idx).unwrap_or(0) * 60)
-                    .collect()
-            },
-            |queue| queue.series.iter().map(|point| point.timestamp).collect(),
-        );
-        let series: Vec<serde_json::Value> = self
-            .queue_lengths
-            .queues
-            .iter()
-            .map(|queue| {
-                let data: Vec<u64> = queue.series.iter().map(|point| point.enqueued).collect();
-                serde_json::json!({
-                    "label": queue.queue.clone(),
-                    "data": data,
-                })
-            })
-            .collect();
-
-        serde_json::json!({
-            "timestamps": timestamps,
-            "series": series,
-        })
-        .to_string()
+        queue_length_chart_data_json(&self.queue_lengths)
     }
+}
+
+fn queue_length_chart_data_json(queue_lengths: &oxana::QueueLengthMetricsSnapshot) -> String {
+    let timestamps: Vec<i64> = queue_lengths.queues.first().map_or_else(
+        || {
+            (0..queue_lengths.minutes)
+                .map(|idx| queue_lengths.starts_at + i64::try_from(idx).unwrap_or(0) * 60)
+                .collect()
+        },
+        |queue| queue.series.iter().map(|point| point.timestamp).collect(),
+    );
+    let series: Vec<serde_json::Value> = queue_lengths
+        .queues
+        .iter()
+        .map(|queue| {
+            let data: Vec<u64> = queue.series.iter().map(|point| point.enqueued).collect();
+            serde_json::json!({
+                "label": queue.queue.clone(),
+                "data": data,
+            })
+        })
+        .collect();
+
+    serde_json::json!({
+        "timestamps": timestamps,
+        "series": series,
+    })
+    .to_string()
 }
 
 #[cfg(test)]
@@ -511,6 +514,7 @@ mod tests {
             base_path: template.base_path,
             active_tab: "/queues",
             queue_key: "emails".to_string(),
+            queue_lengths: template.queue_lengths,
             queue_stats: None,
             queue_config: template.queue_configs["emails"].clone(),
             active_jobs: Vec::new(),
@@ -1023,6 +1027,7 @@ pub(crate) struct QueueDetailTemplate {
     pub base_path: String,
     pub active_tab: &'static str,
     pub queue_key: String,
+    pub queue_lengths: oxana::QueueLengthMetricsSnapshot,
     pub queue_stats: Option<oxana::QueueStats>,
     pub queue_config: QueueRuntimeConfigView,
     pub active_jobs: Vec<oxana::StatsProcessing>,
@@ -1031,6 +1036,10 @@ pub(crate) struct QueueDetailTemplate {
 }
 
 impl QueueDetailTemplate {
+    pub fn queue_length_chart_data_json(&self) -> String {
+        queue_length_chart_data_json(&self.queue_lengths)
+    }
+
     pub fn state_label(&self) -> &'static str {
         self.queue_config.config.state.label()
     }
@@ -1162,6 +1171,54 @@ mod job_card_tests {
                 args,
             },
             meta: oxana::JobMeta::new(id.to_owned(), 1_000_000),
+        }
+    }
+
+    #[test]
+    fn queue_detail_preserves_window_and_page_without_history() {
+        let jobs = (51..=101)
+            .map(|id| job_envelope_with_id(&format!("job-{id}"), json!({})))
+            .collect();
+        let mut active = job_envelope_with_id("active", json!({}));
+        active.queue = "tenant#1".to_string();
+        let processing = serde_json::from_value(json!({
+            "process_id": "worker",
+            "job_envelope": active,
+        }))
+        .unwrap();
+        let detail = super::QueueDetailTemplate {
+            base_path: "/admin".to_string(),
+            active_tab: "/queues",
+            queue_key: "tenant#1".to_string(),
+            queue_lengths: oxana::QueueLengthMetricsSnapshot {
+                starts_at: 60,
+                ends_at: 7200,
+                minutes: 120,
+                queues: Vec::new(),
+            },
+            queue_stats: None,
+            queue_config: super::QueueRuntimeConfigView {
+                config: oxana::QueueRuntimeConfig::new(12),
+                concurrency_status: super::QueueConcurrencyStatus::Default { default: 12 },
+            },
+            active_jobs: vec![processing],
+            busy: 1,
+            page: JobPage::new(2, 101, jobs),
+        };
+
+        let html = detail.render().unwrap();
+        assert!(html.contains(r#"id="queue-length-chart" data-chart="#));
+        assert!(html.contains(r#"src="/admin/assets/charts.js""#));
+        assert!(html.contains(r#"action="/admin/queues/tenant%231""#));
+        assert!(html.contains(r#"name="page" value="2""#));
+        assert!(html.contains(r#"value="120" aria-pressed="true""#));
+        assert!(!html.contains(r#"value="1440""#));
+        assert!(html.contains(r#"href="?page=1&amp;minutes=120""#));
+        assert!(html.contains(r#"href="?page=3&amp;minutes=120""#));
+        for id in ["active", "job-51"] {
+            assert!(html.contains(&format!(
+                r#"/queues/tenant%231/jobs/{id}/delete?created_at=1000000&amp;page=2&#38;minutes=120""#
+            )));
         }
     }
 

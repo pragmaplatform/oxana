@@ -58,6 +58,15 @@ export function stackedBar(series, index, top) {
     return { segments, markers };
 }
 
+export function tooltipRows(id, series, index, total) {
+    const rows = series.map((s) => ({ ...s, value: s.data[index] ?? 0 }));
+    const singleQueue = id === 'queue-length-chart' && series.length === 1;
+    const summary = !singleQueue && id !== 'executions-chart' && id !== 'average-chart';
+    if (summary) rows.sort((a, b) => b.value - a.value);
+    if (total !== undefined) rows.push({ label: 'Total', value: total });
+    return summary ? rows.filter((row) => row.value) : rows;
+}
+
 function renderChart(plot) {
     const { timestamps, series, stacked, format = (n) => n.toLocaleString() } = chartData(plot);
     if (!timestamps.length || !series.length) {
@@ -163,12 +172,8 @@ function renderChart(plot) {
         cursor.style.left = left + 'px';
         cursor.hidden = tooltip.hidden = false;
         tooltip.textContent = new Date(timestamps[selected] * 1000).toLocaleString();
-        const rows = series.map((s) => ({ ...s, value: s.data[selected] ?? 0 }));
-        const summary = plot.id !== 'executions-chart' && plot.id !== 'average-chart';
-        if (summary) rows.sort((a, b) => b.value - a.value);
-        if (stacked) rows.push({ label: 'Total', value: heights[selected] });
+        const rows = tooltipRows(plot.id, series, selected, stacked ? heights[selected] : undefined);
         for (const row of rows) {
-            if (summary && !row.value) continue;
             const line = document.createElement('div');
             if (row.color) {
                 const dot = document.createElement('i');

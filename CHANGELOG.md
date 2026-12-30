@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Show the history of enqueued job counts on each queue's detail page. The selected time window stays in place as you page through jobs.
+
 ## [3.0.0-beta.2] - 2026-12-23
 
 ### Changed
