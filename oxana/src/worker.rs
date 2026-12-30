@@ -163,6 +163,7 @@ pub trait Worker: Send + Sync {
     }
 
     /// Handles a batch. Implement this when [`Self::batch_config`] returns `Some`.
+    /// Return [`crate::BatchResults`] as an error for ordered per-job outcomes.
     fn process_batch(
         &self,
         _jobs: Vec<BatchItem<Self::Job>>,
@@ -239,7 +240,7 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 
 // Both the macro's explicit error conversion and the runtime's final erasure
 // can be the point where an anyhow::Error becomes a BoxError.
-fn convert_error<E: Into<T> + 'static, T: 'static>(error: E) -> T {
+pub(crate) fn convert_error<E: Into<T> + 'static, T: 'static>(error: E) -> T {
     #[cfg(feature = "anyhow")]
     {
         use std::any::Any;

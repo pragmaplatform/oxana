@@ -150,7 +150,19 @@ where
         state: JobState::new(storage.clone(), job_id, &envelope.meta),
     };
 
-    let job_result = crate::executor::process_with_timeout(job, vec![job_ctx]).await;
+    let is_batch = config.registry.batch_config(&envelope.job.name).is_some();
+    let result = crate::executor::process_with_timeout(job, vec![job_ctx], is_batch).await;
+    // A configured batch worker receives one item during drain.
+    let job_result = match &result {
+        Ok(None) => Ok(()),
+        Ok(Some(items)) => items
+            .0
+            .first()
+            .expect("validated one result for the drained job")
+            .as_ref()
+            .copied(),
+        Err(error) => Err(error),
+    };
 
     match job_result {
         Ok(()) => {

@@ -522,7 +522,9 @@ where
         .unzip();
     let outcome = executor::run_batch(Arc::clone(&config), job, &mut envelopes).await?;
     drop(permits);
-    process_result(result_tx, outcome, envelopes).await;
+    if outcome.job_count > 0 {
+        process_result(result_tx, outcome, envelopes).await;
+    }
 
     Ok(())
 }
@@ -547,7 +549,7 @@ async fn process_result(
     outcome: ExecutionOutcome,
     envelopes: Vec<JobEnvelope>,
 ) {
-    let job_count = u64::try_from(envelopes.len()).unwrap_or(u64::MAX);
+    let job_count = u64::try_from(outcome.job_count).unwrap_or(u64::MAX);
     let Some(first_envelope) = envelopes.into_iter().next() else {
         tracing::warn!(
             "Worker result with no envelopes, dropping {:?}",

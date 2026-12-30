@@ -1397,17 +1397,13 @@ impl StorageInternal {
     }
 
     pub async fn finish_with_success(&self, envelope: &JobEnvelope) -> Result<(), OxanaError> {
-        self.finish_with_success_batch(std::slice::from_ref(envelope))
-            .await
+        self.finish_with_success_batch([envelope]).await.map(|_| ())
     }
 
-    pub async fn finish_with_success_batch(
+    pub async fn finish_with_success_batch<'a>(
         &self,
-        envelopes: &[JobEnvelope],
-    ) -> Result<(), OxanaError> {
-        if envelopes.is_empty() {
-            return Ok(());
-        }
+        envelopes: impl IntoIterator<Item = &'a JobEnvelope>,
+    ) -> Result<usize, OxanaError> {
         static FINISH: std::sync::LazyLock<redis::Script> =
             std::sync::LazyLock::new(|| redis::Script::new(include_str!("finish_success.lua")));
         let mut invocation = FINISH.prepare_invoke();
@@ -1415,12 +1411,17 @@ impl StorageInternal {
             .key(&self.keys.jobs)
             .key(self.current_processing_queue())
             .key(&self.keys.cancellations);
+        let mut count = 0;
         for envelope in envelopes {
             invocation.arg(&envelope.id);
+            count += 1;
+        }
+        if count == 0 {
+            return Ok(0);
         }
         let mut redis = self.claimed_connection("acknowledge").await?;
         let _: () = invocation.invoke_async(&mut *redis).await?;
-        Ok(())
+        Ok(count)
     }
 
     pub async fn enqueue_scheduled(&self, schedule_queue: &str) -> Result<usize, OxanaError> {

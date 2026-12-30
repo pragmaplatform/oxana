@@ -1,4 +1,63 @@
+use std::sync::Arc;
 use std::time::Duration;
+
+use crate::{BoxError, OxanaError};
+
+/// Ordered outcomes for a single call to [`Worker::process_batch`](crate::Worker::process_batch).
+///
+/// Return `Err(BatchResults::new([Ok(()), Err(Terminal("invalid".into()).into())]).into())`
+/// from a batch handler returning `Result<(), BoxError>`. A custom error may also
+/// expose this marker through [`source`](std::error::Error::source).
+///
+/// Supply one result per input in the same order. Success acknowledges that job.
+/// Oxana acknowledges successes together, then handles errors in input order
+/// using each job's retry policy or [`Terminal`]/[`Snooze`] control.
+/// A length mismatch fails the whole batch before acknowledging any item.
+/// Single-job workers treat this marker as an ordinary error.
+#[derive(Clone, Debug, thiserror::Error)]
+#[error("per-job batch results")]
+pub struct BatchResults(pub(crate) Arc<[Result<(), BoxError>]>);
+
+impl BatchResults {
+    /// Collects results in the order of the handler's input items.
+    /// For `anyhow::Result<()>`, enable the `anyhow` feature and use
+    /// `BatchResults::from_anyhow` before boxing errors to preserve job controls.
+    pub fn new(results: impl IntoIterator<Item = Result<(), BoxError>>) -> Self {
+        Self(results.into_iter().collect())
+    }
+
+    /// Collects `anyhow` results while preserving [`Terminal`], [`Snooze`] and
+    /// downcasts to the original error. Pass the results before converting
+    /// errors to [`BoxError`]. This drops the backtrace captured by `anyhow`.
+    #[cfg(feature = "anyhow")]
+    pub fn from_anyhow(results: impl IntoIterator<Item = anyhow::Result<()>>) -> Self {
+        Self::new(
+            results
+                .into_iter()
+                .map(|item| item.map_err(crate::worker::convert_error)),
+        )
+    }
+
+    // A wrapper only lends us its source. Share the results so item errors
+    // retain their concrete types without requiring Clone.
+    pub(crate) fn resolve(error: BoxError, expected: usize) -> Result<Option<Self>, BoxError> {
+        let mut current = Some(error.as_ref() as &(dyn std::error::Error + 'static));
+        while let Some(cause) = current {
+            if let Some(results) = cause.downcast_ref::<Self>() {
+                if results.0.len() != expected {
+                    return Err(OxanaError::GenericError(format!(
+                        "BatchResults contained {} results for {expected} jobs",
+                        results.0.len()
+                    ))
+                    .into());
+                }
+                return Ok(Some(results.clone()));
+            }
+            current = cause.source();
+        }
+        Err(error)
+    }
+}
 
 /// Worker error that ends a job immediately, regardless of `max_retries`.
 ///
