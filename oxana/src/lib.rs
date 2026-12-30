@@ -79,6 +79,7 @@ mod context;
 mod coordinator;
 mod dispatcher;
 mod drainer;
+mod enqueue;
 mod error;
 mod executor;
 mod failure;
@@ -99,6 +100,7 @@ mod storage_builder;
 mod storage_internal;
 mod storage_keys;
 mod storage_types;
+pub mod testing;
 mod throttler;
 mod worker;
 mod worker_event;
@@ -115,6 +117,7 @@ mod test_helper;
 
 pub use crate::context::{Ctx, JobContext};
 pub use crate::drainer::DrainStats;
+pub use crate::enqueue::Enqueue;
 pub use crate::error::OxanaError;
 pub use crate::failure::{
     FailedJobMetadata, WorkerFailure, WorkerFailureMetadata, WorkerFailureReport,

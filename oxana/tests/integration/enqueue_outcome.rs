@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use deadpool_redis::redis::AsyncCommands;
 use oxana::EnqueueOutcome::{Enqueued, Replaced, Skipped};
-use oxana::{JobConflictStrategy, OxanaError, Storage};
+use oxana::{Enqueue, JobConflictStrategy, OxanaError, Storage};
 use serde::Serialize;
 use testresult::TestResult;
 
@@ -29,6 +29,28 @@ fn storage() -> TestResult<Storage> {
     Ok(Storage::builder()
         .namespace(random_string())
         .build_from_pool(setup())?)
+}
+
+#[tokio::test]
+async fn enqueue_trait_routes_ready_and_scheduled_jobs() -> TestResult {
+    async fn submit(jobs: &impl Enqueue) -> TestResult {
+        let delay = Duration::from_secs(60);
+        jobs.enqueue(QueueOne, WorkerNoopJob {}).await?;
+        jobs.enqueue_in(QueueOne, WorkerNoopJob {}, delay).await?;
+        jobs.enqueue_at(QueueOne, WorkerNoopJob {}, chrono::Utc::now() + delay)
+            .await?;
+        let outcomes = jobs
+            .enqueue_list(QueueOne, [WorkerNoopJob {}, WorkerNoopJob {}])
+            .await?;
+        assert!(matches!(outcomes.as_slice(), [Enqueued(_), Enqueued(_)]));
+        Ok(())
+    }
+
+    let storage = storage()?;
+    submit(&storage).await?;
+    assert_eq!(storage.enqueued_count(QueueOne).await?, 3);
+    assert_eq!(storage.scheduled_count().await?, 2);
+    Ok(())
 }
 
 #[tokio::test]

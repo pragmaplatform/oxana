@@ -322,6 +322,45 @@ The runtime periodically removes ready jobs older than seven days, measured from
 Dead jobs have a separate retention limit of 1,000 per namespace by default.
 Set `StorageBuilder::dead_job_limit` consistently across consumers. Pass `None` to keep all dead jobs until you remove or revive them.
 
+### Testing job producers without Redis
+
+Accept `&impl Enqueue` in a function or store an `E: Enqueue` in a service. Pass `Storage` in production and `oxana::testing::EnqueueRecorder` in tests. The generic methods use static dispatch and cannot be called through `dyn Enqueue`.
+
+`#[oxana::worker]` requires a non-generic impl. Keep the worker concrete and call a generic helper like `signup` from its handler.
+
+```rust
+use oxana::{Enqueue, OxanaError, testing::EnqueueRecorder};
+use serde::{Deserialize, Serialize};
+
+#[derive(oxana::Queue)]
+#[oxana(key = "mail", concurrency = 2, registry = None)]
+struct Mail;
+
+#[derive(Debug, PartialEq, Serialize, Deserialize, oxana::Job)]
+struct Welcome { user_id: u64 }
+
+async fn signup(jobs: &impl Enqueue, user_id: u64) -> Result<(), OxanaError> {
+    jobs.enqueue(Mail, Welcome { user_id }).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn queues_welcome_email() -> Result<(), OxanaError> {
+    let recorder = EnqueueRecorder::default();
+    signup(&recorder, 42).await?;
+    assert_eq!(recorder.count::<Welcome>(), 1);
+    assert_eq!(recorder.jobs::<Welcome>()?, [Welcome { user_id: 42 }]);
+    assert_eq!(recorder.envelopes()[0].queue, "mail");
+    Ok(())
+}
+```
+
+Clones share a log. `jobs::<T>()` decodes JSON payloads in submission order across all queues. `count::<T>()` works even for jobs that only implement serialization. Both match the exact Rust type. Use `envelopes()` to inspect queue keys, IDs and timestamps.
+
+The recorder logs `enqueue`, `enqueue_in`, `enqueue_at` and `enqueue_list` immediately. It returns `Enqueued` for every successful submission, including repeated unique IDs. Use Redis integration tests for conflict outcomes and scheduling behavior.
+
+Run the generic service example without Oxana macros or Redis with `cargo run -p oxana --no-default-features --example enqueue_recorder`.
+
 ### Redis Connection Retries
 
 Claimed-job start, acknowledgment, retry, and dead-letter transitions retry
