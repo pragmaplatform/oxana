@@ -228,7 +228,15 @@ For job hooks, `Self::...` resolves to the job type. For worker hooks, `Self::..
 
 On-demand argument templates infer editable placeholders from field types. Numeric primitives and common numeric ID newtypes named `*Id` or `*ID` are prefilled with `0`.
 
-Batch workers use all-or-nothing result semantics: if `process_batch` returns `Ok(())`, every job in the batch is marked successful; if it returns an error or panics, every job in that batch follows the normal retry or failure path. Batch handlers should therefore be idempotent, or should only commit external side effects after the whole batch is ready to succeed.
+By default, `process_batch` returns one result for the whole batch. Any `Ok` acknowledges every job. An ordinary error applies to every job according to its retry policy.
+
+For [per-job outcomes](https://github.com/pragmaplatform/oxana/blob/main/oxana/examples/batch_results.rs), return `Err(oxana::BatchResults::new(results).into())` from a batch handler with return type `Result<(), oxana::BoxError>`. Supply one `Result<(), oxana::BoxError>` per input in the same order. The worker macro discards values returned inside `Ok`. A wrong count, panic, or timeout fails the whole attempt before any job is acknowledged. Oxana acknowledges successes together before handling the remaining items in input order. Keep side effects idempotent because an interrupted settlement can leave jobs for recovery.
+
+With the `anyhow` feature, pass ordered `anyhow::Result<()>` items directly to `Err(oxana::BatchResults::from_anyhow(results).into())`. Converting each `anyhow::Error` to `BoxError` yourself with `.into()` can hide `Terminal` and `Snooze`.
+
+Each failed item gets its own failure report. A batch with any failure counts as one failed execution. Otherwise it counts as one successful execution if any item succeeded. An entirely snoozed batch contributes only to runtime and queue processed totals. If Redis interrupts per-item settlement, metrics include only confirmed outcomes. Tracing records the handler result before settlement.
+
+Run the example with `REDIS_URL` set using `cargo run -p oxana --example batch_results`.
 
 Execution is unlimited by default. Set `timeout_ms`, use `timeout = Self::timeout` with a method returning `Option<Duration>`, or implement `Worker::timeout` manually to limit each attempt, excluding batch collection. To disable the timeout, set `timeout_ms = 0` or return `None` or `Some(Duration::ZERO)`. On timeout, Oxana drops the worker future and applies the usual retry policy. Blocking code and separately spawned tasks can continue past the limit.
 
@@ -251,7 +259,7 @@ async fn process(&self, job: SendMessage, _ctx: &oxana::JobContext) -> Result<()
 }
 ```
 
-In a batch, the marker applies to every job in that batch.
+Return either marker as the batch error to apply it to all jobs, or inside `BatchResults` to apply it to one job.
 
 Snoozes count toward runtime and queue `processed` totals, but not toward `succeeded`, `failed`, or completed-worker metrics. Consequently, queue `processed` can exceed `succeeded + failed`. `drain()` also reschedules snoozed jobs and counts them only in `DrainStats::processed`; it does not run scheduled jobs, even when the snooze duration is zero.
 

@@ -119,7 +119,7 @@ pub use crate::error::OxanaError;
 pub use crate::failure::{
     FailedJobMetadata, WorkerFailure, WorkerFailureMetadata, WorkerFailureReport,
 };
-pub use crate::job_control::{Snooze, Terminal};
+pub use crate::job_control::{BatchResults, Snooze, Terminal};
 pub use crate::job_envelope::{
     JobConflictStrategy, JobData, JobEnvelope, JobId, JobMeta, UniqueJobId,
 };

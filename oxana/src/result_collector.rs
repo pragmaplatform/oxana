@@ -36,6 +36,11 @@ pub(crate) enum WorkerResultKind {
     Success,
     Panicked,
     Failed,
+    /// One execution. The remaining jobs were snoozed.
+    Items {
+        succeeded: u64,
+        failed: u64,
+    },
     /// Postponed by the worker with `Snooze`: neither a success nor a failure.
     Snoozed,
 }
@@ -48,23 +53,34 @@ pub(crate) struct QueueResultStats {
     pub(crate) failed: i64,
 }
 
+impl WorkerResult {
+    pub(crate) fn counts(&self) -> Stats {
+        let processed = self.job_count;
+        let (succeeded, failed, panicked) = match self.kind {
+            WorkerResultKind::Success => (processed, 0, 0),
+            WorkerResultKind::Panicked => (0, processed, processed),
+            WorkerResultKind::Failed => (0, processed, 0),
+            WorkerResultKind::Snoozed => (0, 0, 0),
+            WorkerResultKind::Items { succeeded, failed } => (succeeded, failed, 0),
+        };
+        Stats {
+            processed,
+            succeeded,
+            failed,
+            panicked,
+        }
+    }
+}
+
 impl QueueResultStats {
     fn record(&mut self, result: &WorkerResult) {
-        let count = i64::try_from(result.job_count).unwrap_or(i64::MAX);
-        self.processed = self.processed.saturating_add(count);
-        match result.kind {
-            WorkerResultKind::Success => {
-                self.succeeded = self.succeeded.saturating_add(count);
-            }
-            WorkerResultKind::Panicked => {
-                self.panicked = self.panicked.saturating_add(count);
-                self.failed = self.failed.saturating_add(count);
-            }
-            WorkerResultKind::Failed => {
-                self.failed = self.failed.saturating_add(count);
-            }
-            WorkerResultKind::Snoozed => {}
-        }
+        let counts = result.counts();
+        let add =
+            |value: i64, count| value.saturating_add(i64::try_from(count).unwrap_or(i64::MAX));
+        self.processed = add(self.processed, counts.processed);
+        self.succeeded = add(self.succeeded, counts.succeeded);
+        self.failed = add(self.failed, counts.failed);
+        self.panicked = add(self.panicked, counts.panicked);
     }
 }
 
@@ -132,21 +148,11 @@ where
 {
     let processed = {
         let mut stats = stats.lock().await;
-        stats.processed = stats.processed.saturating_add(result.job_count);
-        match result.kind {
-            WorkerResultKind::Success => {
-                stats.succeeded = stats.succeeded.saturating_add(result.job_count);
-            }
-            WorkerResultKind::Panicked => {
-                stats.panicked = stats.panicked.saturating_add(result.job_count);
-                stats.failed = stats.failed.saturating_add(result.job_count);
-            }
-            WorkerResultKind::Failed => {
-                stats.failed = stats.failed.saturating_add(result.job_count);
-            }
-            WorkerResultKind::Snoozed => {}
-        }
-
+        let counts = result.counts();
+        stats.processed = stats.processed.saturating_add(counts.processed);
+        stats.succeeded = stats.succeeded.saturating_add(counts.succeeded);
+        stats.failed = stats.failed.saturating_add(counts.failed);
+        stats.panicked = stats.panicked.saturating_add(counts.panicked);
         stats.processed
     };
 

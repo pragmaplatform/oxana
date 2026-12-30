@@ -295,11 +295,18 @@ async fn lost_start_reply_is_not_replayed_and_keeps_claims() -> TestResult {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum BatchFailure {
+    Error,
+    Panic,
+    Snooze,
+}
+
 #[derive(Clone)]
 struct FailingBatchWorker {
     proxy: Arc<ConnectionProxy>,
     terminal: bool,
-    panics: bool,
+    failure: BatchFailure,
 }
 
 impl FromContext<Self> for FailingBatchWorker {
@@ -310,14 +317,16 @@ impl FromContext<Self> for FailingBatchWorker {
 
 impl Worker for FailingBatchWorker {
     type Job = ConnectionJob;
-    type Error = std::io::Error;
+    type Error = crate::BoxError;
 
     async fn process_batch(&self, _jobs: Vec<BatchItem<ConnectionJob>>) -> Result<(), Self::Error> {
-        // Starting the batch succeeds. Only its retry/dead transitions lose
-        // Redis connectivity, after the handler has already run.
+        // Only settlement loses connectivity.
         self.proxy.pause();
-        assert!(!self.panics, "injected batch panic");
-        Err(std::io::Error::other("injected batch failure"))
+        match self.failure {
+            BatchFailure::Panic => panic!("injected batch panic"),
+            BatchFailure::Error => Err("injected batch failure".into()),
+            BatchFailure::Snooze => Err(crate::Snooze(Duration::from_secs(60)).into()),
+        }
     }
 
     fn max_retries(&self, _: &ConnectionJob) -> u32 {
@@ -327,15 +336,20 @@ impl Worker for FailingBatchWorker {
 
 #[tokio::test]
 async fn failed_batch_stops_after_first_transition_connection_failure() -> TestResult {
-    stops_after_first_transition_connection_failure(false).await
+    stops_after_first_transition_connection_failure(BatchFailure::Error).await
 }
 
 #[tokio::test]
 async fn panicked_batch_stops_after_first_transition_connection_failure() -> TestResult {
-    stops_after_first_transition_connection_failure(true).await
+    stops_after_first_transition_connection_failure(BatchFailure::Panic).await
 }
 
-async fn stops_after_first_transition_connection_failure(panics: bool) -> TestResult {
+#[tokio::test]
+async fn snoozed_batch_stops_after_first_transition_connection_failure() -> TestResult {
+    stops_after_first_transition_connection_failure(BatchFailure::Snooze).await
+}
+
+async fn stops_after_first_transition_connection_failure(failure: BatchFailure) -> TestResult {
     for terminal in [false, true] {
         let proxy = Arc::new(ConnectionProxy::new().await?);
         let storage = Storage::builder()
@@ -346,14 +360,14 @@ async fn stops_after_first_transition_connection_failure(panics: bool) -> TestRe
         let context = FailingBatchWorker {
             proxy: Arc::clone(&proxy),
             terminal,
-            panics,
+            failure,
         };
         let runtime = Arc::new(Runtime::new(
             storage.clone(),
             Config::new().register_worker::<FailingBatchWorker>(),
             RuntimeSettings::new(),
         ));
-        let (tx, _rx) = mpsc::channel(1);
+        let (tx, mut rx) = mpsc::channel(1);
         let start = tokio::time::Instant::now();
         spawn_batch(Arc::clone(&runtime), Ctx::new(context), tx, &mut pending);
         runtime.tasks.close();
@@ -373,6 +387,14 @@ async fn stops_after_first_transition_connection_failure(panics: bool) -> TestRe
         ));
         assert_eq!(controls.busy_count().await, 0);
 
+        let counts = rx.recv().await.expect("whole-batch result").counts();
+        assert_eq!((counts.processed, counts.succeeded), (4, 0));
+        let expected = match failure {
+            BatchFailure::Error => (4, 0),
+            BatchFailure::Panic => (4, 4),
+            BatchFailure::Snooze => (0, 0),
+        };
+        assert_eq!((counts.failed, counts.panicked), expected);
         proxy.paused.store(false, Ordering::SeqCst);
         let claims: HashSet<_> = processing_claims(&storage).await?.into_iter().collect();
         assert_eq!(claims, ids);
@@ -384,5 +406,101 @@ async fn stops_after_first_transition_connection_failure(panics: bool) -> TestRe
             assert_eq!(job.meta.retries, 0);
         }
     }
+    Ok(())
+}
+
+struct PartialBatch;
+
+impl FromContext<()> for PartialBatch {
+    fn from_context(_: &Ctx<()>) -> Self {
+        Self
+    }
+}
+
+impl Worker for PartialBatch {
+    type Job = ConnectionJob;
+    type Error = crate::BoxError;
+
+    fn batch_config() -> Option<WorkerBatchConfig> {
+        Some(WorkerBatchConfig::new(5, Duration::from_secs(1)))
+    }
+
+    async fn process_batch(&self, _: Vec<BatchItem<ConnectionJob>>) -> Result<(), Self::Error> {
+        Err(crate::BatchResults::new([
+            Ok(()),
+            Err(crate::Snooze(Duration::from_secs(60)).into()),
+            Err("retry".into()),
+            Ok(()),
+            Err(crate::Terminal("unsettled".into()).into()),
+        ])
+        .into())
+    }
+}
+
+#[tokio::test]
+async fn partial_batch_stops_on_redis_error_and_recovers_only_unsettled_claims() -> TestResult {
+    dotenvy::from_filename(".env.test").ok();
+    let namespace = random_string();
+    // Reject the retry. Both successes, including the later one, must already be safe.
+    let retry = deadpool_redis::redis::Script::new(include_str!("../retry_failed.lua"));
+    let proxy = RedisProxy::reject_once(vec![
+        "EVALSHA".into(),
+        retry.get_hash().into(),
+        "4".into(),
+        format!("{namespace}:jobs"),
+        format!("{namespace}:retry"),
+    ])
+    .await?;
+    let storage = Storage::builder()
+        .namespace(namespace)
+        .build_from_pool(proxy.pool.clone())?;
+    let (mut pending, controls) = claimed_jobs(&storage, 5).await?;
+    let [_, _, retry, _, terminal] = pending.as_slice() else {
+        panic!("expected five claimed jobs");
+    };
+    let remaining = HashSet::from([retry.envelope.id.clone(), terminal.envelope.id.clone()]);
+    let runtime = Arc::new(Runtime::new(
+        storage.clone(),
+        Config::new().register_worker::<PartialBatch>(),
+        RuntimeSettings::new(),
+    ));
+    let (tx, mut rx) = mpsc::channel(1);
+    spawn_batch(Arc::clone(&runtime), Ctx::new(()), tx, &mut pending);
+    runtime.tasks.close();
+    tokio::time::timeout(Duration::from_secs(4), runtime.tasks.wait()).await?;
+    assert!(proxy.injected());
+    assert!(runtime.cancel_token.is_cancelled());
+    assert!(matches!(
+        runtime.take_shutdown_error(),
+        Some(OxanaError::Redis(_))
+    ));
+    let result = rx.recv().await.expect("confirmed outcomes");
+    assert_eq!(result.job_count, 3);
+    let counts = result.counts();
+    assert_eq!(
+        (
+            counts.processed,
+            counts.succeeded,
+            counts.failed,
+            counts.panicked
+        ),
+        (3, 2, 0, 0)
+    );
+    assert!(rx.recv().await.is_none());
+    assert_eq!(controls.busy_count().await, 0);
+    assert_eq!(
+        processing_claims(&storage)
+            .await?
+            .into_iter()
+            .collect::<HashSet<_>>(),
+        remaining
+    );
+    assert_eq!(storage.retries_count().await?, 0);
+    assert_eq!(storage.scheduled_count().await?, 1);
+    assert_eq!(storage.dead_count().await?, 0);
+    assert_eq!(storage.jobs_count().await?, 3);
+    storage.internal.resurrect(Duration::from_secs(5)).await?;
+    assert!(processing_claims(&storage).await?.is_empty());
+    assert_eq!(storage.internal.enqueued_count("connection_test").await?, 2);
     Ok(())
 }

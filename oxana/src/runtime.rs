@@ -351,8 +351,9 @@ where
 
     /// Replaces Oxana's built-in worker failure reporting.
     ///
-    /// The callback runs once per failed execution, including once for an
-    /// entire failed batch. Returned errors preserve their concrete type, so
+    /// The callback runs once for a whole-batch failure or once per failed
+    /// item in [`crate::BatchResults`]. Snoozes are excluded.
+    /// Returned errors preserve their concrete type, so
     /// callers can downcast them and use integrations such as `sentry-anyhow`
     /// without Oxana depending on that error library. Panic failures are
     /// represented by [`crate::WorkerFailure::Panic`].

@@ -10,7 +10,7 @@ use crate::result_collector::WorkerResultKind;
 use crate::runtime::Runtime;
 use crate::worker::{BoxError, BoxedProcessable};
 use crate::{
-    FailedJobMetadata, JobContext, OxanaError, WorkerFailure, WorkerFailureMetadata,
+    BatchResults, FailedJobMetadata, JobContext, OxanaError, WorkerFailure, WorkerFailureMetadata,
     WorkerFailureReport,
 };
 
@@ -18,7 +18,17 @@ use crate::{
 enum ExecutionResult {
     Success,
     Failed(BoxError),
+    Items {
+        results: BatchResults,
+        success: bool,
+    },
     Panicked(String),
+}
+
+impl ExecutionResult {
+    fn success(&self) -> bool {
+        matches!(self, Self::Success | Self::Items { success: true, .. })
+    }
 }
 
 struct ProcessResult {
@@ -29,12 +39,14 @@ struct ProcessResult {
 pub(crate) struct ExecutionOutcome {
     pub(crate) kind: WorkerResultKind,
     pub(crate) duration_ms: u64,
+    pub(crate) job_count: usize,
 }
 
 #[derive(Clone, Copy)]
-struct ExecutionNames {
+struct ExecutionInfo {
     job: &'static str,
     worker: &'static str,
+    batch_size: usize,
 }
 
 pub async fn run<DT>(
@@ -60,6 +72,7 @@ where
         return Ok(ExecutionOutcome {
             kind: WorkerResultKind::Success,
             duration_ms: 0,
+            job_count: 0,
         });
     }
 
@@ -93,16 +106,17 @@ where
         .first()
         .expect("envelopes is not empty because it was checked above");
     let queue = first_envelope.queue.clone();
-    let names = ExecutionNames {
+    let info = ExecutionInfo {
         job: worker.job_name(),
         worker: worker.worker_name(),
+        batch_size: envelopes.len(),
     };
     if envelopes.len() == 1 {
         tracing::info!(
             job_id = first_envelope.id,
             queue = queue,
-            job = names.job,
-            worker = names.worker,
+            job = info.job,
+            worker = info.worker,
             latency_ms = first_envelope.meta.latency_millis(),
             "Job started"
         );
@@ -110,25 +124,29 @@ where
         tracing::info!(
             batch_size = envelopes.len(),
             queue = queue,
-            job = names.job,
-            worker = names.worker,
+            job = info.job,
+            worker = info.worker,
             "Job batch started"
         );
     }
     let start = std::time::Instant::now();
     let job_contexts = job_contexts(&config.storage, envelopes);
 
-    let process_result = run_process(worker, job_contexts, first_envelope).await;
+    let is_batch = config
+        .registry
+        .batch_config(&first_envelope.job.name)
+        .is_some();
+    let process_result = run_process(worker, job_contexts, first_envelope, is_batch).await;
 
     let duration = start.elapsed();
     let duration_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
-    let success = matches!(process_result.result, ExecutionResult::Success);
+    let success = process_result.result.success();
     if envelopes.len() == 1 {
         tracing::info!(
             job_id = first_envelope.id,
             queue = queue,
-            job = names.job,
-            worker = names.worker,
+            job = info.job,
+            worker = info.worker,
             success,
             duration = duration_ms,
             retries = first_envelope.meta.retries,
@@ -138,17 +156,21 @@ where
         tracing::info!(
             batch_size = envelopes.len(),
             queue = queue,
-            job = names.job,
-            worker = names.worker,
+            job = info.job,
+            worker = info.worker,
             success,
             duration = duration_ms,
             "Job batch finished"
         );
     }
 
-    let kind =
-        finish_batch_result(config.as_ref(), process_result, envelopes, &policies, names).await;
-    Ok(ExecutionOutcome { kind, duration_ms })
+    let (kind, job_count) =
+        finish_batch_result(config.as_ref(), process_result, envelopes, &policies, info).await;
+    Ok(ExecutionOutcome {
+        kind,
+        duration_ms,
+        job_count,
+    })
 }
 
 struct JobExecutionPolicy {
@@ -171,14 +193,11 @@ async fn run_process(
     worker: BoxedProcessable,
     job_contexts: Vec<JobContext>,
     envelope: &JobEnvelope,
+    is_batch: bool,
 ) -> ProcessResult {
-    let future = AssertUnwindSafe(process(worker, job_contexts, envelope)).catch_unwind();
+    let future = AssertUnwindSafe(process(worker, job_contexts, envelope, is_batch)).catch_unwind();
     let (result, sentry_hub) = crate::failure::with_execution_sentry_hub(future).await;
-    let result = match result {
-        Ok(Ok(())) => ExecutionResult::Success,
-        Ok(Err(error)) => ExecutionResult::Failed(error),
-        Err(panic) => ExecutionResult::Panicked(panic_message(panic)),
-    };
+    let result = result.unwrap_or_else(|panic| ExecutionResult::Panicked(panic_message(panic)));
     ProcessResult { result, sentry_hub }
 }
 
@@ -197,109 +216,98 @@ async fn finish_batch_result<DT>(
     process_result: ProcessResult,
     envelopes: &[JobEnvelope],
     policies: &[JobExecutionPolicy],
-    names: ExecutionNames,
-) -> WorkerResultKind
+    info: ExecutionInfo,
+) -> (WorkerResultKind, usize)
 where
     DT: 'static,
 {
     let ProcessResult { result, sentry_hub } = process_result;
-    match result {
+    // Whole-batch outcomes count the handler attempt even if persistence fails.
+    // Stop the runtime before the coordinator releases any claim permits.
+    let kind = match result {
         ExecutionResult::Success => {
-            if let Err(e) = config
+            if let Err(error) = config
                 .storage
                 .internal
                 .finish_with_success_batch(envelopes)
                 .await
             {
-                // A live heartbeat would prevent recovery of an unacknowledged claim.
-                config.fail(e);
+                config.fail(error);
             }
             WorkerResultKind::Success
         }
         ExecutionResult::Failed(e) => {
-            let control = job_control(e.as_ref());
-            if let Some(JobControl::Snooze(delay)) = control {
-                if let Some(envelope) = envelopes.first() {
-                    tracing::info!(
-                        job_id = envelope.id,
-                        queue = envelope.queue,
-                        job = names.job,
-                        worker = names.worker,
-                        batch_size = envelopes.len(),
-                        delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
-                        "Job snoozed"
+            finish_error(config, e.as_ref(), &sentry_hub, envelopes, policies, info)
+                .await
+                .unwrap_or_else(|error| {
+                    config.fail(error);
+                    if matches!(job_control(e.as_ref()), Some(JobControl::Snooze(_))) {
+                        WorkerResultKind::Snoozed
+                    } else {
+                        WorkerResultKind::Failed
+                    }
+                })
+        }
+        ExecutionResult::Items { results, .. } => {
+            // A failed retry or snooze must not leave later successes for replay.
+            let successes = envelopes
+                .iter()
+                .zip(results.0.iter())
+                .filter_map(|(envelope, item)| item.is_ok().then_some(envelope));
+            let succeeded = match config
+                .storage
+                .internal
+                .finish_with_success_batch(successes)
+                .await
+            {
+                Ok(count) => count,
+                Err(error) => {
+                    config.fail(error);
+                    return (
+                        WorkerResultKind::Items {
+                            succeeded: 0,
+                            failed: 0,
+                        },
+                        0,
                     );
                 }
-                for envelope in envelopes {
-                    if let Err(error) = config.storage.internal.snooze(&envelope.id, delay).await {
+            };
+            let mut confirmed = succeeded;
+            let mut failed = 0;
+            for ((envelope, policy), item) in envelopes.iter().zip(policies).zip(results.0.iter()) {
+                let Err(error) = item else { continue };
+                match finish_error(
+                    config,
+                    error.as_ref(),
+                    &sentry_hub,
+                    std::slice::from_ref(envelope),
+                    std::slice::from_ref(policy),
+                    info,
+                )
+                .await
+                {
+                    Ok(kind) => {
+                        confirmed += 1;
+                        if matches!(kind, WorkerResultKind::Failed) {
+                            failed += 1;
+                        }
+                    }
+                    Err(error) => {
                         config.fail(error);
                         break;
                     }
                 }
-                return WorkerResultKind::Snoozed;
             }
-            let terminal = control == Some(JobControl::Terminal);
-
-            let failure_metadata = failure_metadata(envelopes, policies, names, terminal);
-            config.settings.report_failure(
-                WorkerFailureReport {
-                    failure: WorkerFailure::Error(e.as_ref()),
-                    metadata: &failure_metadata,
+            return (
+                WorkerResultKind::Items {
+                    succeeded: succeeded as u64,
+                    failed,
                 },
-                &sentry_hub,
+                confirmed,
             );
-
-            if let Some(envelope) = envelopes.first() {
-                if envelopes.len() == 1 {
-                    tracing::error!(
-                        job_id = envelope.id,
-                        queue = envelope.queue,
-                        job = names.job,
-                        worker = names.worker,
-                        "Job failed"
-                    );
-                } else {
-                    tracing::error!(
-                        batch_size = envelopes.len(),
-                        queue = envelope.queue,
-                        job = names.job,
-                        worker = names.worker,
-                        "Job batch failed"
-                    );
-                }
-            }
-
-            let err_msg = config.settings.format_error(e.as_ref());
-            for (envelope, policy) in envelopes.iter().zip(policies.iter()) {
-                let result = if terminal {
-                    tracing::error!(job_id = envelope.id, "Job failed terminally: {}", err_msg);
-                    config
-                        .storage
-                        .internal
-                        .kill(envelope, err_msg.clone())
-                        .await
-                } else {
-                    handle_err(
-                        config,
-                        &err_msg,
-                        envelope,
-                        retry_delay(config, e.as_ref(), envelope, policy),
-                        policy.max_retries,
-                    )
-                    .await
-                };
-                if let Err(error) = result {
-                    // Leave remaining claims for recovery instead of spending
-                    // another connection retry window on every job in the batch.
-                    config.fail(error);
-                    break;
-                }
-            }
-
-            WorkerResultKind::Failed
         }
         ExecutionResult::Panicked(panic_msg) => {
-            let failure_metadata = failure_metadata(envelopes, policies, names, false);
+            let failure_metadata = failure_metadata(envelopes, policies, info, false);
             config.settings.report_failure(
                 WorkerFailureReport {
                     failure: WorkerFailure::Panic {
@@ -327,13 +335,94 @@ where
 
             WorkerResultKind::Panicked
         }
+    };
+    (kind, envelopes.len())
+}
+
+async fn finish_error<DT: 'static>(
+    config: &Runtime<DT>,
+    error: &(dyn std::error::Error + Send + Sync + 'static),
+    sentry_hub: &crate::failure::ExecutionSentryHub,
+    envelopes: &[JobEnvelope],
+    policies: &[JobExecutionPolicy],
+    info: ExecutionInfo,
+) -> Result<WorkerResultKind, OxanaError> {
+    let control = job_control(error);
+    if let Some(JobControl::Snooze(delay)) = control {
+        if let Some(envelope) = envelopes.first() {
+            tracing::info!(
+                job_id = envelope.id,
+                queue = envelope.queue,
+                job = info.job,
+                worker = info.worker,
+                batch_size = envelopes.len(),
+                delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+                "Job snoozed"
+            );
+        }
+        for envelope in envelopes {
+            config.storage.internal.snooze(&envelope.id, delay).await?;
+        }
+        return Ok(WorkerResultKind::Snoozed);
     }
+    let terminal = control == Some(JobControl::Terminal);
+
+    let failure_metadata = failure_metadata(envelopes, policies, info, terminal);
+    config.settings.report_failure(
+        WorkerFailureReport {
+            failure: WorkerFailure::Error(error),
+            metadata: &failure_metadata,
+        },
+        sentry_hub,
+    );
+
+    if let Some(envelope) = envelopes.first() {
+        if envelopes.len() == 1 {
+            tracing::error!(
+                job_id = envelope.id,
+                queue = envelope.queue,
+                job = info.job,
+                worker = info.worker,
+                "Job failed"
+            );
+        } else {
+            tracing::error!(
+                batch_size = envelopes.len(),
+                queue = envelope.queue,
+                job = info.job,
+                worker = info.worker,
+                "Job batch failed"
+            );
+        }
+    }
+
+    let err_msg = config.settings.format_error(error);
+    for (envelope, policy) in envelopes.iter().zip(policies.iter()) {
+        if terminal {
+            tracing::error!(job_id = envelope.id, "Job failed terminally: {}", err_msg);
+            config
+                .storage
+                .internal
+                .kill(envelope, err_msg.clone())
+                .await?;
+        } else {
+            handle_err(
+                config,
+                &err_msg,
+                envelope,
+                retry_delay(config, error, envelope, policy),
+                policy.max_retries,
+            )
+            .await?;
+        }
+    }
+    Ok(WorkerResultKind::Failed)
 }
 
 fn failure_metadata(
     envelopes: &[JobEnvelope],
     policies: &[JobExecutionPolicy],
-    names: ExecutionNames,
+    info: ExecutionInfo,
     terminal: bool,
 ) -> WorkerFailureMetadata {
     let jobs = envelopes
@@ -354,13 +443,13 @@ fn failure_metadata(
     let will_retry = jobs.iter().any(|job| job.will_retry);
 
     WorkerFailureMetadata {
-        batch_size: jobs.len(),
+        batch_size: info.batch_size,
         jobs,
         queue: envelopes
             .first()
             .map_or_else(String::new, |envelope| envelope.queue.clone()),
-        job_name: names.job.to_string(),
-        worker_name: names.worker.to_string(),
+        job_name: info.job.to_string(),
+        worker_name: info.worker.to_string(),
         will_retry,
         terminal: !will_retry,
     }
@@ -395,27 +484,46 @@ async fn process(
     job_contexts: Vec<JobContext>,
     #[cfg_attr(not(feature = "tracing-instrument"), allow(unused_variables))]
     envelope: &JobEnvelope,
-) -> Result<(), BoxError> {
+    is_batch: bool,
+) -> ExecutionResult {
     #[cfg(feature = "tracing-instrument")]
     let span = tracing::Span::current();
 
-    let result = process_with_timeout(worker, job_contexts).await;
-
+    let result = match process_with_timeout(worker, job_contexts, is_batch).await {
+        Ok(Some(results)) => {
+            let success = results.0.iter().any(Result::is_ok)
+                && results.0.iter().all(|item| match item {
+                    Ok(()) => true,
+                    Err(error) => {
+                        matches!(job_control(error.as_ref()), Some(JobControl::Snooze(_)))
+                    }
+                });
+            ExecutionResult::Items { results, success }
+        }
+        Ok(None) => ExecutionResult::Success,
+        Err(error) => ExecutionResult::Failed(error),
+    };
     #[cfg(feature = "tracing-instrument")]
-    span.record("success", result.is_ok());
-
+    span.record("success", result.success());
     result
 }
 
 pub(crate) async fn process_with_timeout(
     worker: BoxedProcessable,
     job_contexts: Vec<JobContext>,
-) -> Result<(), BoxError> {
-    match worker.timeout().filter(|limit| !limit.is_zero()) {
+    is_batch: bool,
+) -> Result<Option<BatchResults>, BoxError> {
+    let count = job_contexts.len();
+    let result = match worker.timeout().filter(|limit| !limit.is_zero()) {
         None => worker.process(job_contexts).await,
         Some(limit) => tokio::time::timeout(limit, worker.process(job_contexts))
             .await
             .map_err(|_elapsed| OxanaError::JobTimeout(limit))?,
+    };
+    match result {
+        Ok(()) => Ok(None),
+        Err(error) if is_batch => BatchResults::resolve(error, count),
+        Err(error) => Err(error),
     }
 }
 

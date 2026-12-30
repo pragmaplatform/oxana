@@ -11,7 +11,7 @@ use testresult::TestResult;
 use tokio::sync::{Mutex, Notify};
 
 use crate::shared::{random_string, setup};
-use redis_proxy::RedisProxy;
+pub(super) use redis_proxy::RedisProxy;
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -822,6 +822,24 @@ async fn acknowledgment_failure_stops_runtime_and_recovers_only_uncommitted_work
             "unacknowledged claims must not retain a live heartbeat"
         );
         assert_eq!(*state.executed.lock().await, vec![id.clone()]);
+        // A failed acknowledgment still counts the completed handler once.
+        let metrics = storage
+            .job_metrics_for(
+                &oxana::MetricIdentity {
+                    worker: std::any::type_name::<RecoveryJob>().into(),
+                },
+                Default::default(),
+            )
+            .await?
+            .totals;
+        assert_eq!(
+            (
+                metrics.processed,
+                metrics.succeeded,
+                metrics.successful_executions
+            ),
+            (1, 1, 1)
+        );
         if !committed {
             assert!(storage.get_job(&id).await?.is_some());
             assert_eq!(
