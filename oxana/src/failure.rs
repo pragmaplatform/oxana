@@ -179,7 +179,7 @@ pub(crate) fn report_failure(
 }
 
 #[cfg(feature = "sentry")]
-fn on_execution_sentry_hub<R>(
+pub(crate) fn on_execution_sentry_hub<R>(
     execution_hub: &ExecutionSentryHub,
     callback: impl FnOnce() -> R,
 ) -> R {
@@ -187,30 +187,22 @@ fn on_execution_sentry_hub<R>(
 }
 
 #[cfg(not(feature = "sentry"))]
-fn on_execution_sentry_hub<R>(
+pub(crate) fn on_execution_sentry_hub<R>(
     _execution_hub: &ExecutionSentryHub,
     callback: impl FnOnce() -> R,
 ) -> R {
     callback()
 }
 
-pub(crate) async fn with_execution_sentry_hub<F>(future: F) -> (F::Output, ExecutionSentryHub)
-where
-    F: Future,
-{
-    let execution_hub = execution_sentry_hub();
-
-    #[cfg(feature = "sentry")]
-    {
-        use sentry_core::SentryFutureExt;
-
-        let output = future.bind_hub(Arc::clone(&execution_hub.hub)).await;
-        (output, execution_hub)
-    }
-
-    #[cfg(not(feature = "sentry"))]
-    {
-        (future.await, execution_hub)
+impl ExecutionSentryHub {
+    pub(crate) async fn run<F: Future>(&self, future: F) -> F::Output {
+        #[cfg(feature = "sentry")]
+        {
+            use sentry_core::SentryFutureExt;
+            future.bind_hub(Arc::clone(&self.hub)).await
+        }
+        #[cfg(not(feature = "sentry"))]
+        future.await
     }
 }
 
@@ -357,6 +349,12 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use super::*;
+
+    #[cfg(feature = "sentry")]
+    async fn with_execution_sentry_hub<F: Future>(future: F) -> (F::Output, ExecutionSentryHub) {
+        let hub = execution_sentry_hub();
+        (hub.run(future).await, hub)
+    }
 
     #[derive(Debug)]
     struct ConcreteWorkerError;

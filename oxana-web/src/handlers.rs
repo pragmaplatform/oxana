@@ -169,34 +169,36 @@ pub(crate) async fn enqueue_on_demand_job(
     Extension(state): Extension<OxanaWebState>,
     Form(form): Form<OnDemandEnqueueJobForm>,
 ) -> Result<Response, OxanaWebError> {
-    let envelope = match on_demand_envelope_from_form(&state.catalog, &form) {
-        Ok(envelope) => envelope,
-        Err(oxana::OxanaError::JsonError(error)) => {
-            return Ok((
-                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
-                OnDemandTemplate {
-                    base_path: state.base_path,
-                    active_tab: "/on-demand",
-                    rows: build_on_demand_rows(&state.catalog.on_demand_jobs),
-                    queues: build_on_demand_queue_views(&state.catalog.queues),
-                    total: state.catalog.on_demand_jobs.len(),
-                    scheduled: false,
-                    form_error: Some(OnDemandFormError {
-                        name: form.name,
-                        queue: form.queue,
-                        args: form.args,
-                        message: format!("Invalid arguments: {error}"),
-                    }),
-                },
-            )
-                .into_response());
+    let result = match on_demand_envelope_from_form(&state.catalog, &form) {
+        Ok(envelope) => state.storage.enqueue_envelope(envelope).await,
+        Err(error) => Err(error),
+    };
+    let message = match result {
+        Ok(_) => {
+            return Ok(child_redirect(&state.base_path, "/on-demand?scheduled=1").into_response());
         }
+        Err(oxana::OxanaError::JsonError(error)) => format!("Invalid arguments: {error}"),
+        Err(error @ oxana::OxanaError::InvalidDeadline) => error.to_string(),
         Err(error) => return Err(error.into()),
     };
-
-    state.storage.enqueue_envelope(envelope).await?;
-
-    Ok(child_redirect(&state.base_path, "/on-demand?scheduled=1").into_response())
+    Ok((
+        axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+        OnDemandTemplate {
+            base_path: state.base_path,
+            active_tab: "/on-demand",
+            rows: build_on_demand_rows(&state.catalog.on_demand_jobs),
+            queues: build_on_demand_queue_views(&state.catalog.queues),
+            total: state.catalog.on_demand_jobs.len(),
+            scheduled: false,
+            form_error: Some(OnDemandFormError {
+                name: form.name,
+                queue: form.queue,
+                args: form.args,
+                message,
+            }),
+        },
+    )
+        .into_response())
 }
 
 async fn global_jobs(
@@ -1020,13 +1022,7 @@ fn cron_envelope_from_form(
             oxana::OxanaError::GenericError(format!("Cron job {} is not registered", form.name))
         })?;
 
-    Ok(immediate_envelope(
-        job.queue_key.clone(),
-        job.name.clone(),
-        serde_json::json!({}),
-        None,
-        job.resurrect,
-    ))
+    job.enqueue_envelope()
 }
 
 fn parse_json(input: &str) -> Result<serde_json::Value, oxana::OxanaError> {
@@ -1303,10 +1299,16 @@ mod tests {
 
     #[derive(Debug, Serialize, Deserialize, oxana::Job)]
     #[oxana(on_demand)]
-    #[oxana(unique_id = "on_demand_{id}")]
+    #[oxana(unique_id = "on_demand_{id}", deadline = Self::deadline)]
     struct OnDemandJob {
         id: u64,
         payload: String,
+    }
+
+    impl OnDemandJob {
+        fn deadline(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+            (self.payload == "expired").then_some(chrono::DateTime::UNIX_EPOCH)
+        }
     }
 
     struct OnDemandWorker;
@@ -1343,17 +1345,29 @@ mod tests {
     }
 
     fn cron_catalog() -> oxana::Catalog {
-        oxana::Catalog {
-            workers: Vec::new(),
-            cron_workers: vec![oxana::CronWorkerInfo {
-                name: CRON_WORKER_NAME.to_string(),
-                schedule: "*/5 * * * * *".parse().unwrap(),
-                queue_key: "default".to_string(),
-                resurrect: false,
-            }],
-            queues: Vec::new(),
-            on_demand_jobs: Vec::new(),
+        #[derive(Serialize, Deserialize, oxana::Job)]
+        #[oxana(
+            name = "test::CleanupCronWorker",
+            unique_id = "scheduled-cleanup",
+            resurrect = false,
+            expires_after_ms = 300_000
+        )]
+        struct Cleanup {}
+
+        struct CleanupWorker;
+
+        #[oxana::worker(registry = None, cron(schedule = "*/5 * * * * *", queue = StaticQueue))]
+        impl CleanupWorker {
+            async fn process(&self, _: Cleanup) -> std::io::Result<()> {
+                Ok(())
+            }
         }
+
+        oxana::Storage::from_url("redis://127.0.0.1:1")
+            .unwrap()
+            .runtime(())
+            .worker::<CleanupWorker>()
+            .catalog()
     }
 
     fn queue_with_eta(key: &str, eta_s: Option<f64>) -> oxana::QueueStats {
@@ -1792,11 +1806,21 @@ mod tests {
 
         assert_eq!(envelope.queue, "default");
         assert_eq!(envelope.job.name, CRON_WORKER_NAME);
+        assert_eq!(envelope.id, envelope.meta.id);
+        assert!(uuid::Uuid::parse_str(&envelope.id).is_ok());
+        assert_ne!(
+            envelope.id,
+            catalog.cron_workers[0].enqueue_envelope().unwrap().id
+        );
         assert_eq!(envelope.job.args, serde_json::json!({}));
         assert!(!envelope.meta.unique);
         assert!(envelope.meta.on_conflict.is_none());
         assert!(!envelope.meta.resurrect);
         assert_eq!(envelope.meta.scheduled_at, envelope.meta.created_at);
+        assert_eq!(
+            envelope.meta.deadline_at,
+            Some(envelope.meta.created_at + 300_000_000)
+        );
     }
 
     #[test]
@@ -1932,9 +1956,18 @@ mod tests {
 
     #[tokio::test]
     async fn on_demand_enqueue_preserves_input_after_invalid_arguments() {
-        for args in [
-            "{",
-            r#"{"id":"not a number","payload":"</textarea><script>alert(1)</script>"}"#,
+        for (args, message, submitted) in [
+            ("{", "Invalid arguments:", ">{</textarea>"),
+            (
+                r#"{"id":42,"payload":"expired"}"#,
+                "Job must be scheduled before its latest-start deadline",
+                "expired",
+            ),
+            (
+                r#"{"id":"not a number","payload":"</textarea><script>alert(1)</script>"}"#,
+                "Invalid arguments:",
+                "not a number",
+            ),
         ] {
             let storage = oxana::Storage::builder()
                 .build_from_redis_url("redis://127.0.0.1/0")
@@ -1960,15 +1993,13 @@ mod tests {
                 .await
                 .unwrap();
             let html = String::from_utf8(body.to_vec()).unwrap();
-            assert!(html.contains("Invalid arguments:"));
+            assert!(html.contains(message));
+            assert!(html.contains(submitted));
             assert!(html.contains("<option value=\"alternate\" selected>alternate</option>"));
             assert!(html.contains("aria-invalid=\"true\""));
             assert!(html.contains("open>"));
             assert!(!html.contains("</textarea><script>alert(1)</script>"));
-            if args == "{" {
-                assert!(html.contains(">{</textarea>"));
-            } else {
-                assert!(html.contains("not a number"));
+            if args.contains("<script>") {
                 assert!(html.contains("alert(1)"));
             }
         }

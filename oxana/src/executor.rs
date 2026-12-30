@@ -6,13 +6,14 @@ use std::time::Duration;
 use crate::job_control::{JobControl, job_control};
 use crate::job_envelope::JobEnvelope;
 use crate::job_state::JobState;
-use crate::result_collector::WorkerResultKind;
+use crate::result_collector::{WorkerResult, WorkerResultKind};
 use crate::runtime::Runtime;
 use crate::worker::{BoxError, BoxedProcessable};
 use crate::{
     BatchResults, FailedJobMetadata, JobContext, OxanaError, WorkerFailure, WorkerFailureMetadata,
     WorkerFailureReport,
 };
+use tokio::sync::mpsc::Sender;
 
 #[derive(Debug)]
 enum ExecutionResult {
@@ -43,39 +44,42 @@ pub(crate) struct ExecutionOutcome {
 }
 
 #[derive(Clone, Copy)]
-struct ExecutionInfo {
+struct ExecutionInfo<'a> {
+    result_tx: &'a Sender<WorkerResult>,
     job: &'static str,
     worker: &'static str,
     batch_size: usize,
 }
 
-pub async fn run<DT>(
-    config: Arc<Runtime<DT>>,
-    worker: BoxedProcessable,
-    envelope: &mut JobEnvelope,
-) -> Result<ExecutionOutcome, OxanaError>
-where
-    DT: 'static,
-{
-    run_batch(config, worker, std::slice::from_mut(envelope)).await
+/// Return the cutoff used for this acknowledgment so all parallel vectors
+/// can be filtered with exactly the same timestamp.
+pub(crate) async fn expire_due<'a>(
+    storage: &crate::Storage,
+    result_tx: &Sender<WorkerResult>,
+    jobs: impl IntoIterator<Item = &'a JobEnvelope>,
+) -> Result<Option<i64>, OxanaError> {
+    let now = chrono::Utc::now().timestamp_micros();
+    let expired: Vec<_> = jobs
+        .into_iter()
+        .filter(|job| job.meta.expired_at(now))
+        .collect();
+    let Some(first) = expired.first() else {
+        return Ok(None);
+    };
+    let count = storage.internal.finish_expired(&expired).await?;
+    WorkerResult::record_expiry(result_tx, first, count).await;
+    Ok(Some(now))
 }
 
 pub async fn run_batch<DT>(
     config: Arc<Runtime<DT>>,
-    worker: BoxedProcessable,
-    envelopes: &mut [JobEnvelope],
+    mut worker: BoxedProcessable,
+    envelopes: &mut Vec<JobEnvelope>,
+    result_tx: &Sender<WorkerResult>,
 ) -> Result<ExecutionOutcome, OxanaError>
 where
     DT: 'static,
 {
-    if envelopes.is_empty() {
-        return Ok(ExecutionOutcome {
-            kind: WorkerResultKind::Success,
-            duration_ms: 0,
-            job_count: 0,
-        });
-    }
-
     if worker.len() != envelopes.len() {
         return Err(OxanaError::GenericError(format!(
             "Batch worker has {} jobs but received {} envelopes",
@@ -84,7 +88,7 @@ where
         )));
     }
 
-    let policies: Vec<JobExecutionPolicy> = envelopes
+    let mut policies: Vec<JobExecutionPolicy> = envelopes
         .iter()
         .enumerate()
         .map(|(index, envelope)| execution_policy(&worker, index, envelope))
@@ -102,11 +106,32 @@ where
         .set_started_at_batch(envelopes)
         .await?;
 
-    let first_envelope = envelopes
-        .first()
-        .expect("envelopes is not empty because it was checked above");
+    // Resolve user code before the last check, preserving timeout hook panics
+    // as attempt failures. Recheck after each potentially blocking expiry ACK.
+    let sentry_hub = crate::failure::execution_sentry_hub();
+    let timeout = crate::failure::on_execution_sentry_hub(&sentry_hub, || {
+        std::panic::catch_unwind(AssertUnwindSafe(|| worker.timeout()))
+    });
+    while let Some(now) = expire_due(&config.storage, result_tx, envelopes.iter()).await? {
+        let keep: Vec<_> = envelopes
+            .iter()
+            .map(|job| !job.meta.expired_at(now))
+            .collect();
+        worker.retain_jobs(&keep);
+        let mut decisions = keep.into_iter();
+        policies.retain(|_| decisions.next().expect("one decision per policy"));
+        envelopes.retain(|job| !job.meta.expired_at(now));
+    }
+    let Some(first_envelope) = envelopes.first() else {
+        return Ok(ExecutionOutcome {
+            kind: WorkerResultKind::Expired,
+            duration_ms: 0,
+            job_count: 0,
+        });
+    };
     let queue = first_envelope.queue.clone();
     let info = ExecutionInfo {
+        result_tx,
         job: worker.job_name(),
         worker: worker.worker_name(),
         batch_size: envelopes.len(),
@@ -136,7 +161,15 @@ where
         .registry
         .batch_config(&first_envelope.job.name)
         .is_some();
-    let process_result = run_process(worker, job_contexts, first_envelope, is_batch).await;
+    let process_result = run_process(
+        worker,
+        job_contexts,
+        first_envelope,
+        is_batch,
+        timeout,
+        sentry_hub,
+    )
+    .await;
 
     let duration = start.elapsed();
     let duration_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
@@ -164,8 +197,14 @@ where
         );
     }
 
-    let (kind, job_count) =
-        finish_batch_result(config.as_ref(), process_result, envelopes, &policies, info).await;
+    let (kind, job_count) = finish_batch_result(
+        config.as_ref(),
+        process_result,
+        envelopes,
+        &mut policies,
+        info,
+    )
+    .await;
     Ok(ExecutionOutcome {
         kind,
         duration_ms,
@@ -176,6 +215,7 @@ where
 struct JobExecutionPolicy {
     max_retries: u32,
     retry_delay: Duration,
+    retry_at: Option<i64>,
 }
 
 fn execution_policy(
@@ -186,6 +226,7 @@ fn execution_policy(
     JobExecutionPolicy {
         max_retries: worker.max_retries(index),
         retry_delay: worker.retry_delay(index, envelope.meta.retries),
+        retry_at: None,
     }
 }
 
@@ -194,9 +235,17 @@ async fn run_process(
     job_contexts: Vec<JobContext>,
     envelope: &JobEnvelope,
     is_batch: bool,
+    timeout: std::thread::Result<Option<Duration>>,
+    sentry_hub: crate::failure::ExecutionSentryHub,
 ) -> ProcessResult {
-    let future = AssertUnwindSafe(process(worker, job_contexts, envelope, is_batch)).catch_unwind();
-    let (result, sentry_hub) = crate::failure::with_execution_sentry_hub(future).await;
+    let future = AssertUnwindSafe(async move {
+        match timeout {
+            Ok(limit) => process(worker, job_contexts, envelope, is_batch, limit).await,
+            Err(panic) => ExecutionResult::Panicked(panic_message(panic)),
+        }
+    })
+    .catch_unwind();
+    let result = sentry_hub.run(future).await;
     let result = result.unwrap_or_else(|panic| ExecutionResult::Panicked(panic_message(panic)));
     ProcessResult { result, sentry_hub }
 }
@@ -215,8 +264,8 @@ async fn finish_batch_result<DT>(
     config: &Runtime<DT>,
     process_result: ProcessResult,
     envelopes: &[JobEnvelope],
-    policies: &[JobExecutionPolicy],
-    info: ExecutionInfo,
+    policies: &mut [JobExecutionPolicy],
+    info: ExecutionInfo<'_>,
 ) -> (WorkerResultKind, usize)
 where
     DT: 'static,
@@ -274,14 +323,18 @@ where
             };
             let mut confirmed = succeeded;
             let mut failed = 0;
-            for ((envelope, policy), item) in envelopes.iter().zip(policies).zip(results.0.iter()) {
+            for ((envelope, policy), item) in envelopes
+                .iter()
+                .zip(policies.iter_mut())
+                .zip(results.0.iter())
+            {
                 let Err(error) = item else { continue };
                 match finish_error(
                     config,
                     error.as_ref(),
                     &sentry_hub,
                     std::slice::from_ref(envelope),
-                    std::slice::from_ref(policy),
+                    std::slice::from_mut(policy),
                     info,
                 )
                 .await
@@ -319,14 +372,8 @@ where
             );
 
             for (envelope, policy) in envelopes.iter().zip(policies.iter()) {
-                if let Err(error) = handle_err(
-                    config,
-                    &panic_msg,
-                    envelope,
-                    policy.retry_delay,
-                    policy.max_retries,
-                )
-                .await
+                if let Err(error) =
+                    handle_err(config, &panic_msg, envelope, policy, info.result_tx).await
                 {
                     config.fail(error);
                     break;
@@ -344,8 +391,8 @@ async fn finish_error<DT: 'static>(
     error: &(dyn std::error::Error + Send + Sync + 'static),
     sentry_hub: &crate::failure::ExecutionSentryHub,
     envelopes: &[JobEnvelope],
-    policies: &[JobExecutionPolicy],
-    info: ExecutionInfo,
+    policies: &mut [JobExecutionPolicy],
+    info: ExecutionInfo<'_>,
 ) -> Result<WorkerResultKind, OxanaError> {
     let control = job_control(error);
     if let Some(JobControl::Snooze(delay)) = control {
@@ -361,12 +408,19 @@ async fn finish_error<DT: 'static>(
             );
         }
         for envelope in envelopes {
-            config.storage.internal.snooze(&envelope.id, delay).await?;
+            if config.storage.internal.snooze(envelope, delay).await? {
+                WorkerResult::record_expiry(info.result_tx, envelope, 1).await;
+            }
         }
         return Ok(WorkerResultKind::Snoozed);
     }
     let terminal = control == Some(JobControl::Terminal);
 
+    if !terminal {
+        for (envelope, policy) in envelopes.iter().zip(policies.iter_mut()) {
+            policy.retry_delay = retry_delay(config, error, envelope, policy);
+        }
+    }
     let failure_metadata = failure_metadata(envelopes, policies, info, terminal);
     config.settings.report_failure(
         WorkerFailureReport {
@@ -406,14 +460,7 @@ async fn finish_error<DT: 'static>(
                 .kill(envelope, err_msg.clone())
                 .await?;
         } else {
-            handle_err(
-                config,
-                &err_msg,
-                envelope,
-                retry_delay(config, error, envelope, policy),
-                policy.max_retries,
-            )
-            .await?;
+            handle_err(config, &err_msg, envelope, policy, info.result_tx).await?;
         }
     }
     Ok(WorkerResultKind::Failed)
@@ -421,15 +468,20 @@ async fn finish_error<DT: 'static>(
 
 fn failure_metadata(
     envelopes: &[JobEnvelope],
-    policies: &[JobExecutionPolicy],
-    info: ExecutionInfo,
+    policies: &mut [JobExecutionPolicy],
+    info: ExecutionInfo<'_>,
     terminal: bool,
 ) -> WorkerFailureMetadata {
     let jobs = envelopes
         .iter()
         .zip(policies)
         .map(|(envelope, policy)| {
-            let will_retry = !terminal && envelope.meta.retries < policy.max_retries;
+            // The reporter can block. Persist exactly the time used for this decision.
+            policy.retry_at = (!terminal && envelope.meta.retries < policy.max_retries)
+                .then(|| crate::job_envelope::retry_at(policy.retry_delay));
+            let will_retry = policy
+                .retry_at
+                .is_some_and(|at| !envelope.meta.expired_at(at));
             FailedJobMetadata {
                 job_id: envelope.id.clone(),
                 args: envelope.job.args.clone(),
@@ -485,11 +537,12 @@ async fn process(
     #[cfg_attr(not(feature = "tracing-instrument"), allow(unused_variables))]
     envelope: &JobEnvelope,
     is_batch: bool,
+    timeout: Option<Duration>,
 ) -> ExecutionResult {
     #[cfg(feature = "tracing-instrument")]
     let span = tracing::Span::current();
 
-    let result = match process_with_timeout(worker, job_contexts, is_batch).await {
+    let result = match process_with_timeout(worker, job_contexts, is_batch, timeout).await {
         Ok(Some(results)) => {
             let success = results.0.iter().any(Result::is_ok)
                 && results.0.iter().all(|item| match item {
@@ -512,9 +565,10 @@ pub(crate) async fn process_with_timeout(
     worker: BoxedProcessable,
     job_contexts: Vec<JobContext>,
     is_batch: bool,
+    timeout: Option<Duration>,
 ) -> Result<Option<BatchResults>, BoxError> {
     let count = job_contexts.len();
-    let result = match worker.timeout().filter(|limit| !limit.is_zero()) {
+    let result = match timeout.filter(|limit| !limit.is_zero()) {
         None => worker.process(job_contexts).await,
         Some(limit) => tokio::time::timeout(limit, worker.process(job_contexts))
             .await
@@ -544,23 +598,27 @@ async fn handle_err<DT>(
     config: &Runtime<DT>,
     err_msg: &str,
     envelope: &JobEnvelope,
-    retry_delay: Duration,
-    max_retries: u32,
+    policy: &JobExecutionPolicy,
+    result_tx: &Sender<WorkerResult>,
 ) -> Result<(), OxanaError>
 where
     DT: 'static,
 {
-    if envelope.meta.retries < max_retries {
-        config
+    if let Some(at) = policy.retry_at {
+        if config
             .storage
             .internal
-            .retry_in(envelope.id.clone(), retry_delay, err_msg.to_string())
-            .await
+            .retry_at(envelope, at, err_msg.to_string())
+            .await?
+        {
+            WorkerResult::record_expiry(result_tx, envelope, 1).await;
+        }
+        Ok(())
     } else {
         tracing::error!(
             "Job {} failed after {} retries: {}",
             envelope.id,
-            max_retries,
+            policy.max_retries,
             err_msg
         );
         config

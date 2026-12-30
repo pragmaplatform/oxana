@@ -11,7 +11,8 @@ enum ProcessJobResult {
     Success,
     Failed,
     Missing,
-    Snoozed,
+    Snoozed { expired: bool },
+    Skipped { expired: usize },
 }
 
 #[derive(Default, Debug)]
@@ -21,6 +22,7 @@ pub struct DrainStats {
     pub succeeded: u64,
     pub failed: u64,
     pub missing: u64,
+    pub expired: u64,
 }
 
 /// Drains a queue of jobs.
@@ -112,7 +114,11 @@ where
             ProcessJobResult::Success => stats.succeeded += 1,
             ProcessJobResult::Failed => stats.failed += 1,
             ProcessJobResult::Missing => stats.missing += 1,
-            ProcessJobResult::Snoozed => {}
+            ProcessJobResult::Snoozed { expired } => stats.expired += u64::from(expired),
+            ProcessJobResult::Skipped { expired } => {
+                stats.expired += expired as u64;
+                continue;
+            }
         }
         stats.processed += 1;
     }
@@ -135,6 +141,10 @@ where
         None => return Ok(ProcessJobResult::Missing),
     };
 
+    if envelope.meta.expired() {
+        let expired = storage.internal.finish_expired(&[&envelope]).await?;
+        return Ok(ProcessJobResult::Skipped { expired });
+    }
     let job = config
         .registry
         .build(&envelope.job.name, envelope.job.args.clone(), &ctx)?;
@@ -151,7 +161,12 @@ where
     };
 
     let is_batch = config.registry.batch_config(&envelope.job.name).is_some();
-    let result = crate::executor::process_with_timeout(job, vec![job_ctx], is_batch).await;
+    let timeout = job.timeout();
+    if envelope.meta.expired() {
+        let expired = storage.internal.finish_expired(&[&envelope]).await?;
+        return Ok(ProcessJobResult::Skipped { expired });
+    }
+    let result = crate::executor::process_with_timeout(job, vec![job_ctx], is_batch, timeout).await;
     // A configured batch worker receives one item during drain.
     let job_result = match &result {
         Ok(None) => Ok(()),
@@ -171,13 +186,13 @@ where
         }
         Err(e) => {
             if let Some(JobControl::Snooze(delay)) = job_control(e.as_ref()) {
-                storage.internal.snooze(&envelope.id, delay).await?;
+                let expired = storage.internal.snooze(&envelope, delay).await?;
                 tracing::info!(
                     job_id = envelope.id,
                     delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
                     "Job snoozed"
                 );
-                return Ok(ProcessJobResult::Snoozed);
+                return Ok(ProcessJobResult::Snoozed { expired });
             }
             tracing::error!("Job failed: {}", e);
             storage

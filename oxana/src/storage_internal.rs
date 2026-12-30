@@ -971,14 +971,14 @@ impl StorageInternal {
     /// Reschedules a claimed job after `delay` with the same id and retry count.
     pub async fn snooze(
         &self,
-        job_id: &JobId,
+        job: &JobEnvelope,
         delay: std::time::Duration,
-    ) -> Result<(), OxanaError> {
+    ) -> Result<bool, OxanaError> {
         let run_at = chrono::TimeDelta::from_std(delay)
             .ok()
             .and_then(|delay| chrono::Utc::now().checked_add_signed(delay))
             .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC);
-        self.finish_claimed(job_id, &self.keys.schedule, "snooze", |envelope| {
+        self.finish_claimed(job, &self.keys.schedule, "snooze", |envelope| {
             let mut envelope = envelope.with_scheduled_at(run_at);
             envelope.meta.started_at = None;
             envelope
@@ -986,51 +986,71 @@ impl StorageInternal {
         .await
     }
 
-    pub async fn retry_in(
+    #[cfg(test)]
+    async fn retry_in(
         &self,
-        job_id: JobId,
+        job: &JobEnvelope,
         delay: Duration,
         error: String,
-    ) -> Result<(), OxanaError> {
-        let now = chrono::Utc::now().timestamp_micros();
-        let delay_us = i64::try_from(delay.as_micros()).unwrap_or(i64::MAX);
-        self.finish_claimed(&job_id, &self.keys.retry, "retry", |envelope| {
+    ) -> Result<bool, OxanaError> {
+        self.retry_at(job, crate::job_envelope::retry_at(delay), error)
+            .await
+    }
+
+    pub(crate) async fn retry_at(
+        &self,
+        job: &JobEnvelope,
+        run_at: i64,
+        error: String,
+    ) -> Result<bool, OxanaError> {
+        self.finish_claimed(job, &self.keys.retry, "retry", |envelope| {
             let mut envelope = envelope.with_retries_incremented(error.clone());
-            envelope.meta.scheduled_at = now.saturating_add(delay_us);
+            envelope.meta.scheduled_at = run_at;
             envelope
         })
         .await
     }
 
     pub async fn kill(&self, job: &JobEnvelope, error: String) -> Result<(), OxanaError> {
-        self.finish_claimed(&job.id, &self.keys.dead, "dead", |envelope| {
+        self.finish_claimed(job, &self.keys.dead, "dead", |envelope| {
             envelope.with_error(error.clone())
         })
         .await
+        .map(|_| ())
     }
 
+    // Returns true only for a confirmed deadline expiry.
     async fn finish_claimed(
         &self,
-        job_id: &JobId,
+        job: &JobEnvelope,
         destination: &str,
         action: &'static str,
         update: impl Fn(JobEnvelope) -> JobEnvelope,
-    ) -> Result<(), OxanaError> {
+    ) -> Result<bool, OxanaError> {
         static RESCHEDULE: std::sync::LazyLock<redis::Script> =
             std::sync::LazyLock::new(|| redis::Script::new(include_str!("retry_failed.lua")));
         static KILL: std::sync::LazyLock<redis::Script> =
             std::sync::LazyLock::new(|| redis::Script::new(include_str!("finish_dead.lua")));
         let mut redis = self.claimed_connection(action).await?;
         loop {
-            let (Some(raw), Some(current)) = self.transition_snapshot(&mut redis, job_id).await?
+            let (raw, current) = self.transition_snapshot(&mut redis, &job.id).await?;
+            let Some((raw, current)) = raw
+                .zip(current)
+                .filter(|(_, current)| current.meta.created_at == job.meta.created_at)
             else {
-                // Deletion can win on the initial read or after a checkpoint conflict.
+                // Deletion or ID reuse can win even after a checkpoint conflict.
                 let _: usize = redis
-                    .lrem(self.current_processing_queue(), 1, job_id)
+                    .lrem(self.current_processing_queue(), 1, &job.id)
                     .await?;
-                return Ok(());
+                return Ok(false);
             };
             let updated = update(current);
+            if destination != self.keys.dead && updated.meta.expired_at(updated.meta.scheduled_at) {
+                return Ok(self
+                    .acknowledge_expired(&mut redis, &[&updated], &mut [raw], action)
+                    .await?
+                    > 0);
+            }
             let (script, arg) = if destination == self.keys.dead {
                 (&*KILL, self.dead_job_limit.unwrap_or(0).to_string())
             } else {
@@ -1041,15 +1061,15 @@ impl StorageInternal {
                 .key(destination)
                 .key(self.current_processing_queue())
                 .key(&self.keys.cancellations)
-                .arg(job_id)
+                .arg(&job.id)
                 .arg(serde_json::to_string(&updated)?)
                 .arg(arg)
                 .arg(raw)
-                .arg(updated.meta.created_at)
+                .arg(job.meta.created_at)
                 .invoke_async(&mut *redis)
                 .await?;
             if !changed {
-                return Ok(());
+                return Ok(false);
             }
         }
     }
@@ -1400,13 +1420,7 @@ impl StorageInternal {
         &self,
         envelopes: impl IntoIterator<Item = &'a JobEnvelope>,
     ) -> Result<usize, OxanaError> {
-        static FINISH: std::sync::LazyLock<redis::Script> =
-            std::sync::LazyLock::new(|| redis::Script::new(include_str!("finish_success.lua")));
-        let mut invocation = FINISH.prepare_invoke();
-        invocation
-            .key(&self.keys.jobs)
-            .key(self.current_processing_queue())
-            .key(&self.keys.cancellations);
+        let mut invocation = self.acknowledgment(1);
         let mut count = 0;
         for envelope in envelopes {
             invocation.arg(&envelope.id);
@@ -1418,6 +1432,80 @@ impl StorageInternal {
         let mut redis = self.claimed_connection("acknowledge").await?;
         let _: () = invocation.invoke_async(&mut *redis).await?;
         Ok(count)
+    }
+
+    fn acknowledgment(&self, stride: u8) -> redis::ScriptInvocation<'static> {
+        static FINISH: std::sync::LazyLock<redis::Script> =
+            std::sync::LazyLock::new(|| redis::Script::new(include_str!("finish_success.lua")));
+        let mut invocation = FINISH.prepare_invoke();
+        invocation
+            .key(&self.keys.jobs)
+            .key(self.current_processing_queue())
+            .key(&self.keys.cancellations)
+            .arg(stride);
+        invocation
+    }
+
+    pub(crate) async fn finish_expired(
+        &self,
+        envelopes: &[&JobEnvelope],
+    ) -> Result<usize, OxanaError> {
+        let mut redis = self.claimed_connection("acknowledge").await?;
+        let mut snapshots = envelopes
+            .iter()
+            .map(serde_json::to_string)
+            .collect::<Result<Vec<_>, _>>()?;
+        self.acknowledge_expired(&mut redis, envelopes, &mut snapshots, "dispatch")
+            .await
+    }
+
+    async fn acknowledge_expired(
+        &self,
+        redis: &mut deadpool_redis::Connection,
+        envelopes: &[&JobEnvelope],
+        snapshots: &mut [String],
+        reason: &str,
+    ) -> Result<usize, OxanaError> {
+        let expired = loop {
+            let mut invocation = self.acknowledgment(3);
+            for (job, raw) in envelopes.iter().zip(snapshots.iter()) {
+                invocation.arg(&job.id).arg(job.meta.created_at).arg(raw);
+            }
+            if let Some(expired) = invocation
+                .invoke_async::<Option<Vec<usize>>>(&mut **redis)
+                .await?
+            {
+                break expired;
+            }
+            // A checkpoint or noncanonical JSON can change the bytes. Retry
+            // against the stored snapshot only for the same job generation.
+            for (job, snapshot) in envelopes.iter().zip(snapshots.iter_mut()) {
+                let (raw, current) = self.transition_snapshot(redis, &job.id).await?;
+                *snapshot = match (raw, current) {
+                    (Some(raw), Some(current))
+                        if current.meta.created_at == job.meta.created_at
+                            && current.meta.deadline_at == job.meta.deadline_at =>
+                    {
+                        raw
+                    }
+                    _ => String::new(),
+                };
+            }
+        };
+        for index in &expired {
+            if let Some(job) = envelopes.get(*index) {
+                tracing::info!(
+                    job_id = job.id,
+                    queue = job.queue,
+                    job = job.job.name,
+                    deadline_at = job.meta.deadline_at,
+                    scheduled_at = job.meta.scheduled_at,
+                    reason,
+                    "Job expired"
+                );
+            }
+        }
+        Ok(expired.len())
     }
 
     pub async fn enqueue_scheduled(&self, schedule_queue: &str) -> Result<usize, OxanaError> {
@@ -1574,6 +1662,9 @@ impl StorageInternal {
             }
             job.meta.started_at = None;
             job.meta.scheduled_at = chrono::Utc::now().timestamp_micros();
+            if job.meta.expired_at(job.meta.scheduled_at) {
+                continue;
+            }
             let moved: usize = REVIVE
                 .key(&self.keys.jobs)
                 .key(&self.keys.dead)
@@ -1768,6 +1859,7 @@ impl StorageInternal {
                 enqueued: enqueued_count_total,
                 processed: processed_count_total,
                 failed: failed_count_total,
+                expired: values.iter().map(|queue| queue.expired).sum(),
                 dead,
                 scheduled,
                 retries,
@@ -1966,6 +2058,7 @@ impl StorageInternal {
                 ("succeeded", queue_stats.succeeded),
                 ("panicked", queue_stats.panicked),
                 ("failed", queue_stats.failed),
+                ("expired", queue_stats.expired),
             ] {
                 if value > 0 {
                     pipe.hincr(&self.keys.stats, format!("{queue}:{stat_name}"), value);
@@ -2566,7 +2659,18 @@ impl StorageInternal {
             }
 
             let scheduled_at = next.timestamp_micros();
-            let (envelope, declared_unique) = cron_job.envelope(name, scheduled_at)?;
+            let (envelope, declared_unique) = match cron_job.envelope(name, scheduled_at) {
+                Err(OxanaError::InvalidDeadline) => {
+                    tracing::warn!(
+                        job = name,
+                        scheduled_at,
+                        "Skipping cron occurrence outside its deadline"
+                    );
+                    previous = Some(next);
+                    continue;
+                }
+                result => result?,
+            };
 
             let should_enqueue = if declared_unique {
                 let mut observed_existing_job = false;
@@ -2951,8 +3055,9 @@ mod tests {
                 storage.kill(&job, "failed".into()).await
             } else {
                 storage
-                    .retry_in(job.id.clone(), Duration::ZERO, "failed".into())
+                    .retry_in(&job, Duration::ZERO, "failed".into())
                     .await
+                    .map(|_| ())
             };
             assert!(result.is_err());
             assert_eq!(storage.get_job(&job.id).await?.unwrap().meta.retries, 0);
@@ -3379,6 +3484,9 @@ mod tests {
         expired_envelope1.meta.created_at =
             (chrono::Utc::now().timestamp() - JOB_EXPIRE_TIME - 1) * 1000000;
         expired_envelope1.meta.scheduled_at = expired_envelope1.meta.created_at;
+        // A later latest-start deadline does not extend ready-job retention.
+        expired_envelope1.meta.deadline_at =
+            Some(chrono::Utc::now().timestamp_micros() + 60_000_000);
         let mut expired_envelope2 = JobEnvelope::new(queue.clone(), TestJob {})?;
         expired_envelope2.meta.created_at =
             (chrono::Utc::now().timestamp() - JOB_EXPIRE_TIME - 1) * 1000000;
@@ -3876,6 +3984,7 @@ mod tests {
                 succeeded: 1,
                 panicked: 1,
                 failed: 2,
+                expired: 0,
             },
         );
         updates.insert(
@@ -3885,6 +3994,7 @@ mod tests {
                 succeeded: 2,
                 panicked: 0,
                 failed: 0,
+                expired: 0,
             },
         );
 
@@ -4153,6 +4263,7 @@ mod tests {
                 succeeded: 4,
                 panicked: 0,
                 failed: 2,
+                expired: 0,
             },
         );
         updates.insert(
@@ -4162,6 +4273,7 @@ mod tests {
                 succeeded: 4,
                 panicked: 0,
                 failed: 0,
+                expired: 0,
             },
         );
         updates.insert(
@@ -4171,6 +4283,7 @@ mod tests {
                 succeeded: 0,
                 panicked: 2,
                 failed: 2,
+                expired: 0,
             },
         );
         storage.flush_result_stats(&updates).await?;
@@ -4725,14 +4838,14 @@ mod tests {
         assert_eq!(storage.dequeue(&queue).await?, Some(envelope2.id.clone()));
         storage
             .retry_in(
-                envelope1.id.clone(),
+                &envelope1,
                 Duration::from_secs(3_600),
                 "first failed".to_string(),
             )
             .await?;
         storage
             .retry_in(
-                envelope2.id.clone(),
+                &envelope2,
                 Duration::from_secs(3_600),
                 "second failed".to_string(),
             )
@@ -4853,6 +4966,7 @@ mod tests {
                 on_conflict: None,
                 created_at: now,
                 scheduled_at: now,
+                deadline_at: None,
                 started_at: None,
                 state: None,
                 resurrect: true,
@@ -4898,6 +5012,7 @@ mod tests {
                 on_conflict: None,
                 created_at: now,
                 scheduled_at: now,
+                deadline_at: None,
                 started_at: None,
                 state: None,
                 resurrect: true,
@@ -4983,6 +5098,7 @@ mod tests {
                 on_conflict: Some(JobConflictStrategy::Replace),
                 created_at: now,
                 scheduled_at: now,
+                deadline_at: None,
                 started_at: None,
                 state: None,
                 resurrect: true,

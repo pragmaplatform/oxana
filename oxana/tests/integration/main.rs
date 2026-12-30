@@ -4,6 +4,7 @@ mod cancellation;
 mod claim_recovery;
 mod cron;
 mod dead;
+mod deadlines;
 mod drain;
 mod dynamic;
 mod enqueue_outcome;

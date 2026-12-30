@@ -222,7 +222,13 @@ async fn process_pending_job<DT>(
 where
     DT: 'static,
 {
-    let mut envelope = pending.envelope;
+    let envelope = pending.envelope;
+    if executor::expire_due(&config.storage, &result_tx, [&envelope])
+        .await?
+        .is_some()
+    {
+        return Ok(());
+    }
     let job = match config
         .registry
         .build(&envelope.job.name, envelope.job.args.clone(), &ctx)
@@ -241,9 +247,12 @@ where
         }
     };
 
-    let result = executor::run(Arc::clone(&config), job, &mut envelope).await?;
+    let mut envelopes = vec![envelope];
+    let result = executor::run_batch(config, job, &mut envelopes, &result_tx).await?;
     drop(pending.permit);
-    process_result(result_tx, result, vec![envelope]).await;
+    if result.job_count > 0 {
+        process_result(result_tx, result, envelopes).await;
+    }
 
     Ok(())
 }
@@ -457,6 +466,17 @@ async fn process_pending_batch<DT>(
 where
     DT: 'static,
 {
+    // Batch collection can outlast the deadline. Filter before deserialization
+    // so invalid indexes and typed jobs both refer to the surviving inputs.
+    while let Some(now) = executor::expire_due(
+        &config.storage,
+        &result_tx,
+        pending.iter().map(|job| &job.envelope),
+    )
+    .await?
+    {
+        pending.retain(|job| !job.envelope.meta.expired_at(now));
+    }
     let Some(first_job) = pending.first() else {
         return Ok(());
     };
@@ -520,7 +540,7 @@ where
         .into_iter()
         .map(|job| (job.envelope, job.permit))
         .unzip();
-    let outcome = executor::run_batch(Arc::clone(&config), job, &mut envelopes).await?;
+    let outcome = executor::run_batch(config, job, &mut envelopes, &result_tx).await?;
     drop(permits);
     if outcome.job_count > 0 {
         process_result(result_tx, outcome, envelopes).await;

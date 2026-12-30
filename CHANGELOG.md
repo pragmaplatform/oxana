@@ -6,8 +6,13 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Set a job’s latest start with `#[oxana(expires_after_ms = 300_000)]` or `#[oxana(deadline = Self::deadline)]`. Retries and snoozes retain the deadline. Expirations appear in queue stats and `oxana_jobs_expired_total`. Upgrade workers before enabling deadlines.
 - Batch workers can return [`BatchResults`](oxana/examples/batch_results.rs) to acknowledge, retry, end, or snooze individual jobs in input order. Existing whole-batch handlers keep their behavior.
 - Test job producers without Redis using `oxana::Enqueue` and `oxana::testing::EnqueueRecorder`. Inspect typed payloads, counts, queue keys and scheduled times.
+
+### Changed
+
+- `CronWorkerInfo` now carries a private job factory so manual dashboard runs honor deadlines. This breaks struct literals. Register the worker with `storage.runtime(()).worker::<MyWorker>()` and use the entry from `runtime.catalog().cron_workers` instead. Each manual run still gets a fresh ID, including for unique job types.
 
 ## [3.0.0-beta.3] - 2026-12-30
 

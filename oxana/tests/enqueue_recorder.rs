@@ -205,3 +205,70 @@ fn producers_support_send_futures() {
     let _ = check::<Storage>;
     check(&EnqueueRecorder::default());
 }
+
+#[cfg(feature = "macros")]
+#[tokio::test]
+async fn deadlines_are_fixed_at_enqueue_and_rejected_before_recording() -> TestResult {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    #[derive(Serialize, oxana::Job)]
+    #[oxana(expires_after_ms = 300_000)]
+    struct Relative;
+
+    #[derive(Serialize, oxana::Job)]
+    #[oxana(deadline = Self::deadline)]
+    struct Absolute(Option<chrono::DateTime<Utc>>);
+    impl Absolute {
+        fn deadline(&self) -> Option<chrono::DateTime<Utc>> {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+            self.0
+        }
+    }
+
+    #[derive(Serialize, oxana::Job)]
+    #[oxana(expires_after_ms = 18446744073709551615)]
+    struct Overflow;
+
+    let recorder = EnqueueRecorder::default();
+    let at = Utc::now() + chrono::Duration::minutes(1);
+    recorder
+        .enqueue_in(Mail(1), Relative, Duration::from_secs(30))
+        .await?;
+    recorder
+        .enqueue_list(Mail(1), [Absolute(Some(at)), Absolute(None)])
+        .await?;
+    assert_eq!(CALLS.load(Ordering::Relaxed), 2);
+    let jobs = recorder.envelopes();
+    assert_eq!(
+        jobs[0].meta.deadline_at,
+        Some(jobs[0].meta.created_at + 300_000_000)
+    );
+    assert_eq!(jobs[1].meta.deadline_at, Some(at.timestamp_micros()));
+    assert!(
+        serde_json::to_value(&jobs[2].meta)?
+            .get("deadline_at")
+            .is_none()
+    );
+    assert!(recorder.enqueue(Mail(1), Overflow).await.is_err());
+    assert!(
+        recorder
+            .enqueue_in(Mail(1), Relative, Duration::from_secs(300))
+            .await
+            .is_err()
+    );
+    assert!(
+        recorder
+            .enqueue_at(Mail(1), Absolute(Some(at)), at)
+            .await
+            .is_err()
+    );
+    assert!(
+        recorder
+            .enqueue_list(Mail(1), [Absolute(None), Absolute(Some(Utc::now()))])
+            .await
+            .is_err()
+    );
+    assert_eq!(recorder.envelopes().len(), 3);
+    Ok(())
+}

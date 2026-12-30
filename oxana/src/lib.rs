@@ -153,6 +153,7 @@ pub use registry::*;
 #[doc(hidden)]
 pub mod __private {
     pub use crate::worker::HandlerSignature;
+    pub use chrono;
     pub use serde_json;
 }
 

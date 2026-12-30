@@ -19,6 +19,7 @@ pub struct Stats {
     pub succeeded: u64,
     pub panicked: u64,
     pub failed: u64,
+    pub expired: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -43,6 +44,8 @@ pub(crate) enum WorkerResultKind {
     },
     /// Postponed by the worker with `Snooze`: neither a success nor a failure.
     Snoozed,
+    /// Acknowledged without dispatch or instead of another attempt.
+    Expired,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -51,12 +54,37 @@ pub(crate) struct QueueResultStats {
     pub(crate) succeeded: i64,
     pub(crate) panicked: i64,
     pub(crate) failed: i64,
+    pub(crate) expired: i64,
 }
 
 impl WorkerResult {
+    pub(crate) async fn record_expiry(
+        tx: &mpsc::Sender<Self>,
+        envelope: &crate::JobEnvelope,
+        count: usize,
+    ) {
+        if count > 0 {
+            let _ = tx
+                .send(Self {
+                    kind: WorkerResultKind::Expired,
+                    worker_name: envelope.job.name.clone(),
+                    queue: envelope.queue.clone(),
+                    execution_ms: 0,
+                    job_count: count as u64,
+                })
+                .await;
+        }
+    }
+
     pub(crate) fn counts(&self) -> Stats {
         let processed = self.job_count;
         let (succeeded, failed, panicked) = match self.kind {
+            WorkerResultKind::Expired => {
+                return Stats {
+                    expired: self.job_count,
+                    ..Stats::default()
+                };
+            }
             WorkerResultKind::Success => (processed, 0, 0),
             WorkerResultKind::Panicked => (0, processed, processed),
             WorkerResultKind::Failed => (0, processed, 0),
@@ -68,6 +96,7 @@ impl WorkerResult {
             succeeded,
             failed,
             panicked,
+            expired: 0,
         }
     }
 }
@@ -80,6 +109,7 @@ impl QueueResultStats {
         self.processed = add(self.processed, counts.processed);
         self.succeeded = add(self.succeeded, counts.succeeded);
         self.failed = add(self.failed, counts.failed);
+        self.expired = add(self.expired, counts.expired);
         self.panicked = add(self.panicked, counts.panicked);
     }
 }
@@ -114,7 +144,9 @@ where
             result = rx.recv() => {
                 match result {
                     Some(result) => {
-                        metrics.record(&result);
+                        if !matches!(result.kind, WorkerResultKind::Expired) {
+                            metrics.record(&result);
+                        }
                         update_stats(&config, Arc::clone(&stats), &mut pending_stats, &mut active_queues, &result).await?;
                     }
                     None => {
@@ -152,6 +184,7 @@ where
         stats.processed = stats.processed.saturating_add(counts.processed);
         stats.succeeded = stats.succeeded.saturating_add(counts.succeeded);
         stats.failed = stats.failed.saturating_add(counts.failed);
+        stats.expired = stats.expired.saturating_add(counts.expired);
         stats.panicked = stats.panicked.saturating_add(counts.panicked);
         stats.processed
     };

@@ -61,6 +61,11 @@ pub struct JobData {
     pub args: serde_json::Value,
 }
 
+pub(crate) fn retry_at(delay: std::time::Duration) -> i64 {
+    let delay_us = i64::try_from(delay.as_micros()).unwrap_or(i64::MAX);
+    Utc::now().timestamp_micros().saturating_add(delay_us)
+}
+
 fn default_resurrect() -> bool {
     true
 }
@@ -82,6 +87,8 @@ pub struct JobMeta {
     pub created_at: i64,
     #[serde(default)]
     pub scheduled_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deadline_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -128,7 +135,7 @@ impl JobEnvelope {
                 on_conflict: unique.then(|| job.on_conflict()),
                 resurrect,
                 throttle_cost: job.throttle_cost(),
-                ..JobMeta::new(id, Utc::now().timestamp_micros())
+                ..JobMeta::for_enqueue(id, &job, None)?
             },
         })
     }
@@ -138,7 +145,7 @@ impl JobEnvelope {
         job: T,
         scheduled_at: DateTime<Utc>,
     ) -> Result<Self, OxanaError> {
-        Ok(Self::new(queue, job)?.with_scheduled_at(scheduled_at))
+        Self::new(queue, job)?.schedule_initial(scheduled_at)
     }
 
     pub(crate) fn new_cron<T: Job + 'static>(
@@ -148,7 +155,6 @@ impl JobEnvelope {
         scheduled_at: i64,
         resurrect: bool,
     ) -> Result<(Self, bool), OxanaError> {
-        let now = chrono::Utc::now().timestamp_micros();
         let name = T::name().to_string();
         let on_conflict = job.on_conflict();
         if matches!(on_conflict, JobConflictStrategy::Replace) {
@@ -173,10 +179,9 @@ impl JobEnvelope {
                     unique: true,
                     alias_ids,
                     on_conflict: Some(on_conflict),
-                    scheduled_at: scheduled_at.max(now),
                     resurrect,
                     throttle_cost: job.throttle_cost(),
-                    ..JobMeta::new(id, now)
+                    ..JobMeta::for_enqueue(id, job, Some(scheduled_at))?
                 },
             },
             declared_unique,
@@ -188,7 +193,13 @@ impl JobEnvelope {
             .ok()
             .and_then(|delay| Utc::now().checked_add_signed(delay))
             .ok_or_else(|| OxanaError::ConfigError("Job delay is out of range".into()))?;
-        Ok(self.with_scheduled_at(time))
+        self.schedule_initial(time)
+    }
+
+    fn schedule_initial(self, scheduled_at: DateTime<Utc>) -> Result<Self, OxanaError> {
+        let job = self.with_scheduled_at(scheduled_at);
+        job.meta.validate_schedule()?;
+        Ok(job)
     }
 
     pub(crate) fn with_scheduled_at(mut self, scheduled_at: DateTime<Utc>) -> Self {
@@ -222,12 +233,58 @@ impl JobMeta {
             on_conflict: None,
             created_at,
             scheduled_at: created_at,
+            deadline_at: None,
             started_at: None,
             state: None,
             resurrect: true,
             error: None,
             throttle_cost: None,
         }
+    }
+
+    pub(crate) fn for_enqueue(
+        id: JobId,
+        job: &impl Job,
+        scheduled_at: Option<i64>,
+    ) -> Result<Self, OxanaError> {
+        let now = Utc::now();
+        let mut meta = Self::new(id, now.timestamp_micros());
+        if let Some(at) = scheduled_at {
+            meta.scheduled_at = at.max(meta.created_at);
+        }
+        meta.deadline_at = match (job.expires_after(), job.deadline()) {
+            (Some(_), Some(_)) => {
+                return Err(OxanaError::ConfigError(
+                    "expires_after and deadline are mutually exclusive".into(),
+                ));
+            }
+            (Some(delay), None) => Some(
+                chrono::TimeDelta::from_std(delay)
+                    .ok()
+                    .and_then(|delay| now.checked_add_signed(delay))
+                    .ok_or_else(|| OxanaError::ConfigError("Job deadline is out of range".into()))?
+                    .timestamp_micros(),
+            ),
+            (None, deadline) => deadline.map(|at| at.timestamp_micros()),
+        };
+        meta.validate_schedule()?;
+        Ok(meta)
+    }
+
+    pub(crate) fn validate_schedule(&self) -> Result<(), OxanaError> {
+        if self.expired_at(self.effective_scheduled_at_micros()) || self.expired() {
+            return Err(OxanaError::InvalidDeadline);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn expired_at(&self, at: i64) -> bool {
+        self.deadline_at.is_some_and(|deadline| at >= deadline)
+    }
+
+    pub(crate) fn expired(&self) -> bool {
+        self.deadline_at
+            .is_some_and(|deadline| Utc::now().timestamp_micros() >= deadline)
     }
 
     pub fn created_at_secs(&self) -> i64 {
@@ -281,6 +338,7 @@ mod tests {
             on_conflict: None,
             created_at: scheduled_at,
             scheduled_at,
+            deadline_at: None,
             started_at,
             state: None,
             resurrect: true,
@@ -386,6 +444,7 @@ mod tests {
                 on_conflict: None,
                 created_at: 1_000_000,
                 scheduled_at: 1_000_000,
+                deadline_at: None,
                 started_at: Some(2_000_000),
                 state: None,
                 resurrect: true,
@@ -418,6 +477,7 @@ mod tests {
                 on_conflict: None,
                 created_at: 1_000_000,
                 scheduled_at: 1_000_000,
+                deadline_at: None,
                 started_at: None,
                 state: None,
                 resurrect: true,
@@ -464,6 +524,28 @@ mod tests {
     }
 
     #[test]
+    fn cron_lookahead_must_fit_the_original_deadline() {
+        #[derive(Serialize)]
+        struct Cron;
+        impl Job for Cron {
+            fn expires_after(&self) -> Option<std::time::Duration> {
+                Some(std::time::Duration::from_secs(10))
+            }
+        }
+        let build = |at| JobEnvelope::new_cron("queue".into(), "id".into(), &Cron, at, true);
+        let now = Utc::now().timestamp_micros();
+        assert!(matches!(
+            build(now + 30_000_000),
+            Err(OxanaError::InvalidDeadline)
+        ));
+        let meta = build(now + 1_000_000).unwrap().0.meta;
+        let deadline = meta.created_at + 10_000_000;
+        assert_eq!(meta.deadline_at, Some(deadline));
+        assert!(!meta.expired_at(deadline - 1));
+        assert!(meta.expired_at(deadline));
+    }
+
+    #[test]
     fn cron_envelope_rejects_replace_conflict() {
         #[derive(Serialize)]
         struct ReplaceCronJob {}
@@ -507,5 +589,6 @@ mod tests {
             serde_json::from_str(json).expect("should deserialize without started_at");
         assert!(meta.started_at.is_none());
         assert!(meta.error.is_none());
+        assert!(meta.deadline_at.is_none());
     }
 }

@@ -210,8 +210,8 @@ Combine execution options in one attribute, for example `#[oxana::worker(max_ret
 | `#[oxana(throttle_cost = 2)]` - set per-job throttle cost | `#[oxana::worker(max_retries = 3)]` - set maximum retry attempts |
 | `#[oxana(on_demand)]` - expose the job in the web dashboard for manual enqueueing | `#[oxana::worker(retry_delay_secs = 5)]` or `retry_delay_ms = 500` - set a fixed retry delay |
 | `#[oxana(aliases("old::SendEmail", "mail.send"))]` - accept previous job names | `#[oxana::worker(timeout_ms = 5000)]` - limit each job or batch execution to five seconds |
-|  | `#[oxana::worker(cron(schedule = "*/5 * * * * *", queue = MyQueue))]` - schedule periodic jobs |
-|  | `#[oxana::worker(batch_size = 100, batch_timeout_ms = 500)]` - process jobs in batches |
+| `#[oxana(expires_after_ms = 300_000)]` - allow five minutes to start | `#[oxana::worker(cron(schedule = "*/5 * * * * *", queue = MyQueue))]` - schedule periodic jobs |
+| `#[oxana(deadline = Self::deadline)]` - set a UTC deadline per job | `#[oxana::worker(batch_size = 100, batch_timeout_ms = 500)]` - process jobs in batches |
 
 Workers accept the current job and worker type names automatically. Use aliases for older type paths or persisted names. New jobs and unique IDs always use `Job::name()`.
 
@@ -239,6 +239,32 @@ Each failed item gets its own failure report. A batch with any failure counts as
 Run the example with `REDIS_URL` set using `cargo run -p oxana --example batch_results`.
 
 Execution is unlimited by default. Set `timeout_ms`, use `timeout = Self::timeout` with a method returning `Option<Duration>`, or implement `Worker::timeout` manually to limit each attempt, excluding batch collection. To disable the timeout, set `timeout_ms = 0` or return `None` or `Some(Duration::ZERO)`. On timeout, Oxana drops the worker future and applies the usual retry policy. Blocking code and separately spawned tasks can continue past the limit.
+
+#### Latest-start deadlines
+
+Use `#[oxana(expires_after_ms = 300_000)]` on a job to give it five minutes from initial enqueue, including any scheduling delay. For an absolute deadline, use the following hook instead. Returning `None` leaves that job unrestricted.
+
+```rust
+#[derive(serde::Serialize, serde::Deserialize, oxana::Job)]
+#[oxana(deadline = Self::deadline)]
+struct DeliverOffer {
+    valid_until: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl DeliverOffer {
+    fn deadline(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        self.valid_until
+    }
+}
+```
+
+Manual `Job` implementations can override either `expires_after(&self) -> Option<Duration>` or `deadline(&self) -> Option<DateTime<Utc>>`. Oxana stores the result once in `JobMeta.deadline_at` as UTC Unix microseconds. The initial start must be strictly before the deadline. An impossible schedule returns `OxanaError::InvalidDeadline`, including for bulk submissions and the enqueue recorder. Cron builds occurrences ahead of time, so allow for `cron_lookahead` or the scheduler will skip occurrences outside the window.
+
+Workers check the deadline before each attempt, including after batch collection and during `drain`. Expired items are removed before the handler receives its batch. Supply `BatchResults` only for the items received. A running handler can finish after the deadline. Retries, snoozes and crash recovery keep the original deadline. A successful unique replacement uses the incoming deadline, while a skipped submission keeps the stored one.
+
+If the next start would be at or after the deadline, Oxana acknowledges the job without a dead letter or a failure report for expiry. Actual attempts still count, including failures and panics. The `expired` counters and `oxana_jobs_expired_total` track expiry separately. A job that expires before dispatch does not increase `processed` or count toward `exit_when_processed`.
+
+Expiry is checked lazily. Pending jobs can remain visible and hold their unique IDs until claimed. The separate seven-day ready-job retention rule still applies. Individual and bulk revive skip expired dead jobs, preserving their payloads and errors on the dead list. **Upgrade workers before enabling deadlines on producers.** Older payloads have no deadline. Older workers can ignore the field and drop it when rewriting a payload.
 
 #### Ending or postponing a job from the worker
 

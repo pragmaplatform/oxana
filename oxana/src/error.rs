@@ -7,6 +7,8 @@ pub enum OxanaError {
     JobTimeout(std::time::Duration),
     #[error("Generic error: {0}")]
     GenericError(String),
+    #[error("Job must be scheduled before its latest-start deadline")]
+    InvalidDeadline,
     #[error("Job not found")]
     JobNotFound,
     #[error("Json error: {0}")]

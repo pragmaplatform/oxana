@@ -30,6 +30,9 @@ pub struct StatsGlobal {
     pub processed: i64,
     /// Total number of jobs failed.
     pub failed: i64,
+    /// Jobs acknowledged because the latest start was missed or unreachable.
+    #[serde(default)]
+    pub expired: i64,
     /// Number of dead jobs.
     pub dead: usize,
     /// Number of scheduled jobs.
@@ -167,6 +170,9 @@ pub struct QueueStats {
     pub panicked: i64,
     /// Total number of jobs failed.
     pub failed: i64,
+    /// Jobs acknowledged because the latest start was missed or unreachable.
+    #[serde(default)]
+    pub expired: i64,
     /// Current latency in seconds.
     pub latency_s: f64,
     /// Historical rate estimates for this queue.
@@ -195,6 +201,9 @@ pub struct DynamicQueueStats {
     pub panicked: i64,
     /// Total number of jobs failed.
     pub failed: i64,
+    /// Jobs acknowledged because the latest start was missed or unreachable.
+    #[serde(default)]
+    pub expired: i64,
     /// Current latency in seconds.
     pub latency_s: f64,
     /// Historical rate estimates for this dynamic sub-queue.
@@ -212,6 +221,7 @@ impl DynamicQueueStats {
             succeeded: self.succeeded,
             panicked: self.panicked,
             failed: self.failed,
+            expired: self.expired,
             latency_s: self.latency_s,
             rate: self.rate,
             queues: Vec::new(),
