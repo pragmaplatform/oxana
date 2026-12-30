@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [3.0.0-beta.4] - 2026-12-30
+
 ### Added
 
 - Set a job’s latest start with `#[oxana(expires_after_ms = 300_000)]` or `#[oxana(deadline = Self::deadline)]`. Retries and snoozes retain the deadline. Expirations appear in queue stats and `oxana_jobs_expired_total`. Upgrade workers before enabling deadlines.
