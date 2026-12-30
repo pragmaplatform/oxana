@@ -64,7 +64,8 @@ pub struct FailedJobMetadata {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[non_exhaustive]
 pub struct WorkerFailureMetadata {
-    /// Metadata for every job affected by this execution failure.
+    /// Metadata for every job affected by this failure. Each failed item in
+    /// [`crate::BatchResults`] has its own report with one job.
     pub jobs: Vec<FailedJobMetadata>,
     /// The queue key from which the jobs were dequeued.
     pub queue: String,

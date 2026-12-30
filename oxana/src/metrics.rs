@@ -3,7 +3,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-use crate::result_collector::{WorkerResult, WorkerResultKind};
+use crate::result_collector::WorkerResult;
+#[cfg(test)]
+use crate::result_collector::WorkerResultKind;
 
 pub(crate) const METRICS_RETENTION_SECS: i64 = 24 * 60 * 60;
 pub(crate) const DEFAULT_METRIC_MINUTES: usize = 60;
@@ -131,7 +133,7 @@ pub struct JobMetricsTotals {
     pub panicked: u64,
     /// Successful worker executions. Batch workers count once per batch.
     pub successful_executions: u64,
-    /// Worker executions that failed or panicked. Batch workers count once per batch.
+    /// Worker executions that failed or panicked. Any failed item counts the batch once.
     pub failed_executions: u64,
     /// Panicked worker executions. Batch workers count once per batch.
     pub panicked_executions: u64,
@@ -209,7 +211,7 @@ pub struct JobMetricsPoint {
     pub panicked: u64,
     /// Successful worker executions. Batch workers count once per batch.
     pub successful_executions: u64,
-    /// Worker executions that failed or panicked. Batch workers count once per batch.
+    /// Worker executions that failed or panicked. Any failed item counts the batch once.
     pub failed_executions: u64,
     /// Panicked worker executions. Batch workers count once per batch.
     pub panicked_executions: u64,
@@ -352,41 +354,33 @@ impl JobMetricsBuffer {
             .entry((minute, result.queue.clone()))
             .or_default();
 
-        queue_metrics.processed = queue_metrics.processed.saturating_add(result.job_count);
+        let counts = result.counts();
+        queue_metrics.processed = queue_metrics.processed.saturating_add(counts.processed);
+        queue_metrics.succeeded = queue_metrics.succeeded.saturating_add(counts.succeeded);
+        queue_metrics.failed = queue_metrics.failed.saturating_add(counts.failed);
 
-        // Snoozes leave the queue, but are neither successes nor failures. Worker
-        // metrics derive successes from processed - failed, so omit them there.
-        if matches!(result.kind, WorkerResultKind::Snoozed) {
+        // Worker metrics exclude snoozes. A mixed batch still ran only once.
+        let completed = counts.succeeded.saturating_add(counts.failed);
+        if completed == 0 {
             return;
         }
-
         let identity = MetricIdentity::from_worker_result(result);
         let metrics = self.entries.entry((minute, identity)).or_default();
-        metrics.processed = metrics.processed.saturating_add(result.job_count);
-
-        match result.kind {
-            WorkerResultKind::Success => {
-                metrics.successful_executions = metrics.successful_executions.saturating_add(1);
-                metrics.execution_ms = metrics.execution_ms.saturating_add(result.execution_ms);
-                queue_metrics.succeeded = queue_metrics.succeeded.saturating_add(result.job_count);
-                let bucket = histogram_bucket_index(result.execution_ms);
-                if let Some(count) = metrics.histogram.get_mut(bucket) {
-                    *count = count.saturating_add(1);
-                }
-            }
-            WorkerResultKind::Panicked => {
-                metrics.failed = metrics.failed.saturating_add(result.job_count);
-                metrics.panicked = metrics.panicked.saturating_add(result.job_count);
-                metrics.failed_executions = metrics.failed_executions.saturating_add(1);
+        metrics.processed = metrics.processed.saturating_add(completed);
+        if counts.failed > 0 {
+            metrics.failed = metrics.failed.saturating_add(counts.failed);
+            metrics.failed_executions = metrics.failed_executions.saturating_add(1);
+            if counts.panicked > 0 {
+                metrics.panicked = metrics.panicked.saturating_add(counts.panicked);
                 metrics.panicked_executions = metrics.panicked_executions.saturating_add(1);
-                queue_metrics.failed = queue_metrics.failed.saturating_add(result.job_count);
             }
-            WorkerResultKind::Failed => {
-                metrics.failed = metrics.failed.saturating_add(result.job_count);
-                metrics.failed_executions = metrics.failed_executions.saturating_add(1);
-                queue_metrics.failed = queue_metrics.failed.saturating_add(result.job_count);
+        } else {
+            metrics.successful_executions = metrics.successful_executions.saturating_add(1);
+            metrics.execution_ms = metrics.execution_ms.saturating_add(result.execution_ms);
+            let bucket = histogram_bucket_index(result.execution_ms);
+            if let Some(count) = metrics.histogram.get_mut(bucket) {
+                *count = count.saturating_add(1);
             }
-            WorkerResultKind::Snoozed => {}
         }
     }
 
