@@ -50,7 +50,7 @@ async fn cleanup_preserves_claims_and_legacy_delayed_retries() -> TestResult {
     storage.dequeue(&job.queue).await?;
     assert_eq!(storage.cleanup().await?, 0);
     storage
-        .retry_in(job.id.clone(), Duration::from_secs(86400), "retry".into())
+        .retry_in(&job, Duration::from_secs(86400), "retry".into())
         .await?;
     let saved = storage.get_job(&job.id).await?.unwrap();
     let due: i64 = storage
@@ -99,7 +99,7 @@ async fn stale_worker_cannot_finish_another_process_claim() -> TestResult {
     storage.dequeue(&job.queue).await?;
     let stale = storage.for_new_process();
     stale
-        .retry_in(job.id.clone(), Duration::from_secs(1), "failed".into())
+        .retry_in(&job, Duration::from_secs(1), "failed".into())
         .await?;
     stale.kill(&job, "failed".into()).await?;
     stale.finish_with_success(&job).await?;
@@ -143,8 +143,9 @@ async fn failure_rechecks_concurrent_checkpoints_and_deletion() -> TestResult {
                 other.kill(&claimed, "failed".into()).await
             } else {
                 other
-                    .retry_in(claimed.id, Duration::from_secs(1), "failed".into())
+                    .retry_in(&claimed, Duration::from_secs(1), "failed".into())
                     .await
+                    .map(|_| ())
             }
         });
         tokio::time::timeout(Duration::from_secs(5), proxy.wait_until_paused()).await?;
@@ -319,6 +320,41 @@ async fn revival_preserves_latest_state_and_only_counts_moved_jobs() -> TestResu
 }
 
 #[tokio::test]
+async fn revival_leaves_expired_dead_entries_intact() -> TestResult {
+    let (storage, mut expired) = fixture().await?;
+    expired.meta.deadline_at = Some(expired.meta.created_at);
+    storage.update_job(&expired).await?;
+    storage.dequeue(&expired.queue).await?;
+    storage.kill(&expired, "original failure".into()).await?;
+    let selected = Some((
+        expired.id.as_str(),
+        expired.meta.created_at,
+        expired.meta.scheduled_at,
+    ));
+    assert_eq!(storage.revive_dead(selected).await?, 0);
+
+    let live = JobEnvelope::new(expired.queue.clone(), TransitionJob)?;
+    storage.enqueue(live.clone()).await?;
+    storage.dequeue(&live.queue).await?;
+    storage.kill(&live, "retryable".into()).await?;
+    assert_eq!(storage.revive_all_dead().await?, 1);
+    assert_eq!(storage.dequeue(&live.queue).await?, Some(live.id));
+    assert!(storage.get_job(&expired.id).await?.is_none());
+    let dead = storage
+        .list_dead(&QueueListOpts {
+            offset: 0,
+            count: 10,
+        })
+        .await?;
+    assert_eq!(dead.len(), 1);
+    let saved = dead.first().unwrap();
+    assert_eq!(saved.id, expired.id);
+    assert_eq!(saved.meta.error.as_deref(), Some("original failure"));
+    assert_eq!(saved.meta.deadline_at, expired.meta.deadline_at);
+    Ok(())
+}
+
+#[tokio::test]
 async fn interrupted_revival_leaves_remaining_jobs_visible() -> TestResult {
     let (storage, first) = fixture().await?;
     let second = JobEnvelope::new(first.queue.clone(), TransitionJob)?;
@@ -351,7 +387,7 @@ async fn regression_retry_missing_payload_releases_only_its_claim() -> TestResul
     let _: () = redis.hdel(&storage.keys.jobs, &envelope.id).await?;
 
     storage
-        .retry_in(envelope.id, Duration::ZERO, "failed".into())
+        .retry_in(&envelope, Duration::ZERO, "failed".into())
         .await?;
 
     assert_eq!(
@@ -378,7 +414,7 @@ async fn regression_missing_payload_claim_cleanup_errors_are_propagated() -> Tes
 
     assert!(
         through_proxy
-            .retry_in(envelope.id.clone(), Duration::ZERO, "failed".into())
+            .retry_in(&envelope, Duration::ZERO, "failed".into())
             .await
             .is_err()
     );
@@ -928,10 +964,12 @@ async fn cancellation_wins_before_heartbeat_or_recovery() -> TestResult {
             "success" => storage.finish_with_success(&job).await?,
             "retry" => {
                 storage
-                    .retry_in(job.id.clone(), Duration::from_secs(60), "failed".into())
+                    .retry_in(&job, Duration::from_secs(60), "failed".into())
                     .await?;
             }
-            "snooze" => storage.snooze(&job.id, Duration::from_secs(60)).await?,
+            "snooze" => {
+                storage.snooze(&job, Duration::from_secs(60)).await?;
+            }
             "dead" => storage.kill(&job, "failed".into()).await?,
             "throttle" => {
                 let throttle =
@@ -989,11 +1027,123 @@ async fn stale_cancellation_does_not_follow_a_reused_id() -> TestResult {
     storage.ping().await?;
     assert!(!token.is_cancelled());
     storage
-        .retry_in(job.id.clone(), Duration::from_secs(60), "failed".into())
+        .retry_in(&job, Duration::from_secs(60), "failed".into())
         .await?;
     assert_eq!(storage.retries_count().await?, 1);
     storage.delete_job(&job.id).await?;
     storage.cleanup().await?;
     assert!(!redis.exists::<_, bool>(&storage.keys.cancellations).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn deadline_ack_requires_ownership_and_cancellation_takes_precedence() -> TestResult {
+    for action in ["dispatch", "retry", "snooze"] {
+        let (storage, mut job) = fixture().await?;
+        job.meta.deadline_at = Some(job.meta.created_at + 1);
+        storage.update_job(&job).await?;
+        storage.dequeue(&job.queue).await?;
+        let peer = storage.for_new_process();
+        assert_eq!(peer.finish_expired(&[&job]).await?, 0);
+        assert!(peer.cancel_job(&job.id).await?);
+        match action {
+            "retry" => assert!(
+                !storage
+                    .retry_in(&job, Duration::MAX, "failed".into())
+                    .await?
+            ),
+            "snooze" => assert!(!storage.snooze(&job, Duration::MAX).await?),
+            _ => assert_eq!(storage.finish_expired(&[&job]).await?, 0),
+        }
+        assert_eq!(storage.jobs_count().await?, 0);
+        assert!(storage.currently_processing_job_ids().await?.is_empty());
+        assert!(
+            !storage
+                .connection()
+                .await?
+                .exists::<_, bool>(&storage.keys.cancellations)
+                .await?
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn stale_expiry_releases_only_the_old_claim_when_a_unique_id_is_reused() -> TestResult {
+    #[derive(serde::Serialize)]
+    struct Unique;
+    impl crate::Job for Unique {
+        fn unique_id(&self) -> Option<String> {
+            Some("same".into())
+        }
+    }
+
+    let storage = StorageInternal::new(redis_pool().await?, Some(random_string()));
+    let peer = storage.for_new_process();
+    let mut old = JobEnvelope::new(random_string(), Unique)?;
+    old.meta.deadline_at = Some(old.meta.created_at);
+    storage.enqueue(old.clone()).await?;
+    assert_eq!(storage.dequeue(&old.queue).await?, Some(old.id.clone()));
+
+    // While the original claim waits for its batch, a peer deletes and
+    // re-enqueues the same ID. Its new cancellation also belongs to the peer.
+    peer.delete_job(&old.id).await?;
+    let new = JobEnvelope::new(old.queue.clone(), Unique)?;
+    peer.enqueue(new.clone()).await?;
+    assert_eq!(peer.dequeue(&old.queue).await?, Some(old.id.clone()));
+    assert!(peer.cancel_job(&new.id).await?);
+
+    assert_eq!(storage.finish_expired(&[&old]).await?, 0);
+    assert!(storage.currently_processing_job_ids().await?.is_empty());
+    assert_eq!(
+        peer.currently_processing_job_ids().await?,
+        vec![new.id.clone()]
+    );
+    assert_eq!(
+        peer.get_job(&new.id).await?.unwrap().meta.created_at,
+        new.meta.created_at
+    );
+    let cancelled: i64 = peer
+        .connection()
+        .await?
+        .hget(&peer.keys.cancellations, &new.id)
+        .await?;
+    assert_eq!(cancelled, new.meta.created_at);
+    Ok(())
+}
+
+#[tokio::test]
+async fn stale_failure_cannot_reschedule_expire_or_kill_a_reused_id() -> TestResult {
+    for delay in [Duration::ZERO, Duration::from_secs(120)] {
+        for action in ["retry", "snooze", "dead"] {
+            let (storage, mut old) = fixture().await?;
+            old.meta.deadline_at = Some(old.meta.created_at + 60_000_000);
+            storage.update_job(&old).await?;
+            storage.dequeue(&old.queue).await?;
+
+            let peer = storage.for_new_process();
+            peer.delete_job(&old.id).await?;
+            let mut replacement = old.clone();
+            replacement.meta.created_at += 1;
+            replacement.meta.scheduled_at = replacement.meta.created_at;
+            peer.enqueue(replacement.clone()).await?;
+
+            match action {
+                "retry" => assert!(!storage.retry_in(&old, delay, "failed".into()).await?),
+                "snooze" => assert!(!storage.snooze(&old, delay).await?),
+                _ => storage.kill(&old, "failed".into()).await?,
+            }
+            assert!(storage.currently_processing_job_ids().await?.is_empty());
+            assert_eq!(storage.retries_count().await?, 0);
+            assert_eq!(storage.scheduled_count().await?, 0);
+            assert_eq!(storage.dead_count().await?, 0);
+            assert_eq!(peer.dequeue(&old.queue).await?, Some(old.id.clone()));
+            let saved = peer.get_job(&old.id).await?.unwrap();
+            assert_eq!(
+                serde_json::to_value(saved)?,
+                serde_json::to_value(replacement)?
+            );
+        }
+    }
     Ok(())
 }

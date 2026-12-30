@@ -28,11 +28,10 @@ async fn transition(
                 .await
         }
         Transition::Success => storage.finish_with_success(job).await,
-        Transition::Retry => {
-            storage
-                .retry_in(job.id.clone(), Duration::from_secs(60), "failed".into())
-                .await
-        }
+        Transition::Retry => storage
+            .retry_in(job, Duration::from_secs(60), "failed".into())
+            .await
+            .map(|_| ()),
         Transition::Dead => storage.kill(job, "failed".into()).await,
     }
 }

@@ -69,6 +69,7 @@ pub(super) fn aggregate_queue_stats(
                     "succeeded" => counts.succeeded += value,
                     "panicked" => counts.panicked += value,
                     "failed" => counts.failed += value,
+                    "expired" => counts.expired += value,
                     _ => {}
                 }
             }
@@ -98,6 +99,7 @@ pub(super) fn aggregate_queue_stats(
                 succeeded: 0,
                 panicked: 0,
                 failed: 0,
+                expired: 0,
                 latency_s: 0.0,
                 rate: QueueRateStats::default(),
                 queues: vec![],
@@ -106,6 +108,7 @@ pub(super) fn aggregate_queue_stats(
         parent.succeeded += counts.succeeded;
         parent.panicked += counts.panicked;
         parent.failed += counts.failed;
+        parent.expired += counts.expired;
 
         if let Some((_, suffix)) = queue.split_once('#') {
             parent.queues.push(DynamicQueueStats {
@@ -115,6 +118,7 @@ pub(super) fn aggregate_queue_stats(
                 succeeded: counts.succeeded,
                 panicked: counts.panicked,
                 failed: counts.failed,
+                expired: counts.expired,
                 latency_s: 0.0,
                 rate: QueueRateStats::default(),
             });
@@ -179,6 +183,7 @@ mod tests {
                 ("batch#north:succeeded", 3),
                 ("batch#north:panicked", 1),
                 ("batch#north:failed", 1),
+                ("batch#north:expired", 2),
                 ("batch#south:processed", 6),
                 ("batch#south:succeeded", 6),
                 ("tenant:jobs#a#b:processed", 7),
@@ -205,6 +210,7 @@ mod tests {
             ),
             (12, 9, 1, 1)
         );
+        assert_eq!(batch.expired, 2);
         assert_eq!(batch.queues.len(), 2);
         let north = batch
             .queues
@@ -221,6 +227,7 @@ mod tests {
             (4, 3, 1, 1)
         );
 
+        assert_eq!(north.expired, 2);
         let tenant = queue(&queues, "tenant:jobs");
         assert_eq!(tenant.processed, 7);
         assert_eq!(tenant.queues.len(), 1);

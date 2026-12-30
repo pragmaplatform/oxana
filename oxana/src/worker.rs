@@ -89,6 +89,17 @@ pub trait Job: Send + serde::Serialize {
         true
     }
 
+    /// Latest start relative to initial enqueue, including queue and scheduling delays.
+    /// Mutually exclusive with [`Job::deadline`].
+    fn expires_after(&self) -> Option<Duration> {
+        None
+    }
+
+    /// Absolute latest start (exclusive), evaluated once at enqueue.
+    fn deadline(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        None
+    }
+
     fn throttle_cost(&self) -> Option<u64> {
         None
     }
@@ -220,6 +231,8 @@ pub trait FromContext<T> {
 pub trait Processable: Send {
     async fn process(self: Box<Self>, contexts: Vec<JobContext>) -> Result<(), BoxError>;
     fn len(&self) -> usize;
+    // A single item is either dispatched intact or skipped entirely.
+    fn retain_jobs(&mut self, _keep: &[bool]) {}
     fn job_name(&self) -> &'static str;
     fn worker_name(&self) -> &'static str;
     fn timeout(&self) -> Option<std::time::Duration>;
@@ -346,6 +359,12 @@ where
             .process_batch(items)
             .await
             .map_err(convert_error)
+    }
+
+    fn retain_jobs(&mut self, keep: &[bool]) {
+        let mut keep = keep.iter();
+        self.jobs
+            .retain(|_| *keep.next().expect("one decision per job"));
     }
 
     fn len(&self) -> usize {

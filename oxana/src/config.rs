@@ -208,6 +208,7 @@ impl<DT> Config<DT> {
                 schedule: cron_job.schedule.clone(),
                 queue_key: cron_job.queue_key.clone(),
                 resurrect: cron_job.resurrect,
+                envelope_factory: cron_job.envelope_factory,
             })
             .collect();
         cron_workers.sort_by(|a, b| a.name.cmp(&b.name));

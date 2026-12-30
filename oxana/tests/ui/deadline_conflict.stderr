@@ -1,0 +1,5 @@
+error: expires_after_ms and deadline are mutually exclusive
+ --> tests/ui/deadline_conflict.rs:2:48
+  |
+2 | #[oxana(expires_after_ms = 300_000, deadline = Self::deadline)]
+  |                                                ^^^^^^^^^^^^^^

@@ -13,7 +13,7 @@ type JobBatchFactory<DT> =
 pub(crate) type JobEnvelopeFactory =
     fn(String, serde_json::Value) -> Result<JobEnvelope, OxanaError>;
 pub(crate) type CronEnvelopeFactory =
-    fn(String, String, i64, bool) -> Result<(JobEnvelope, bool), OxanaError>;
+    fn(String, String, Option<i64>, bool) -> Result<(JobEnvelope, bool), OxanaError>;
 
 #[derive(Clone)]
 pub(crate) struct OnDemandJobRegistration {
@@ -143,7 +143,7 @@ impl CronJob {
         (self.envelope_factory)(
             self.queue_key.clone(),
             format!("{name}-{scheduled_at}"),
-            scheduled_at,
+            Some(scheduled_at),
             self.resurrect,
         )
     }
@@ -210,7 +210,7 @@ where
 fn cron_envelope_factory<A>(
     queue: String,
     occurrence_id: String,
-    scheduled_at: i64,
+    scheduled_at: Option<i64>,
     resurrect: bool,
 ) -> Result<(JobEnvelope, bool), OxanaError>
 where
@@ -219,7 +219,24 @@ where
     let job: A = serde_json::from_value(serde_json::json!({})).map_err(|error| {
         OxanaError::JobFactoryError(format!("Failed to build job {}: {error}", A::name()))
     })?;
-    JobEnvelope::new_cron(queue, occurrence_id, &job, scheduled_at, resurrect)
+    if let Some(at) = scheduled_at {
+        return JobEnvelope::new_cron(queue, occurrence_id, &job, at, resurrect);
+    }
+    // A manual run has its own identity, even when scheduled runs are unique.
+    let mut meta = crate::JobMeta::for_enqueue(occurrence_id.clone(), &job, None)?;
+    meta.resurrect = resurrect;
+    Ok((
+        JobEnvelope {
+            id: occurrence_id,
+            queue,
+            job: crate::JobData {
+                name: A::name().into(),
+                args: serde_json::json!({}),
+            },
+            meta,
+        },
+        false,
+    ))
 }
 
 #[derive(Clone)]

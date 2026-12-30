@@ -732,6 +732,7 @@ impl Storage {
         &self,
         envelope: JobEnvelope,
     ) -> Result<EnqueueOutcome, OxanaError> {
+        envelope.meta.validate_schedule()?;
         self.internal.enqueue(envelope).await
     }
 
@@ -758,7 +759,7 @@ impl Storage {
     }
 
     /// Revives the selected dead entry once, preserving its job policy and saved state.
-    /// Returns false if the entry disappeared or the ID is already active.
+    /// Returns false if the entry disappeared, its deadline passed, or the ID is already active.
     /// Only the stored ID is checked. A job under a different name can still be active.
     pub async fn revive_dead_job(
         &self,
@@ -773,7 +774,8 @@ impl Storage {
             > 0)
     }
 
-    /// Moves all dead jobs back to their queues for immediate processing.
+    /// Moves eligible dead jobs back to their queues for immediate processing.
+    /// Expired entries remain on the dead list with their original errors.
     /// Like [`Self::revive_dead_job`], this checks only each entry's stored ID.
     ///
     /// # Returns

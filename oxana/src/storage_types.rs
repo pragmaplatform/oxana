@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::worker_registry::JobEnvelopeFactory;
+use crate::worker_registry::{CronEnvelopeFactory, JobEnvelopeFactory};
 use crate::{JobEnvelope, JobId, OxanaError};
 
 /// What happened during one enqueue attempt. A worker may already have
@@ -101,7 +101,7 @@ pub struct WorkerInfo {
     pub name: String,
 }
 
-/// Information about a registered cron worker.
+/// Information about a registered cron worker, obtained from [`crate::RuntimeBuilder::catalog`].
 #[derive(Debug, Clone)]
 pub struct CronWorkerInfo {
     /// The worker name (Rust type path).
@@ -112,4 +112,18 @@ pub struct CronWorkerInfo {
     pub queue_key: String,
     /// Whether jobs for this worker should be resurrected if a process dies.
     pub resurrect: bool,
+    pub(crate) envelope_factory: CronEnvelopeFactory,
+}
+
+impl CronWorkerInfo {
+    /// Build an immediate run from the registered cron job's default arguments.
+    pub fn enqueue_envelope(&self) -> Result<JobEnvelope, OxanaError> {
+        let (envelope, _) = (self.envelope_factory)(
+            self.queue_key.clone(),
+            uuid::Uuid::new_v4().to_string(),
+            None,
+            self.resurrect,
+        )?;
+        Ok(envelope)
+    }
 }

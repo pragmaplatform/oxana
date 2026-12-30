@@ -142,3 +142,63 @@ async fn single_job_panic_recovery_and_custom_reporting() -> TestResult {
 async fn batch_panic_recovery_and_custom_reporting() -> TestResult {
     verify_recovery::<2>().await
 }
+
+#[cfg(feature = "sentry")]
+#[test]
+fn timeout_hook_panic_is_reported_once_on_the_execution_hub() -> TestResult {
+    struct TimeoutPanic;
+
+    impl oxana::FromContext<()> for TimeoutPanic {
+        fn from_context(_: &oxana::Ctx<()>) -> Self {
+            Self
+        }
+    }
+
+    impl oxana::Worker for TimeoutPanic {
+        type Job = PanicJob;
+        type Error = std::io::Error;
+
+        fn timeout(&self) -> Option<Duration> {
+            sentry_core::configure_scope(|scope| scope.set_tag("hook", "timeout"));
+            panic!("timeout hook panicked");
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let storage = oxana::Storage::builder()
+        .namespace(uuid::Uuid::new_v4().to_string())
+        .build_from_redis_url(std::env::var("REDIS_URL")?)?;
+    rt.block_on(storage.enqueue(PanicQueue, PanicJob { retry: false }))?;
+    let runtime = storage
+        .runtime(())
+        .queue::<PanicQueue>()
+        .worker::<TimeoutPanic>()
+        .exit_when_processed(1);
+    let events = sentry_core::test::with_captured_events_options(
+        || {
+            let stats = rt.block_on(async {
+                tokio::time::timeout(Duration::from_secs(5), runtime.run())
+                    .await
+                    .unwrap()
+                    .unwrap()
+            });
+            assert_eq!(stats.panicked, 1);
+        },
+        sentry_core::ClientOptions::new()
+            .add_integration(sentry_panic::PanicIntegration::default()),
+    );
+    assert_eq!(events.len(), usize::from(cfg!(feature = "sentry-panic")));
+    if let Some(event) = events.first() {
+        assert_eq!(event.tags.get("hook").map(String::as_str), Some("timeout"));
+        assert_eq!(
+            event.tags.get("oxana.failure_kind").map(String::as_str),
+            Some("panic")
+        );
+        let exception = event.exception.first().unwrap();
+        assert_eq!(exception.value.as_deref(), Some("timeout hook panicked"));
+        assert!(exception.stacktrace.is_some());
+    }
+    Ok(())
+}

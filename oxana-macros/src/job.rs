@@ -21,6 +21,8 @@ struct OxanaJobArgs {
     resurrect: Option<bool>,
     resume: Option<bool>,
     throttle_cost: Option<ThrottleCost>,
+    expires_after_ms: Option<u64>,
+    deadline: Option<Path>,
     on_demand: Flag,
 }
 
@@ -206,6 +208,26 @@ pub fn expand_derive_job(input: DeriveInput) -> TokenStream {
         None => quote!(),
     };
 
+    let deadline = match (args.expires_after_ms, args.deadline) {
+        (Some(_), Some(path)) => {
+            abort!(path, "expires_after_ms and deadline are mutually exclusive")
+        }
+        (Some(ms), None) => quote! {
+            fn expires_after(&self) -> Option<::std::time::Duration> {
+                Some(::std::time::Duration::from_millis(#ms))
+            }
+        },
+        (None, Some(path)) => {
+            let func = crate::hook(&path, "deadline");
+            quote! {
+                fn deadline(&self) -> Option<oxana::__private::chrono::DateTime<oxana::__private::chrono::Utc>> {
+                    #func(self)
+                }
+            }
+        }
+        (None, None) => quote!(),
+    };
+
     let on_demand_args_template =
         expand_on_demand_args_template(&input, args.on_demand.is_present());
 
@@ -225,6 +247,8 @@ pub fn expand_derive_job(input: DeriveInput) -> TokenStream {
             #resume
 
             #throttle_cost
+
+            #deadline
 
             #on_demand_args_template
         }

@@ -110,6 +110,7 @@ impl PrometheusMetrics {
             ("jobs_total", "Total number of jobs (enqueued + scheduled)", stats.global.jobs as i64),
             ("enqueued_total", "Total number of jobs currently enqueued", stats.global.enqueued as i64),
             ("processed_total", "Total number of jobs processed", stats.global.processed),
+            ("jobs_expired_total", "Jobs that expired before their next start", stats.global.expired),
             ("failed_total", "Total number of jobs failed", stats.global.failed),
             ("dead_total", "Total number of dead jobs", stats.global.dead as i64),
             ("scheduled_total", "Total number of scheduled jobs", stats.global.scheduled as i64),
@@ -133,6 +134,7 @@ impl PrometheusMetrics {
             queue_succeeded: Gauge<i64, AtomicI64> = "queue_succeeded_total" => ("Total number of jobs succeeded per queue", queue.succeeded);
             queue_panicked: Gauge<i64, AtomicI64> = "queue_panicked_total" => ("Total number of jobs panicked per queue", queue.panicked);
             queue_failed: Gauge<i64, AtomicI64> = "queue_failed_total" => ("Total number of jobs failed per queue", queue.failed);
+            queue_expired: Gauge<i64, AtomicI64> = "queue_expired_total" => ("Total number of jobs that expired per queue", queue.expired);
             queue_latency: Gauge<f64, AtomicU64> = "queue_latency_seconds" => ("Current latency per queue in seconds", queue.latency_s);
         );
 
@@ -148,6 +150,7 @@ impl PrometheusMetrics {
             dynamic_queue_succeeded: Gauge<i64, AtomicI64> = "dynamic_queue_succeeded_total" => ("Total number of jobs succeeded per dynamic sub-queue", dynamic_queue.succeeded);
             dynamic_queue_panicked: Gauge<i64, AtomicI64> = "dynamic_queue_panicked_total" => ("Total number of jobs panicked per dynamic sub-queue", dynamic_queue.panicked);
             dynamic_queue_failed: Gauge<i64, AtomicI64> = "dynamic_queue_failed_total" => ("Total number of jobs failed per dynamic sub-queue", dynamic_queue.failed);
+            dynamic_queue_expired: Gauge<i64, AtomicI64> = "dynamic_queue_expired_total" => ("Total number of jobs that expired per dynamic sub-queue", dynamic_queue.expired);
             dynamic_queue_latency: Gauge<f64, AtomicU64> = "dynamic_queue_latency_seconds" => ("Current latency per dynamic sub-queue in seconds", dynamic_queue.latency_s);
         );
 
@@ -214,6 +217,7 @@ mod tests {
                 enqueued: 50,
                 processed: 200,
                 failed: 10,
+                expired: 7,
                 dead: 5,
                 scheduled: 30,
                 retries: 10,
@@ -235,6 +239,7 @@ mod tests {
                     succeeded: 140,
                     panicked: 2,
                     failed: 8,
+                    expired: 4,
                     latency_s: 1.5,
                     rate: QueueRateStats::default(),
                     queues: vec![],
@@ -246,6 +251,7 @@ mod tests {
                     succeeded: 48,
                     panicked: 0,
                     failed: 2,
+                    expired: 3,
                     latency_s: 0.5,
                     rate: QueueRateStats::default(),
                     queues: vec![DynamicQueueStats {
@@ -255,6 +261,7 @@ mod tests {
                         succeeded: 9,
                         panicked: 0,
                         failed: 1,
+                        expired: 3,
                         latency_s: 0.3,
                         rate: QueueRateStats::default(),
                     }],
@@ -293,6 +300,11 @@ mod tests {
         assert!(output.contains("oxana_enqueued_total"));
         assert!(output.contains("oxana_processed_total"));
         assert!(output.contains("oxana_failed_total"));
+        assert!(output.contains("oxana_jobs_expired_total 7"));
+        assert!(output.contains(r#"oxana_queue_expired_total{queue="default"} 4"#));
+        assert!(output.contains(
+            r#"oxana_dynamic_queue_expired_total{queue="priority",suffix="user_123"} 3"#
+        ));
         assert!(output.contains("oxana_dead_total"));
         assert!(output.contains("oxana_scheduled_total"));
         assert!(output.contains("oxana_retries_total"));

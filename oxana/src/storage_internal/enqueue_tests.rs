@@ -1118,7 +1118,7 @@ async fn claimed_alias_protects_all_matches_until_it_returns_to_retry() -> TestR
     assert_eq!(storage.enqueued_count(&replacement.queue).await?, 0);
 
     storage
-        .retry_in(claimed.id.clone(), Duration::from_secs(60), "retry".into())
+        .retry_in(&claimed, Duration::from_secs(60), "retry".into())
         .await?;
     assert_eq!(storage.retries_count().await?, 1);
     assert_eq!(

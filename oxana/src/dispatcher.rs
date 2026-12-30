@@ -161,6 +161,10 @@ async fn pop_queue_message_w_throttle(
             .get_claimed_job(&job_id)
             .await
             .map_err(PopError::Claim)?;
+        // Let the coordinator acknowledge expiry without spending a throttle slot.
+        if job.as_ref().is_some_and(|job| job.meta.expired()) {
+            return Ok(Some(job_id));
+        }
         let cost = job.as_ref().and_then(|job| job.meta.throttle_cost);
         let created_at = job.map_or(0, |job| job.meta.created_at);
         // A peer may have reserved capacity since preflight.
@@ -261,6 +265,39 @@ mod tests {
         assert_eq!(cleanup.await??, 0);
         assert!(storage.get_job(&job.id).await?.is_some());
         assert_eq!(peer.state().await?.requests, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn expired_claim_leaves_throttle_capacity_for_the_next_job() -> TestResult {
+        #[derive(serde::Serialize)]
+        struct Job;
+        impl crate::Job for Job {}
+
+        let queue = random_string();
+        let storage = super::StorageInternal::new(
+            crate::test_helper::redis_pool().await?,
+            Some(random_string()),
+        );
+        let mut expired = crate::JobEnvelope::new(queue.clone(), Job)?;
+        expired.meta.deadline_at = Some(expired.meta.created_at);
+        let live = crate::JobEnvelope::new(queue.clone(), Job)?;
+        storage.enqueue(expired.clone()).await?;
+        storage.enqueue(live.clone()).await?;
+        let throttle = super::QueueThrottle {
+            limit: 1,
+            window: Duration::from_secs(60),
+        };
+        let pop =
+            || super::pop_queue_message_w_throttle(&storage, &queue, &throttle, Duration::ZERO);
+        assert_eq!(pop().await.unwrap(), Some(expired.id.clone()));
+        assert_eq!(storage.finish_expired(&[&expired]).await?, 1);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), pop())
+                .await?
+                .unwrap(),
+            Some(live.id)
+        );
         Ok(())
     }
 
