@@ -1,9 +1,10 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use tokio::sync::{Mutex as TokioMutex, Notify};
 
 use crate::queue::{QueueRuntimeConfig, QueueState};
+use crate::write_batcher::WorkerWriteBatcher;
 
 pub struct QueueControlsMap {
     inner: TokioMutex<HashMap<String, Arc<QueueControl>>>,
@@ -38,6 +39,7 @@ impl QueueControlsMap {
 pub struct QueueControl {
     inner: Mutex<QueueControlState>,
     notify: Notify,
+    write_batcher: OnceLock<Arc<WorkerWriteBatcher>>,
 }
 
 struct QueueControlState {
@@ -48,6 +50,12 @@ struct QueueControlState {
 
 pub struct QueuePermit {
     control: Arc<QueueControl>,
+}
+
+impl QueuePermit {
+    pub(crate) fn write_batcher(&self) -> &Arc<WorkerWriteBatcher> {
+        self.control.write_batcher()
+    }
 }
 
 impl std::fmt::Debug for QueuePermit {
@@ -65,7 +73,13 @@ impl QueueControl {
                 queue_state: config.state,
             }),
             notify: Notify::new(),
+            write_batcher: OnceLock::new(),
         }
+    }
+
+    pub(crate) fn write_batcher(&self) -> &Arc<WorkerWriteBatcher> {
+        self.write_batcher
+            .get_or_init(|| Arc::new(WorkerWriteBatcher::new()))
     }
 
     pub async fn acquire(self: &Arc<Self>) -> QueuePermit {

@@ -152,6 +152,7 @@ fn start_jobs(
                 Ctx::new(Arc::clone(calls)),
                 tx,
                 pending.pop().unwrap(),
+                true,
             ),
         );
     } else {
@@ -502,5 +503,1074 @@ async fn partial_batch_stops_on_redis_error_and_recovers_only_unsettled_claims()
     storage.internal.resurrect(Duration::from_secs(5)).await?;
     assert!(processing_claims(&storage).await?.is_empty());
     assert_eq!(storage.internal.enqueued_count("connection_test").await?, 2);
+    Ok(())
+}
+
+fn start_single_jobs(
+    storage: Storage,
+    calls: &Arc<AtomicUsize>,
+    pending: Vec<PendingJob>,
+) -> Arc<Runtime<Arc<AtomicUsize>>> {
+    let runtime = Arc::new(Runtime::new(
+        storage,
+        Config::new().register_worker::<ConnectionWorker>(),
+        RuntimeSettings::new(),
+    ));
+    let (tx, _rx) = mpsc::channel(pending.len().max(1));
+    for job in pending {
+        spawn_queue_task(
+            Arc::clone(&runtime),
+            "single connection test",
+            process_pending_job(
+                Arc::clone(&runtime),
+                Ctx::new(Arc::clone(calls)),
+                tx.clone(),
+                job,
+                true,
+            ),
+        );
+    }
+    runtime.tasks.close();
+    runtime
+}
+
+#[derive(Clone)]
+struct StartObserverState {
+    storage: Storage,
+    started_observed: Arc<AtomicUsize>,
+    completed: Arc<AtomicUsize>,
+    all_entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+    target: usize,
+}
+
+struct StartObserverWorker(Ctx<StartObserverState>);
+
+impl FromContext<StartObserverState> for StartObserverWorker {
+    fn from_context(ctx: &crate::Ctx<StartObserverState>) -> Self {
+        Self(ctx.clone())
+    }
+}
+
+impl Worker for StartObserverWorker {
+    type Job = ConnectionJob;
+    type Error = std::io::Error;
+
+    async fn process(
+        &self,
+        _job: ConnectionJob,
+        ctx: &crate::JobContext,
+    ) -> Result<(), Self::Error> {
+        let stored = self
+            .0
+            .storage
+            .get_job(&ctx.meta.id)
+            .await
+            .map_err(std::io::Error::other)?
+            .expect("job must remain stored while handler runs");
+        assert!(
+            stored.meta.started_at.is_some(),
+            "started_at must be durably persisted in Redis before handler runs"
+        );
+        assert_eq!(stored.meta.started_at, ctx.meta.started_at);
+        if self.0.started_observed.fetch_add(1, Ordering::SeqCst) + 1 == self.0.target {
+            self.0.all_entered.notify_one();
+        }
+        self.0.release.notified().await;
+        self.0.completed.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn batched_single_workers_persist_start_before_handler_and_hold_permit_until_ack()
+-> TestResult {
+    dotenvy::from_filename(".env.test").ok();
+    let namespace = random_string();
+    let finish = deadpool_redis::redis::Script::new(include_str!("../finish_success.lua"));
+    let proxy = RedisProxy::pause_once(vec![
+        "EVALSHA".into(),
+        finish.get_hash().into(),
+        "3".into(),
+        format!("{namespace}:jobs"),
+    ])
+    .await?;
+    let storage = Storage::builder()
+        .namespace(&namespace)
+        .build_from_pool(proxy.pool.clone())?;
+    let observer_storage = Storage::builder()
+        .namespace(&namespace)
+        .build_from_pool(crate::test_helper::redis_pool().await?)?;
+    finish
+        .load_async(&mut *observer_storage.internal.connection().await?)
+        .await?;
+
+    let count = 4;
+    let (pending, controls) = claimed_jobs(&storage, count).await?;
+    let batcher = Arc::clone(pending.first().unwrap().permit.write_batcher());
+    let state = StartObserverState {
+        storage: observer_storage.clone(),
+        started_observed: Arc::new(AtomicUsize::new(0)),
+        completed: Arc::new(AtomicUsize::new(0)),
+        all_entered: Arc::new(tokio::sync::Notify::new()),
+        release: Arc::new(tokio::sync::Notify::new()),
+        target: count,
+    };
+    let runtime = Arc::new(Runtime::new(
+        storage.clone(),
+        Config::new().register_worker::<StartObserverWorker>(),
+        RuntimeSettings::new(),
+    ));
+    let (tx, _rx) = mpsc::channel(count);
+    for job in pending {
+        spawn_queue_task(
+            Arc::clone(&runtime),
+            "batched single invariant test",
+            process_pending_job(
+                Arc::clone(&runtime),
+                Ctx::new(state.clone()),
+                tx.clone(),
+                job,
+                true,
+            ),
+        );
+    }
+    runtime.tasks.close();
+
+    // Wait until all 4 handlers have observed started_at in Redis, then hold
+    // all pool slots so all 4 coalesce into ONE shared ack EVALSHA.
+    tokio::time::timeout(Duration::from_secs(3), state.all_entered.notified()).await?;
+    let max_size = proxy.pool.status().max_size;
+    let mut held = Vec::with_capacity(max_size);
+    for _ in 0..max_size {
+        held.push(proxy.pool.get().await?);
+    }
+    state.release.notify_waiters();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while batcher.open_ack_len() < count {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    drop(held);
+
+    // Wait until the shared 4-job ack EVALSHA is paused in RedisProxy.
+    tokio::time::timeout(Duration::from_secs(3), proxy.wait_until_paused()).await?;
+    // Every handler finished, yet ALL 4 permits remain held until the shared ack returns!
+    assert_eq!(state.completed.load(Ordering::SeqCst), count);
+    assert_eq!(controls.busy_count().await, count);
+
+    proxy.resume();
+    tokio::time::timeout(Duration::from_secs(3), runtime.tasks.wait()).await?;
+    assert!(runtime.take_shutdown_error().is_none());
+    assert_eq!(proxy.matching_request_count(), 1);
+    assert_eq!(controls.busy_count().await, 0);
+    assert!(processing_claims(&observer_storage).await?.is_empty());
+    assert_eq!(observer_storage.jobs_count().await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn batched_single_workers_disabled_retries_bypass_batching_for_single_attempt() -> TestResult
+{
+    dotenvy::from_filename(".env.test").ok();
+    let storage = Storage::builder()
+        .namespace(random_string())
+        .max_pool_size(1)
+        .timeouts(crate::StorageBuilderTimeouts::new(Duration::from_millis(
+            40,
+        )))
+        .claimed_connection_retries(None)
+        .build_from_redis_url(std::env::var("REDIS_URL")?)?;
+    let (mut pending, controls) = claimed_jobs(&storage, 2).await?;
+    let second = pending.pop().unwrap();
+    let first = pending.pop().unwrap();
+    let batcher = Arc::clone(first.permit.write_batcher());
+
+    let runtime = Arc::new(Runtime::new(
+        storage.clone(),
+        Config::new().register_worker::<ConnectionWorker>(),
+        RuntimeSettings::new(),
+    ));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (tx, _rx) = mpsc::channel(4);
+
+    // Saturate the 1-connection pool: worker 1 bypasses batching and fails its
+    // single 40ms checkout attempt without opening a cohort.
+    let held = storage.internal.connection().await?;
+    spawn_queue_task(
+        Arc::clone(&runtime),
+        "first disabled-retry worker",
+        process_pending_job(
+            Arc::clone(&runtime),
+            Ctx::new(Arc::clone(&calls)),
+            tx.clone(),
+            first,
+            true,
+        ),
+    );
+    tokio::time::timeout(Duration::from_secs(1), runtime.cancel_token.cancelled()).await?;
+    assert_eq!(batcher.open_start_len(), 0);
+    drop(held);
+
+    // Late worker 2 arrives after the pool frees and gets its own single attempt.
+    spawn_queue_task(
+        Arc::clone(&runtime),
+        "late disabled-retry worker",
+        process_pending_job(
+            Arc::clone(&runtime),
+            Ctx::new(Arc::clone(&calls)),
+            tx,
+            second,
+            true,
+        ),
+    );
+    runtime.tasks.close();
+    tokio::time::timeout(Duration::from_secs(1), runtime.tasks.wait()).await?;
+
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(controls.busy_count().await, 0);
+    assert!(matches!(
+        runtime.take_shutdown_error(),
+        Some(OxanaError::Pool(_))
+    ));
+    assert_eq!(processing_claims(&storage).await?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn batched_single_workers_coalesce_start_writes_in_redis() -> TestResult {
+    dotenvy::from_filename(".env.test").ok();
+    let namespace = random_string();
+    let proxy = RedisProxy::start(vec!["HMSET".into(), format!("{namespace}:jobs")], false).await?;
+    proxy.restore_reads();
+    let storage = Storage::builder()
+        .namespace(&namespace)
+        .build_from_pool(proxy.pool.clone())?;
+    let count = 16;
+    let (pending, controls) = claimed_jobs(&storage, count).await?;
+    let batcher = Arc::clone(pending.first().unwrap().permit.write_batcher());
+    // Saturate all pool slots so all 16 workers deterministically join ONE cohort
+    // while its flush task awaits checkout (zero sleeps).
+    let max_size = proxy.pool.status().max_size;
+    let mut held = Vec::with_capacity(max_size);
+    for _ in 0..max_size {
+        held.push(proxy.pool.get().await?);
+    }
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let runtime = start_single_jobs(storage.clone(), &calls, pending);
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while batcher.open_start_len() < count {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    assert_eq!(batcher.open_start_len(), count);
+    drop(held);
+
+    tokio::time::timeout(Duration::from_secs(3), runtime.tasks.wait()).await?;
+    assert!(runtime.take_shutdown_error().is_none());
+    assert_eq!(calls.load(Ordering::SeqCst), count);
+    assert_eq!(controls.busy_count().await, 0);
+    assert_eq!(storage.jobs_count().await?, 0);
+    assert_eq!(proxy.matching_request_count(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn batched_single_workers_lost_start_reply_is_not_replayed_and_keeps_claims() -> TestResult {
+    dotenvy::from_filename(".env.test").ok();
+    let namespace = random_string();
+    let proxy = RedisProxy::start(vec!["HMSET".into(), format!("{namespace}:jobs")], true).await?;
+    let storage = Storage::builder()
+        .namespace(&namespace)
+        .build_from_pool(proxy.pool.clone())?;
+    // Pre-enqueue and claim 4 jobs, then saturate all pool slots so all 4 workers
+    // deterministically coalesce into ONE HMSET before we release a connection.
+    let count = 4;
+    let (pending, controls) = claimed_jobs(&storage, count).await?;
+    let batcher = Arc::clone(pending.first().unwrap().permit.write_batcher());
+    let max_size = proxy.pool.status().max_size;
+    let mut held = Vec::with_capacity(max_size);
+    for _ in 0..max_size {
+        held.push(proxy.pool.get().await?);
+    }
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let runtime = start_single_jobs(storage.clone(), &calls, pending);
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while batcher.open_start_len() < count {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    drop(held);
+
+    tokio::time::timeout(Duration::from_secs(3), runtime.tasks.wait()).await?;
+    assert!(proxy.injected());
+    assert_eq!(proxy.matching_request_count(), 1);
+    assert!(runtime.cancel_token.is_cancelled());
+    assert!(runtime.take_shutdown_error().is_some());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(controls.busy_count().await, 0);
+    let claims = processing_claims(&storage).await?;
+    assert_eq!(claims.len(), count);
+    Ok(())
+}
+
+#[tokio::test]
+async fn batched_single_workers_lost_ack_reply_is_not_replayed_and_stops_runtime() -> TestResult {
+    dotenvy::from_filename(".env.test").ok();
+    let namespace = random_string();
+    let finish = deadpool_redis::redis::Script::new(include_str!("../finish_success.lua"));
+    finish
+        .load_async(&mut *crate::test_helper::redis_pool().await?.get().await?)
+        .await?;
+    let proxy = RedisProxy::start(
+        vec![
+            "EVALSHA".into(),
+            finish.get_hash().into(),
+            "3".into(),
+            format!("{namespace}:jobs"),
+        ],
+        true,
+    )
+    .await?;
+    let storage = Storage::builder()
+        .namespace(&namespace)
+        .build_from_pool(proxy.pool.clone())?;
+
+    #[derive(Clone)]
+    struct GateState {
+        entered: Arc<AtomicUsize>,
+        all_entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+        target: usize,
+    }
+    struct GateWorker(Ctx<GateState>);
+    impl FromContext<GateState> for GateWorker {
+        fn from_context(ctx: &Ctx<GateState>) -> Self {
+            Self(ctx.clone())
+        }
+    }
+    impl Worker for GateWorker {
+        type Job = ConnectionJob;
+        type Error = std::io::Error;
+        async fn process(
+            &self,
+            _: ConnectionJob,
+            _: &crate::JobContext,
+        ) -> Result<(), Self::Error> {
+            if self.0.entered.fetch_add(1, Ordering::SeqCst) + 1 == self.0.target {
+                self.0.all_entered.notify_one();
+            }
+            self.0.release.notified().await;
+            Ok(())
+        }
+    }
+
+    let count = 4;
+    let (pending, controls) = claimed_jobs(&storage, count).await?;
+    let batcher = Arc::clone(pending.first().unwrap().permit.write_batcher());
+    let gate = GateState {
+        entered: Arc::new(AtomicUsize::new(0)),
+        all_entered: Arc::new(tokio::sync::Notify::new()),
+        release: Arc::new(tokio::sync::Notify::new()),
+        target: count,
+    };
+    let runtime = Arc::new(Runtime::new(
+        storage.clone(),
+        Config::new().register_worker::<GateWorker>(),
+        RuntimeSettings::new(),
+    ));
+    let (tx, _rx) = mpsc::channel(count);
+    for job in pending {
+        spawn_queue_task(
+            Arc::clone(&runtime),
+            "lost ack test",
+            process_pending_job(
+                Arc::clone(&runtime),
+                Ctx::new(gate.clone()),
+                tx.clone(),
+                job,
+                true,
+            ),
+        );
+    }
+    runtime.tasks.close();
+
+    // Wait until all 4 handlers have started, hold all pool connections so all 4
+    // coalesce into ONE ack EVALSHA, then release!
+    tokio::time::timeout(Duration::from_secs(3), gate.all_entered.notified()).await?;
+    let max_size = proxy.pool.status().max_size;
+    let mut held = Vec::with_capacity(max_size);
+    for _ in 0..max_size {
+        held.push(proxy.pool.get().await?);
+    }
+    gate.release.notify_waiters();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while batcher.open_ack_len() < count {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    drop(held);
+
+    tokio::time::timeout(Duration::from_secs(3), runtime.tasks.wait()).await?;
+    assert!(proxy.injected());
+    assert_eq!(proxy.matching_request_count(), 1);
+    assert!(runtime.cancel_token.is_cancelled());
+    assert!(runtime.take_shutdown_error().is_some());
+    assert_eq!(controls.busy_count().await, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn batched_single_workers_sustained_outage_respects_absolute_checkout_deadline() -> TestResult
+{
+    let proxy = ConnectionProxy::new().await?;
+    let storage = Storage::builder()
+        .namespace(random_string())
+        .build_from_pool(proxy.pool.clone())?;
+    let count = 4;
+    let (pending, controls) = claimed_jobs(&storage, count).await?;
+    let ids: Vec<_> = pending.iter().map(|job| job.envelope.id.clone()).collect();
+    proxy.pause();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let start = tokio::time::Instant::now();
+    let runtime = start_single_jobs(storage.clone(), &calls, pending);
+
+    // All 4 workers were submitted together with a 2s checkout deadline;
+    // preserving absolute deadlines across fallback means all 4 finish in ~2s,
+    // NOT 4s or 8s.
+    tokio::time::timeout(Duration::from_secs(3), runtime.tasks.wait()).await?;
+    assert!(start.elapsed() >= Duration::from_secs(2));
+    assert!(runtime.cancel_token.is_cancelled());
+    let Some(OxanaError::Pool(error)) = runtime.take_shutdown_error() else {
+        panic!("expected concrete Pool error");
+    };
+    assert!(matches!(
+        error.downcast_ref::<deadpool_redis::PoolError>(),
+        Some(deadpool_redis::PoolError::Timeout(
+            deadpool_redis::TimeoutType::Create
+        ))
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(controls.busy_count().await, 0);
+
+    proxy.paused.store(false, Ordering::SeqCst);
+    let claims = processing_claims(&storage).await?;
+    assert_eq!(claims.len(), ids.len());
+    for id in ids {
+        assert!(claims.contains(&id));
+        let job = storage.get_job(&id).await?.unwrap();
+        assert!(job.meta.started_at.is_none());
+        assert_eq!(job.meta.retries, 0);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn batched_single_workers_late_ack_keeps_full_checkout_budget_after_leader_timeout()
+-> TestResult {
+    #[derive(Serialize, Deserialize)]
+    struct DelayedAckJob {
+        delay_ms: u64,
+    }
+    impl Job for DelayedAckJob {}
+
+    #[derive(Clone)]
+    struct DelayedAckState {
+        proxy: Arc<ConnectionProxy>,
+        both_started: Arc<AtomicUsize>,
+        ready_to_pause: Arc<tokio::sync::Notify>,
+        second_finished: Arc<tokio::sync::Notify>,
+    }
+
+    struct DelayedAckWorker(Ctx<DelayedAckState>);
+    impl FromContext<DelayedAckState> for DelayedAckWorker {
+        fn from_context(ctx: &Ctx<DelayedAckState>) -> Self {
+            Self(ctx.clone())
+        }
+    }
+    impl Worker for DelayedAckWorker {
+        type Job = DelayedAckJob;
+        type Error = std::io::Error;
+
+        async fn process(
+            &self,
+            job: DelayedAckJob,
+            _ctx: &crate::JobContext,
+        ) -> Result<(), Self::Error> {
+            if self.0.both_started.fetch_add(1, Ordering::SeqCst) + 1 == 2 {
+                self.0.ready_to_pause.notify_waiters();
+            }
+            if job.delay_ms == 0 {
+                while self.0.both_started.load(Ordering::SeqCst) < 2 {
+                    self.0.ready_to_pause.notified().await;
+                }
+                self.0.proxy.pause();
+            } else {
+                tokio::time::sleep(Duration::from_millis(job.delay_ms)).await;
+                self.0.second_finished.notify_one();
+            }
+            Ok(())
+        }
+    }
+
+    let proxy = Arc::new(ConnectionProxy::new().await?);
+    let storage = Storage::builder()
+        .namespace(random_string())
+        .build_from_pool(proxy.pool.clone())?;
+    let controls = QueueControlsMap::new();
+    let control = controls
+        .get_or_create("late_ack_queue".into(), QueueRuntimeConfig::new(2))
+        .await;
+    let first = JobEnvelope::new("late_ack_queue".into(), DelayedAckJob { delay_ms: 0 })?;
+    let second = JobEnvelope::new("late_ack_queue".into(), DelayedAckJob { delay_ms: 1500 })?;
+    for job in [&first, &second] {
+        storage.internal.enqueue(job.clone()).await?;
+        assert_eq!(
+            storage.internal.dequeue(&job.queue).await?,
+            Some(job.id.clone())
+        );
+    }
+
+    let state = DelayedAckState {
+        proxy: Arc::clone(&proxy),
+        both_started: Arc::new(AtomicUsize::new(0)),
+        ready_to_pause: Arc::new(tokio::sync::Notify::new()),
+        second_finished: Arc::new(tokio::sync::Notify::new()),
+    };
+    let runtime = Arc::new(Runtime::new(
+        storage.clone(),
+        Config::new().register_worker::<DelayedAckWorker>(),
+        RuntimeSettings::new(),
+    ));
+    let (tx, _rx) = mpsc::channel(4);
+    for envelope in [first.clone(), second.clone()] {
+        spawn_queue_task(
+            Arc::clone(&runtime),
+            "late ack worker",
+            process_pending_job(
+                Arc::clone(&runtime),
+                Ctx::new(state.clone()),
+                tx.clone(),
+                PendingJob {
+                    envelope,
+                    permit: control.acquire().await,
+                },
+                true,
+            ),
+        );
+    }
+    runtime.tasks.close();
+
+    // Wait until the late worker finishes its handler (~1.5s, while worker 1 is
+    // ~1.5s into its 2s ack checkout window).
+    tokio::time::timeout(Duration::from_secs(3), state.second_finished.notified()).await?;
+    // Wait until worker 1's 2s checkout deadline expires (signalled via cancel_token!),
+    // then restore Redis: worker 2 still has ~1.5s left on its own absolute deadline!
+    tokio::time::timeout(Duration::from_secs(2), runtime.cancel_token.cancelled()).await?;
+    proxy.paused.store(false, Ordering::SeqCst);
+
+    tokio::time::timeout(Duration::from_secs(3), runtime.tasks.wait()).await?;
+    assert!(matches!(
+        runtime.take_shutdown_error(),
+        Some(OxanaError::Pool(_))
+    ));
+    assert_eq!(controls.busy_count().await, 0);
+    assert!(storage.get_job(&second.id).await?.is_none());
+    assert!(storage.get_job(&first.id).await?.is_some());
+    assert_eq!(processing_claims(&storage).await?, vec![first.id]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn same_queue_stalled_response_does_not_block_other_jobs_on_same_queue() -> TestResult {
+    #[derive(Serialize)]
+    struct SameQueue;
+    impl crate::Queue for SameQueue {
+        fn to_config() -> crate::QueueConfig {
+            crate::QueueConfig::as_static("same_queue_stall").concurrency(2)
+        }
+    }
+
+    dotenvy::from_filename(".env.test").ok();
+    let namespace = random_string();
+    let observer = Storage::builder()
+        .namespace(&namespace)
+        .build_from_pool(crate::test_helper::redis_pool().await?)?;
+    let stalled_id = observer.enqueue(SameQueue, ConnectionJob).await?.into_id();
+    let proxy = RedisProxy::pause_once(vec![
+        "HMSET".into(),
+        format!("{namespace}:jobs"),
+        stalled_id.clone(),
+    ])
+    .await?;
+    let runtime_storage = Storage::builder()
+        .namespace(&namespace)
+        .build_from_pool(proxy.pool.clone())?;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+    let runtime = runtime_storage
+        .runtime(Arc::clone(&calls))
+        .queue::<SameQueue>()
+        .worker::<ConnectionWorker>()
+        .idle_poll_interval(Duration::from_millis(10))
+        .shutdown_on(async move {
+            let _ = shutdown_rx.await;
+            Ok(())
+        });
+    let runner = tokio::spawn(runtime.run());
+
+    // Wait until job 1's HMSET response is stalled in RedisProxy.
+    tokio::time::timeout(Duration::from_secs(3), proxy.wait_until_paused()).await?;
+
+    // Enqueue job 2 on the EXACT SAME queue: because open cohorts detach before
+    // sending Redis commands, job 2 must complete while job 1 is still stalled!
+    let fast_id = observer.enqueue(SameQueue, ConnectionJob).await?.into_id();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while observer.get_job(&fast_id).await.unwrap().is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    proxy.resume();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while observer.get_job(&stalled_id).await.unwrap().is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    let _ = shutdown_tx.send(());
+    let stats = tokio::time::timeout(Duration::from_secs(3), runner).await???;
+    assert_eq!(stats.processed, 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn dynamic_queue_instances_have_isolated_write_batchers() -> TestResult {
+    dotenvy::from_filename(".env.test").ok();
+    let namespace = random_string();
+    let observer = Storage::builder()
+        .namespace(&namespace)
+        .build_from_pool(crate::test_helper::redis_pool().await?)?;
+    // Pause recycle PING once so dyn_iso#alpha stays paused DURING checkout
+    // (while its open cohort is live!) while dyn_iso#beta uses another connection.
+    let proxy = RedisProxy::pause_once(vec!["PING".into()]).await?;
+    let storage = Storage::builder()
+        .namespace(&namespace)
+        .build_from_pool(proxy.pool.clone())?;
+
+    let alpha = JobEnvelope::new("dyn_iso#alpha".into(), ConnectionJob)?;
+    let beta = JobEnvelope::new("dyn_iso#beta".into(), ConnectionJob)?;
+    for job in [&alpha, &beta] {
+        observer.internal.enqueue(job.clone()).await?;
+    }
+    // Claim alpha on a fresh proxy connection (no recycle PING yet), leaving
+    // one idle connection in proxy.pool so alpha's start checkout hits PING.
+    assert_eq!(
+        storage.internal.dequeue(&alpha.queue).await?,
+        Some(alpha.id.clone())
+    );
+
+    let controls = QueueControlsMap::new();
+    let alpha_ctrl = controls
+        .get_or_create("dyn_iso#alpha".into(), QueueRuntimeConfig::new(2))
+        .await;
+    let beta_ctrl = controls
+        .get_or_create("dyn_iso#beta".into(), QueueRuntimeConfig::new(2))
+        .await;
+    let alpha_permit = alpha_ctrl.acquire().await;
+    let beta_permit = beta_ctrl.acquire().await;
+    let alpha_batcher = Arc::clone(alpha_permit.write_batcher());
+    let beta_batcher = Arc::clone(beta_permit.write_batcher());
+    assert!(!Arc::ptr_eq(&alpha_batcher, &beta_batcher));
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let runtime = Arc::new(Runtime::new(
+        storage.clone(),
+        Config::new().register_worker::<ConnectionWorker>(),
+        RuntimeSettings::new(),
+    ));
+    let (tx, _rx) = mpsc::channel(4);
+
+    // Start dyn_iso#alpha: its flush task pauses on recycle PING DURING checkout!
+    spawn_queue_task(
+        Arc::clone(&runtime),
+        "dyn alpha",
+        process_pending_job(
+            Arc::clone(&runtime),
+            Ctx::new(Arc::clone(&calls)),
+            tx.clone(),
+            PendingJob {
+                envelope: alpha.clone(),
+                permit: alpha_permit,
+            },
+            true,
+        ),
+    );
+    tokio::time::timeout(Duration::from_secs(3), proxy.wait_until_paused()).await?;
+    assert_eq!(alpha_batcher.open_start_len(), 1);
+
+    // Claim and start dyn_iso#beta WHILE dyn_iso#alpha is stuck in checkout:
+    // beta must finish completely without joining alpha's open cohort!
+    assert_eq!(
+        storage.internal.dequeue(&beta.queue).await?,
+        Some(beta.id.clone())
+    );
+    spawn_queue_task(
+        Arc::clone(&runtime),
+        "dyn beta",
+        process_pending_job(
+            Arc::clone(&runtime),
+            Ctx::new(Arc::clone(&calls)),
+            tx,
+            PendingJob {
+                envelope: beta.clone(),
+                permit: beta_permit,
+            },
+            true,
+        ),
+    );
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while observer.get_job(&beta.id).await.unwrap().is_some() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(alpha_batcher.open_start_len(), 1);
+    assert_eq!(beta_batcher.open_start_len(), 0);
+
+    proxy.resume();
+    runtime.tasks.close();
+    tokio::time::timeout(Duration::from_secs(3), runtime.tasks.wait()).await?;
+    assert!(runtime.take_shutdown_error().is_none());
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(observer.jobs_count().await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn stalled_queue_connection_does_not_block_other_queues() -> TestResult {
+    #[derive(Serialize)]
+    struct QueueA;
+    impl crate::Queue for QueueA {
+        fn to_config() -> crate::QueueConfig {
+            crate::QueueConfig::as_static("stall_a").concurrency(2)
+        }
+    }
+    #[derive(Serialize)]
+    struct QueueB;
+    impl crate::Queue for QueueB {
+        fn to_config() -> crate::QueueConfig {
+            crate::QueueConfig::as_static("stall_b").concurrency(2)
+        }
+    }
+
+    dotenvy::from_filename(".env.test").ok();
+    let namespace = random_string();
+    let observer = Storage::builder()
+        .namespace(&namespace)
+        .build_from_pool(crate::test_helper::redis_pool().await?)?;
+    let stalled_id = observer.enqueue(QueueA, ConnectionJob).await?.into_id();
+    let proxy = RedisProxy::pause_once(vec![
+        "HMSET".into(),
+        format!("{namespace}:jobs"),
+        stalled_id.clone(),
+    ])
+    .await?;
+    let runtime_storage = Storage::builder()
+        .namespace(&namespace)
+        .build_from_pool(proxy.pool.clone())?;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+    let runtime = runtime_storage
+        .runtime(Arc::clone(&calls))
+        .queue::<QueueA>()
+        .queue::<QueueB>()
+        .worker::<ConnectionWorker>()
+        .idle_poll_interval(Duration::from_millis(10))
+        .shutdown_on(async move {
+            let _ = shutdown_rx.await;
+            Ok(())
+        });
+    let runner = tokio::spawn(runtime.run());
+
+    // Wait until QueueA's start HMSET is stalled in the proxy.
+    tokio::time::timeout(Duration::from_secs(3), proxy.wait_until_paused()).await?;
+
+    // Now enqueue a job on QueueB: it must start, run, and durably acknowledge
+    // while QueueA's connection is still stalled!
+    let other_id = observer.enqueue(QueueB, ConnectionJob).await?.into_id();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while observer.get_job(&other_id).await.unwrap().is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // Unstall QueueA and shut down cleanly.
+    proxy.resume();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while observer.get_job(&stalled_id).await.unwrap().is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    let _ = shutdown_tx.send(());
+    let stats = tokio::time::timeout(Duration::from_secs(3), runner).await???;
+    assert_eq!(stats.processed, 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn singleton_registered_batch_worker_bypasses_individual_write_batcher() -> TestResult {
+    #[derive(Serialize, Deserialize)]
+    struct SingletonBatchJob;
+    impl Job for SingletonBatchJob {}
+
+    struct SingletonBatchWorker(Arc<AtomicUsize>);
+    impl FromContext<Arc<AtomicUsize>> for SingletonBatchWorker {
+        fn from_context(ctx: &Ctx<Arc<AtomicUsize>>) -> Self {
+            Self(Arc::clone(ctx))
+        }
+    }
+    impl Worker for SingletonBatchWorker {
+        type Job = SingletonBatchJob;
+        type Error = std::io::Error;
+
+        fn batch_config() -> Option<WorkerBatchConfig> {
+            Some(WorkerBatchConfig::new(2, Duration::from_millis(20)))
+        }
+
+        async fn process_batch(
+            &self,
+            jobs: Vec<BatchItem<SingletonBatchJob>>,
+        ) -> Result<(), Self::Error> {
+            self.0.fetch_add(jobs.len(), Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    dotenvy::from_filename(".env.test").ok();
+    let namespace = random_string();
+    let observer = Storage::builder()
+        .namespace(&namespace)
+        .build_from_pool(crate::test_helper::redis_pool().await?)?;
+    // Pause recycle PING once so the individual worker stays stuck DURING
+    // checkout with an open cohort on shared_singleton!
+    let proxy = RedisProxy::pause_once(vec!["PING".into()]).await?;
+    let storage = Storage::builder()
+        .namespace(&namespace)
+        .build_from_pool(proxy.pool.clone())?;
+
+    let single = JobEnvelope::new("shared_singleton".into(), ConnectionJob)?;
+    let batch = JobEnvelope::new("shared_singleton".into(), SingletonBatchJob)?;
+    for job in [&single, &batch] {
+        observer.internal.enqueue(job.clone()).await?;
+    }
+    // Claim single on a fresh proxy connection (no recycle PING yet), so
+    // single's start checkout hits recycle PING and pauses with an open cohort.
+    assert_eq!(
+        storage.internal.dequeue(&single.queue).await?,
+        Some(single.id.clone())
+    );
+
+    let controls = QueueControlsMap::new();
+    let control = controls
+        .get_or_create("shared_singleton".into(), QueueRuntimeConfig::new(4))
+        .await;
+    let single_permit = control.acquire().await;
+    let batch_permit = control.acquire().await;
+    let batcher = Arc::clone(single_permit.write_batcher());
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let runtime = Arc::new(Runtime::new(
+        storage.clone(),
+        Config::new()
+            .register_worker::<ConnectionWorker>()
+            .register_worker::<SingletonBatchWorker>(),
+        RuntimeSettings::new(),
+    ));
+    let (tx, _rx) = mpsc::channel(4);
+
+    // Individual worker opens a start cohort on shared_singleton and pauses in checkout.
+    spawn_queue_task(
+        Arc::clone(&runtime),
+        "single on shared queue",
+        process_pending_job(
+            Arc::clone(&runtime),
+            Ctx::new(Arc::clone(&calls)),
+            tx.clone(),
+            PendingJob {
+                envelope: single.clone(),
+                permit: single_permit,
+            },
+            true,
+        ),
+    );
+    tokio::time::timeout(Duration::from_secs(3), proxy.wait_until_paused()).await?;
+    assert_eq!(batcher.open_start_len(), 1);
+
+    // Claim and run a 1-item registered batch on the SAME QueueControl WHILE
+    // the individual worker's start cohort is open in checkout: it must NOT
+    // join the open cohort and must finish completely!
+    assert_eq!(
+        storage.internal.dequeue(&batch.queue).await?,
+        Some(batch.id.clone())
+    );
+    let mut singleton_batch = vec![PendingJob {
+        envelope: batch.clone(),
+        permit: batch_permit,
+    }];
+    spawn_batch(
+        Arc::clone(&runtime),
+        Ctx::new(Arc::clone(&calls)),
+        tx,
+        &mut singleton_batch,
+    );
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while observer.get_job(&batch.id).await.unwrap().is_some() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(batcher.open_start_len(), 1);
+
+    proxy.resume();
+    runtime.tasks.close();
+    tokio::time::timeout(Duration::from_secs(3), runtime.tasks.wait()).await?;
+    assert!(runtime.take_shutdown_error().is_none());
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(observer.jobs_count().await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn launcher_force_shutdown_timeout_stops_batched_single_workers_without_handoff() -> TestResult
+{
+    #[derive(Serialize)]
+    struct ForceQueue;
+    impl crate::Queue for ForceQueue {
+        fn to_config() -> crate::QueueConfig {
+            crate::QueueConfig::as_static("force_shutdown").concurrency(4)
+        }
+    }
+
+    dotenvy::from_filename(".env.test").ok();
+    let namespace = random_string();
+    let observer = Storage::builder()
+        .namespace(&namespace)
+        .build_from_pool(crate::test_helper::redis_pool().await?)?;
+    let count = 4;
+    let mut ids = Vec::new();
+    for _ in 0..count {
+        ids.push(observer.enqueue(ForceQueue, ConnectionJob).await?.into_id());
+    }
+
+    // Pause the first HMSET inside its tracked cohort flush task so shutdown
+    // must force-cancel the coordinator's JoinSet and tracked flush task.
+    let proxy = RedisProxy::pause_once(vec!["HMSET".into(), format!("{namespace}:jobs")]).await?;
+    let runtime_storage = Storage::builder()
+        .namespace(&namespace)
+        .build_from_pool(proxy.pool.clone())?;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+    let runtime = runtime_storage
+        .runtime(Arc::clone(&calls))
+        .high_throughput()
+        .queue::<ForceQueue>()
+        .worker::<ConnectionWorker>()
+        .shutdown_timeout(Duration::from_millis(150))
+        .shutdown_on(async move {
+            let _ = shutdown_rx.await;
+            Ok(())
+        });
+
+    let runner = tokio::spawn(runtime.run());
+    // Wait deterministically until the first HMSET is paused inside the tracked flush task.
+    tokio::time::timeout(Duration::from_secs(3), proxy.wait_until_paused()).await?;
+
+    let shutdown_started = tokio::time::Instant::now();
+    let _ = shutdown_tx.send(());
+    let result = tokio::time::timeout(Duration::from_secs(2), runner).await??;
+    let elapsed = shutdown_started.elapsed();
+    proxy.resume();
+
+    assert!(
+        matches!(result, Err(OxanaError::ShutdownTimeout)),
+        "expected ShutdownTimeout, got {result:?}"
+    );
+    assert!(
+        elapsed >= Duration::from_millis(140) && elapsed < Duration::from_secs(1),
+        "shutdown should respect the 150ms deadline without hanging, took {elapsed:?}"
+    );
+    // At least the paused job's claim remains intact for resurrection, and no
+    // task leaked (`launcher::run` asserts `tasks.is_empty()` and `Arc::strong_count == 1`).
+    assert!(!processing_claims(&observer).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn batched_single_workers_graceful_shutdown_drains_while_waiting_for_connection() -> TestResult
+{
+    let proxy = ConnectionProxy::new().await?;
+    let storage = Storage::builder()
+        .namespace(random_string())
+        .build_from_pool(proxy.pool.clone())?;
+    let count = 4;
+    let (pending, controls) = claimed_jobs(&storage, count).await?;
+    proxy.pause();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let runtime = start_single_jobs(storage.clone(), &calls, pending);
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!runtime.cancel_token.is_cancelled());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(controls.busy_count().await, count);
+    runtime.cancel_token.cancel();
+    proxy.paused.store(false, Ordering::SeqCst);
+
+    tokio::time::timeout(Duration::from_secs(3), runtime.tasks.wait()).await?;
+    assert!(runtime.take_shutdown_error().is_none());
+    assert_eq!(calls.load(Ordering::SeqCst), count);
+    assert_eq!(controls.busy_count().await, 0);
+    assert!(processing_claims(&storage).await?.is_empty());
+    assert_eq!(storage.jobs_count().await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn batched_single_workers_force_cancel_drops_retry_and_retains_claims() -> TestResult {
+    let proxy = ConnectionProxy::new().await?;
+    let storage = Storage::builder()
+        .namespace(random_string())
+        .build_from_pool(proxy.pool.clone())?;
+    let count = 4;
+    let (pending, controls) = claimed_jobs(&storage, count).await?;
+    proxy.pause();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let runtime = start_single_jobs(storage.clone(), &calls, pending);
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    runtime.force_cancel_token.cancel();
+    tokio::time::timeout(Duration::from_secs(1), runtime.tasks.wait()).await?;
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(controls.busy_count().await, 0);
+    proxy.paused.store(false, Ordering::SeqCst);
+    assert_eq!(processing_claims(&storage).await?.len(), count);
+    assert_eq!(storage.jobs_count().await?, count);
     Ok(())
 }
