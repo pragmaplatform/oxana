@@ -105,6 +105,7 @@ mod throttler;
 mod worker;
 mod worker_event;
 mod worker_registry;
+mod write_batcher;
 
 #[cfg(feature = "registry")]
 mod registry;

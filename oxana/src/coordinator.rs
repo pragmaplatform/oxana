@@ -71,6 +71,7 @@ where
                         ctx.clone(),
                         result_tx.clone(),
                         job,
+                        &queue_config,
                         &mut batchers,
                         &mut joinset,
                     )
@@ -129,6 +130,7 @@ async fn route_job<DT>(
     ctx: Ctx<DT>,
     result_tx: mpsc::Sender<WorkerResult>,
     job_event: WorkerJob,
+    queue_config: &QueueConfig,
     batchers: &mut HashMap<BatchKey, mpsc::Sender<PendingJob>>,
     joinset: &mut JoinSet<Result<(), OxanaError>>,
 ) -> Result<(), OxanaError>
@@ -145,11 +147,14 @@ where
         return Ok(());
     }
 
+    // Fixed concurrency 1 cannot overlap writes; keep the direct single-job path.
+    let coalesce_writes = !matches!(queue_config.concurrency, QueueConcurrency::Fixed(1));
     joinset.spawn(config.tasks.track_future(process_pending_job(
         Arc::clone(&config),
         ctx,
         result_tx,
         pending,
+        coalesce_writes,
     )));
 
     Ok(())
@@ -218,6 +223,7 @@ async fn process_pending_job<DT>(
     ctx: Ctx<DT>,
     result_tx: mpsc::Sender<WorkerResult>,
     pending: PendingJob,
+    coalesce_writes: bool,
 ) -> Result<(), OxanaError>
 where
     DT: 'static,
@@ -248,7 +254,9 @@ where
     };
 
     let mut envelopes = vec![envelope];
-    let result = executor::run_batch(config, job, &mut envelopes, &result_tx).await?;
+    let write_batcher = coalesce_writes.then(|| pending.permit.write_batcher().as_ref());
+    let result =
+        executor::run_batch(config, job, &mut envelopes, &result_tx, write_batcher).await?;
     drop(pending.permit);
     if result.job_count > 0 {
         process_result(result_tx, result, envelopes).await;
@@ -540,7 +548,7 @@ where
         .into_iter()
         .map(|job| (job.envelope, job.permit))
         .unzip();
-    let outcome = executor::run_batch(config, job, &mut envelopes, &result_tx).await?;
+    let outcome = executor::run_batch(config, job, &mut envelopes, &result_tx, None).await?;
     drop(permits);
     if outcome.job_count > 0 {
         process_result(result_tx, outcome, envelopes).await;
@@ -1007,7 +1015,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel(1);
         let result = match dispatch {
             InvalidDispatch::Single => {
-                process_pending_job(runtime, Ctx::new(()), tx, pending.pop().unwrap()).await
+                process_pending_job(runtime, Ctx::new(()), tx, pending.pop().unwrap(), false).await
             }
             InvalidDispatch::BatchFactory | InvalidDispatch::BatchItems => {
                 process_pending_batch(runtime, Ctx::new(()), tx, pending).await

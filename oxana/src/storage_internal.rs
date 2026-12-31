@@ -75,6 +75,22 @@ fn scan_prefix(prefix: &str) -> String {
     pattern
 }
 
+/// Matches the exact transient checkout failure policy in `claimed_connection_until`.
+pub(crate) fn is_transient_checkout_error(error: &OxanaError) -> bool {
+    match error {
+        OxanaError::Pool(err) => err
+            .downcast_ref::<deadpool_redis::PoolError>()
+            .is_some_and(|err| {
+                matches!(err, deadpool_redis::PoolError::Timeout(_))
+                    || matches!(err, deadpool_redis::PoolError::Backend(redis_err) if redis_err.is_io_error())
+            }),
+        OxanaError::Redis(err) => err
+            .downcast_ref::<redis::RedisError>()
+            .is_some_and(|err| err.is_timeout() || err.is_io_error()),
+        _ => false,
+    }
+}
+
 fn unix_timestamp_secs_f64() -> f64 {
     chrono::Utc::now().timestamp_millis() as f64 / 1000.0
 }
@@ -325,16 +341,13 @@ impl StorageInternal {
         pool.get().await.map_err(OxanaError::from)
     }
 
-    /// Retry acquisition only, before sending a claimed-job transition. Once a
-    /// command is sent its result may be ambiguous, so callers must not replay it.
-    /// The deadline includes the first attempt. It does not use the shared
-    /// failure counter, which successful heartbeats can reset.
-    async fn claimed_connection(
+    /// Computes this caller's absolute checkout retry deadline from submission
+    /// time, or `None` when claimed-connection retries are disabled.
+    pub(crate) fn claimed_connection_deadline(
         &self,
-        operation: &'static str,
-    ) -> Result<deadpool_redis::Connection, OxanaError> {
+    ) -> Result<Option<tokio::time::Instant>, OxanaError> {
         let Some(config) = self.claimed_connection_retries else {
-            return self.connection().await;
+            return Ok(None);
         };
         let retry_window = config.retry_window.unwrap_or_else(|| {
             let timeouts = self.pool.timeouts();
@@ -346,9 +359,32 @@ impl StorageInternal {
                 .saturating_mul(2)
                 .max(MIN_CLAIMED_CONNECTION_RETRY_WINDOW)
         });
-        let deadline = tokio::time::Instant::now()
+        tokio::time::Instant::now()
             .checked_add(retry_window)
-            .ok_or_else(|| OxanaError::ConfigError("pool retry deadline is out of range".into()))?;
+            .map(Some)
+            .ok_or_else(|| OxanaError::ConfigError("pool retry deadline is out of range".into()))
+    }
+
+    /// Retry acquisition only, before sending a claimed-job transition. Once a
+    /// command is sent its result may be ambiguous, so callers must not replay it.
+    /// The deadline includes the first attempt. It does not use the shared
+    /// failure counter, which successful heartbeats can reset.
+    pub(crate) async fn claimed_connection(
+        &self,
+        operation: &'static str,
+    ) -> Result<deadpool_redis::Connection, OxanaError> {
+        let deadline = self.claimed_connection_deadline()?;
+        self.claimed_connection_until(operation, deadline).await
+    }
+
+    pub(crate) async fn claimed_connection_until(
+        &self,
+        operation: &'static str,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<deadpool_redis::Connection, OxanaError> {
+        let (Some(config), Some(deadline)) = (self.claimed_connection_retries, deadline) else {
+            return self.connection().await;
+        };
         let mut result = tokio::time::timeout_at(deadline, self.pool.get())
             .await
             .map_err(|elapsed| {
@@ -1232,7 +1268,23 @@ impl StorageInternal {
             .collect::<Result<Vec<_>, OxanaError>>()?;
 
         let mut redis = self.claimed_connection("start").await?;
-        let _: () = redis.hset_multiple(&self.keys.jobs, &items).await?;
+        self.update_jobs_serialized_w_conn(&mut redis, &items).await
+    }
+
+    pub(crate) async fn update_jobs_serialized_w_conn<F, V>(
+        &self,
+        redis: &mut deadpool_redis::Connection,
+        items: &[(F, V)],
+    ) -> Result<(), OxanaError>
+    where
+        F: redis::ToRedisArgs + Send + Sync,
+        V: redis::ToRedisArgs + Send + Sync,
+    {
+        if items.is_empty() {
+            return Ok(());
+        }
+
+        let _: () = redis.hset_multiple(&self.keys.jobs, items).await?;
         Ok(())
     }
 
@@ -1420,12 +1472,42 @@ impl StorageInternal {
         &self,
         envelopes: impl IntoIterator<Item = &'a JobEnvelope>,
     ) -> Result<usize, OxanaError> {
+        let (invocation, count) =
+            self.success_acknowledgment(envelopes.into_iter().map(|envelope| envelope.id.as_str()));
+        self.invoke_success_acknowledgment(invocation, count).await
+    }
+
+    pub(crate) async fn finish_with_success_ids_w_conn<'a>(
+        &self,
+        redis: &mut deadpool_redis::Connection,
+        ids: impl IntoIterator<Item = &'a str>,
+    ) -> Result<usize, OxanaError> {
+        let (invocation, count) = self.success_acknowledgment(ids);
+        if count == 0 {
+            return Ok(0);
+        }
+        let _: () = invocation.invoke_async(&mut **redis).await?;
+        Ok(count)
+    }
+
+    fn success_acknowledgment<'a>(
+        &self,
+        ids: impl IntoIterator<Item = &'a str>,
+    ) -> (redis::ScriptInvocation<'static>, usize) {
         let mut invocation = self.acknowledgment(1);
         let mut count = 0;
-        for envelope in envelopes {
-            invocation.arg(&envelope.id);
+        for id in ids {
+            invocation.arg(id);
             count += 1;
         }
+        (invocation, count)
+    }
+
+    async fn invoke_success_acknowledgment(
+        &self,
+        invocation: redis::ScriptInvocation<'static>,
+        count: usize,
+    ) -> Result<usize, OxanaError> {
         if count == 0 {
             return Ok(0);
         }

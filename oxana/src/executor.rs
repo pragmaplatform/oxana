@@ -9,6 +9,7 @@ use crate::job_state::JobState;
 use crate::result_collector::{WorkerResult, WorkerResultKind};
 use crate::runtime::Runtime;
 use crate::worker::{BoxError, BoxedProcessable};
+use crate::write_batcher::WorkerWriteBatcher;
 use crate::{
     BatchResults, FailedJobMetadata, JobContext, OxanaError, WorkerFailure, WorkerFailureMetadata,
     WorkerFailureReport,
@@ -76,6 +77,7 @@ pub async fn run_batch<DT>(
     mut worker: BoxedProcessable,
     envelopes: &mut Vec<JobEnvelope>,
     result_tx: &Sender<WorkerResult>,
+    write_batcher: Option<&WorkerWriteBatcher>,
 ) -> Result<ExecutionOutcome, OxanaError>
 where
     DT: 'static,
@@ -100,11 +102,15 @@ where
         }
     }
 
-    config
-        .storage
-        .internal
-        .set_started_at_batch(envelopes)
-        .await?;
+    if let (Some(batcher), [envelope]) = (write_batcher, envelopes.as_mut_slice()) {
+        batcher.start(&config, envelope).await?;
+    } else {
+        config
+            .storage
+            .internal
+            .set_started_at_batch(envelopes)
+            .await?;
+    }
 
     // Resolve user code before the last check, preserving timeout hook panics
     // as attempt failures. Recheck after each potentially blocking expiry ACK.
@@ -198,11 +204,12 @@ where
     }
 
     let (kind, job_count) = finish_batch_result(
-        config.as_ref(),
+        &config,
         process_result,
         envelopes,
         &mut policies,
         info,
+        write_batcher,
     )
     .await;
     Ok(ExecutionOutcome {
@@ -261,11 +268,12 @@ fn panic_message(panic: Box<dyn std::any::Any + Send>) -> String {
 }
 
 async fn finish_batch_result<DT>(
-    config: &Runtime<DT>,
+    config: &Arc<Runtime<DT>>,
     process_result: ProcessResult,
     envelopes: &[JobEnvelope],
     policies: &mut [JobExecutionPolicy],
     info: ExecutionInfo<'_>,
+    write_batcher: Option<&WorkerWriteBatcher>,
 ) -> (WorkerResultKind, usize)
 where
     DT: 'static,
@@ -275,12 +283,17 @@ where
     // Stop the runtime before the coordinator releases any claim permits.
     let kind = match result {
         ExecutionResult::Success => {
-            if let Err(error) = config
-                .storage
-                .internal
-                .finish_with_success_batch(envelopes)
-                .await
-            {
+            let result = if let (Some(batcher), [envelope]) = (write_batcher, envelopes) {
+                batcher.ack(config, envelope.id.clone()).await
+            } else {
+                config
+                    .storage
+                    .internal
+                    .finish_with_success_batch(envelopes)
+                    .await
+                    .map(|_| ())
+            };
+            if let Err(error) = result {
                 config.fail(error);
             }
             WorkerResultKind::Success
