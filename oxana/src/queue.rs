@@ -167,6 +167,13 @@ impl QueueConfig {
         self
     }
 
+    /// Sets the delay between discovery passes for new and returning dynamic
+    /// queues (default 500 ms). Pickup also takes time to scan Redis and load
+    /// queue settings. Shorter delays increase scan frequency.
+    ///
+    /// # Panics
+    ///
+    /// Panics for a static queue or a zero interval.
     pub fn discovery_interval(mut self, interval: Duration) -> Self {
         let interval = require_non_zero_duration("discovery_interval", interval);
         match &mut self.kind {

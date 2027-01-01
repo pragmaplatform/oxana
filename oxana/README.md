@@ -324,7 +324,7 @@ Queue attributes:
 - `#[oxana(concurrency = 2)]` - Set a fixed concurrency limit
 - `#[oxana(concurrency = Dynamic(2))]` - Set a runtime-adjustable concurrency limit with default `2`
 - `#[oxana(throttle(window_ms = 2000, limit = 5))]` - Configure throttling
-- `#[oxana(discovery_interval_ms = 250)]` - Set how often new dynamic queues are discovered (dynamic queues only)
+- `#[oxana(discovery_interval_ms = 250)]` - Set the delay between discovery passes for new and returning dynamic queues (default 500 ms)
 
 ### Component Registry
 
@@ -466,7 +466,7 @@ Runtime configuration is done on the typed runtime builder, which allows you to:
 
 #### Throughput and idle pickup
 
-By default, an unthrottled dispatcher claims one job per fetch and waits 1 second after an empty poll. Each idle unthrottled queue, including each dynamic child, costs about 1 poll and 3 Redis commands per second per process with the default pool.
+By default, an unthrottled dispatcher claims one job per fetch and waits 1 second after an empty poll. With the default pool, that costs about 3 Redis commands per second per process for each dispatcher polling an empty queue. Static queues keep their dispatchers. Dynamic queues retire theirs once discovery finds the ready list gone and local work has finished.
 
 For sub-second polling on busy queues of short, idempotent jobs with recovery enabled, use the throughput preset.
 
@@ -477,9 +477,11 @@ let runtime = storage
     .high_throughput();
 ```
 
-The preset polls empty queues every 100 ms (about 30 Redis commands/s per idle unthrottled queue per process) and gradually increases fetches to 32 jobs as capacity allows. Throttled queues still claim singly. Larger fetches can give one process more of a burst and hold more payloads in memory.
+The preset shortens the empty poll delay to 100 ms (about 30 Redis commands/s per polling unthrottled dispatcher) and gradually increases fetches to 32 jobs as capacity allows. Throttled queues still claim singly. Larger fetches can give one process more of a burst and hold more payloads in memory.
 
-Shutdown drains running handlers. Unstarted claims can wait for recovery after a deploy or crash. **With `resurrect = false`, even unstarted claims can be discarded.** In that case prefer single claims. For faster pickup alone, use `.idle_poll_interval(std::time::Duration::from_millis(100))`. For larger fetches alone, use `.prefetch_limit(32)`. Either setter can also follow `.high_throughput()` to override that setting. Use `.redis_error_backoff(duration)` to control the wait after a tolerated Redis failure.
+**New and returning dynamic queues** wait for discovery, including when a retry or scheduled job becomes ready. Allow for `QueueConfig::discovery_interval` (500 ms by default) plus Redis scan and queue setup time. Neither `.high_throughput()` nor `.idle_poll_interval(...)` shortens discovery. For tight latest-start deadlines, account for this delay or tune the discovery interval. More frequent scans increase Redis work.
+
+Shutdown drains running handlers. Unstarted claims can wait for recovery after a deploy or crash. **With `resurrect = false`, even unstarted claims can be discarded.** In that case prefer single claims. For faster polling alone, use `.idle_poll_interval(std::time::Duration::from_millis(100))`. For larger fetches alone, use `.prefetch_limit(32)`. Either setter can also follow `.high_throughput()` to override that setting. Use `.redis_error_backoff(duration)` to control the wait after a tolerated Redis failure.
 
 #### Queue Selection
 

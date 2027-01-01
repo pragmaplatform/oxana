@@ -51,6 +51,43 @@ pub async fn test_dynamic() -> TestResult {
 }
 
 #[tokio::test]
+async fn retired_child_is_rediscovered_for_retries_and_scheduled_work() -> TestResult {
+    use crate::retry::{WorkerRedisSetWithRetry, WorkerRedisSetWithRetryJob};
+    use std::time::Duration;
+
+    let redis = setup();
+    let storage = oxana::Storage::builder()
+        .namespace(random_string())
+        .build_from_pool(redis.clone())?;
+    let job = || WorkerRedisSetWithRetryJob {
+        key: random_string(),
+        value_first: "first".into(),
+        value_second: "second".into(),
+    };
+    storage.enqueue(QueueDynamic(1), job()).await?;
+    storage
+        .enqueue_in(QueueDynamic(1), job(), Duration::from_millis(600))
+        .await?;
+    let runtime = storage
+        .runtime(WorkerState { redis })
+        .queue_with(
+            oxana::QueueConfig::as_dynamic("dynamic").discovery_interval(Duration::from_millis(20)),
+        )
+        .worker::<WorkerRedisSetWithRetry>()
+        .idle_poll_interval(Duration::from_secs(60))
+        .retry_delay_override(|_, _, _| Some(Duration::from_millis(200)))
+        .retry_poll_interval(Duration::from_millis(20))
+        .schedule_poll_interval(Duration::from_millis(20))
+        .exit_when_processed(4);
+    let stats = tokio::time::timeout(Duration::from_secs(5), runtime.run()).await??;
+    assert_eq!((stats.failed, stats.succeeded), (2, 2));
+    assert_eq!(storage.scheduled_count().await?, 0);
+    assert_eq!(storage.retries_count().await?, 0);
+    assert_eq!(storage.jobs_count().await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn idle_discovery_does_not_delay_shutdown() -> TestResult {
     use std::time::Duration;
     let storage = oxana::Storage::builder()

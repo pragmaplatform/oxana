@@ -20,6 +20,12 @@ enum PopError {
     Claim(OxanaError),
 }
 
+#[derive(Debug)]
+enum Pop {
+    Jobs(Vec<(JobId, Option<crate::JobEnvelope>)>),
+    Wait(Duration),
+}
+
 pub async fn run<DT>(
     config: Arc<Runtime<DT>>,
     queue_config: QueueConfig,
@@ -64,14 +70,24 @@ where
             // Stop heartbeating so all ambiguous claims can be recovered.
             Err(PopError::Claim(error)) => return Err(error),
         };
-        let Some(jobs) = config
+        let pop = config
             .storage
             .internal
             .track_redis_result(result, config.settings.redis_failure_tolerance)?
-        else {
-            drop(permits);
-            sleep(config.settings.redis_error_backoff).await;
-            continue;
+            .unwrap_or(Pop::Wait(config.settings.redis_error_backoff));
+        let jobs = match pop {
+            Pop::Jobs(jobs) => jobs,
+            Pop::Wait(delay) => {
+                // Sleeps must not keep an otherwise idle child alive. Never
+                // race retirement against an outstanding Redis claim.
+                drop(permits);
+                limit = 1;
+                tokio::select! {
+                    _ = config.cancel_token.cancelled() => break,
+                    _ = queue_control.retired.cancelled() => break,
+                    _ = sleep(delay) => continue,
+                }
+            }
         };
         // Grow only on a full fetch. Sparse queues should not issue a large
         // pipeline of empty LMOVEs after every isolated job.
@@ -107,6 +123,7 @@ async fn acquire_while_running(
     tokio::select! {
         biased;
         _ = cancel_token.cancelled() => None,
+        _ = queue_control.retired.cancelled() => None,
         permit = queue_control.acquire() => Some(permit),
     }
 }
@@ -118,29 +135,28 @@ async fn pop_queue_messages(
     idle_poll_interval: Duration,
     throttled_queue_fallback_wait: Duration,
     limit: usize,
-) -> Result<Vec<(JobId, Option<crate::JobEnvelope>)>, PopError> {
+) -> Result<Pop, PopError> {
     if let Some(throttle) = &queue_config.throttle {
-        let id = pop_queue_message_w_throttle(
+        return pop_queue_message_w_throttle(
             storage,
             queue_key,
             throttle,
             throttled_queue_fallback_wait,
         )
-        .await?;
-        return Ok(id.into_iter().map(|id| (id, None)).collect());
+        .await;
     }
     if limit > 1 {
         let mut redis = storage.connection().await.map_err(PopError::BeforeClaim)?;
         return storage
             .dequeue_many_w_conn(&mut redis, queue_key, limit)
             .await
+            .map(Pop::Jobs)
             .map_err(PopError::Claim);
     }
-    let job_id = claim_job(storage, queue_key).await?;
-    if job_id.is_none() {
-        sleep(idle_poll_interval).await;
-    }
-    Ok(job_id.into_iter().map(|id| (id, None)).collect())
+    Ok(match claim_job(storage, queue_key).await? {
+        Some(id) => Pop::Jobs(vec![(id, None)]),
+        None => Pop::Wait(idle_poll_interval),
+    })
 }
 
 async fn pop_queue_message_w_throttle(
@@ -148,7 +164,7 @@ async fn pop_queue_message_w_throttle(
     queue_key: &str,
     throttle: &QueueThrottle,
     fallback_wait: Duration,
-) -> Result<Option<JobId>, PopError> {
+) -> Result<Pop, PopError> {
     let pool = storage.pool();
     let throttler = Throttler::new(pool, queue_key, throttle.limit, throttle.window_ms());
 
@@ -163,7 +179,7 @@ async fn pop_queue_message_w_throttle(
             .map_err(PopError::Claim)?;
         // Let the coordinator acknowledge expiry without spending a throttle slot.
         if job.as_ref().is_some_and(|job| job.meta.expired()) {
-            return Ok(Some(job_id));
+            return Ok(Pop::Jobs(vec![(job_id, None)]));
         }
         let cost = job.as_ref().and_then(|job| job.meta.throttle_cost);
         let created_at = job.map_or(0, |job| job.meta.created_at);
@@ -173,7 +189,7 @@ async fn pop_queue_message_w_throttle(
             .await
             .map_err(PopError::Claim)?;
         if state.is_allowed {
-            return Ok(Some(job_id));
+            return Ok(Pop::Jobs(vec![(job_id, None)]));
         }
         tracing::trace!(
             queue_key,
@@ -186,8 +202,7 @@ async fn pop_queue_message_w_throttle(
         .throttled_for
         .and_then(|ms| u64::try_from(ms).ok())
         .map_or(fallback_wait, Duration::from_millis);
-    sleep(wait).await;
-    Ok(None)
+    Ok(Pop::Wait(wait))
 }
 
 async fn claim_job(storage: &StorageInternal, queue_key: &str) -> Result<Option<JobId>, PopError> {
@@ -206,7 +221,7 @@ mod tests {
     use testresult::TestResult;
     use tokio::sync::mpsc;
 
-    use super::{acquire_while_running, run};
+    use super::{Pop, acquire_while_running, run};
     use crate::config::{Config, RuntimeSettings};
     use crate::runtime::Runtime;
     use crate::semaphores_map::QueueControlsMap;
@@ -251,15 +266,12 @@ mod tests {
         let peer = super::Throttler::new(storage.pool(), &queue, 1, 60000);
         assert!(peer.consume(None).await?.is_allowed);
         proxy.resume();
-        let returned = async {
-            while storage.enqueued_count(&queue).await.unwrap() == 0 {
-                tokio::task::yield_now().await;
-            }
-        };
-        tokio::select! {
-            result = &mut pop => panic!("unexpected dispatch {result:?}"),
-            result = tokio::time::timeout(Duration::from_secs(5), returned) => result?,
-        }
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(5), pop)
+                .await?
+                .unwrap(),
+            Pop::Wait(_)
+        ));
         assert_eq!(storage.dequeue(&queue).await?, Some(job.id.clone()));
         scan.resume();
         assert_eq!(cleanup.await??, 0);
@@ -288,15 +300,21 @@ mod tests {
             limit: 1,
             window: Duration::from_secs(60),
         };
-        let pop =
-            || super::pop_queue_message_w_throttle(&storage, &queue, &throttle, Duration::ZERO);
-        assert_eq!(pop().await.unwrap(), Some(expired.id.clone()));
+        let pop = async || {
+            let Pop::Jobs(jobs) =
+                super::pop_queue_message_w_throttle(&storage, &queue, &throttle, Duration::ZERO)
+                    .await
+                    .unwrap()
+            else {
+                panic!("expected a claim without waiting for throttle capacity");
+            };
+            jobs.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+        };
+        assert_eq!(pop().await, [expired.id.clone()]);
         assert_eq!(storage.finish_expired(&[&expired]).await?, 1);
         assert_eq!(
-            tokio::time::timeout(Duration::from_secs(1), pop())
-                .await?
-                .unwrap(),
-            Some(live.id)
+            tokio::time::timeout(Duration::from_secs(1), pop()).await?,
+            [live.id]
         );
         Ok(())
     }
@@ -320,7 +338,7 @@ mod tests {
         let job = super::pop_queue_message_w_throttle(&storage, &queue, &throttle, Duration::ZERO)
             .await
             .unwrap();
-        assert!(job.is_none());
+        assert!(matches!(job, Pop::Wait(_)));
         assert_eq!(redis.llen::<_, usize>(processing).await?, 0);
         assert_eq!(redis.llen::<_, usize>(ready).await?, 0);
         let peer = super::Throttler::new(storage.pool(), &queue, 1, 60000);
@@ -332,10 +350,9 @@ mod tests {
     async fn cancelled_dispatcher_does_not_acquire_available_capacity() {
         let cancel_token = tokio_util::sync::CancellationToken::new();
         cancel_token.cancel();
-        let queue_controls = QueueControlsMap::new();
-        let queue_control = queue_controls
-            .get_or_create("queue".to_string(), QueueRuntimeConfig::new(1))
-            .await;
+        let mut queue_controls = QueueControlsMap::new();
+        let queue_control =
+            queue_controls.get_or_create("queue".to_string(), QueueRuntimeConfig::new(1));
 
         let permit = acquire_while_running(&cancel_token, &queue_control).await;
 
@@ -363,10 +380,8 @@ mod tests {
         let mut settings = RuntimeSettings::new();
         settings.redis_error_backoff = Duration::from_millis(10);
         let runtime = Arc::new(Runtime::new(storage.clone(), Config::<()>::new(), settings));
-        let controls = QueueControlsMap::new();
-        let control = controls
-            .get_or_create(queue.clone(), QueueRuntimeConfig::new(1))
-            .await;
+        let mut controls = QueueControlsMap::new();
+        let control = controls.get_or_create(queue.clone(), QueueRuntimeConfig::new(1));
         let (job_tx, mut job_rx) = mpsc::channel(1);
         let held_connection = storage.internal.connection().await?;
         let mut tasks = tokio::task::JoinSet::new();
@@ -394,7 +409,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(2), tasks.join_next())
             .await?
             .unwrap()??;
-        assert_eq!(controls.busy_count().await, 0);
+        assert_eq!(controls.busy_count(), 0);
         Ok(())
     }
 
@@ -433,10 +448,8 @@ mod tests {
             let mut settings = RuntimeSettings::new();
             settings.prefetch_limit = limit;
             let runtime = Arc::new(Runtime::new(storage.clone(), Config::<()>::new(), settings));
-            let controls = QueueControlsMap::new();
-            let control = controls
-                .get_or_create(queue.clone(), QueueRuntimeConfig::new(4))
-                .await;
+            let mut controls = QueueControlsMap::new();
+            let control = controls.get_or_create(queue.clone(), QueueRuntimeConfig::new(4));
             let (tx, mut rx) = mpsc::channel(8);
             let task = tokio::spawn(run(
                 Arc::clone(&runtime),
@@ -465,11 +478,11 @@ mod tests {
                 held.push(job);
             }
             assert_eq!(storage.internal.enqueued_count(&queue).await?, 1);
-            assert_eq!(controls.busy_count().await, 4);
+            assert_eq!(controls.busy_count(), 4);
             runtime.cancel_token.cancel();
             task.await??;
             drop(held);
-            assert_eq!(controls.busy_count().await, 0);
+            assert_eq!(controls.busy_count(), 0);
         }
         Ok(())
     }
@@ -537,10 +550,8 @@ mod tests {
             RuntimeSettings::new(),
         ));
         let (job_tx, _job_rx) = mpsc::channel::<WorkerJob>(1);
-        let queue_controls = QueueControlsMap::new();
-        let queue_control = queue_controls
-            .get_or_create(queue.clone(), QueueRuntimeConfig::new(1))
-            .await;
+        let mut queue_controls = QueueControlsMap::new();
+        let queue_control = queue_controls.get_or_create(queue.clone(), QueueRuntimeConfig::new(1));
 
         let handle = tokio::spawn(run(
             Arc::clone(&runtime),

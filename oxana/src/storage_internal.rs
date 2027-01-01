@@ -1188,7 +1188,7 @@ impl StorageInternal {
         loop {
             let error = match result {
                 Ok(envelope) => return Ok(envelope),
-                Err(error) if transient_payload_read_error(&error) => error,
+                Err(error) if is_transient_read_error(&error) => error,
                 Err(error) => return Err(error),
             };
             // Equal jitter keeps workers from retrying in lockstep, while a
@@ -3075,7 +3075,7 @@ impl StorageInternal {
     }
 }
 
-fn transient_payload_read_error(error: &OxanaError) -> bool {
+pub(crate) fn is_transient_read_error(error: &OxanaError) -> bool {
     let redis_error = match error {
         OxanaError::Redis(source) => source.downcast_ref::<redis::RedisError>(),
         OxanaError::Pool(source) => match source.downcast_ref::<deadpool_redis::PoolError>() {

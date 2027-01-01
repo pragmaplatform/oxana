@@ -521,9 +521,12 @@ where
     /// to 100 ms and the prefetch limit to 32. Override either afterwards with
     /// [`Self::idle_poll_interval`] or [`Self::prefetch_limit`].
     ///
-    /// - Each idle unthrottled queue (including each dynamic child) polls about
-    ///   10 times/s per process, up from 1. With the default pool's UNWATCH
-    ///   and PING plus LMOVE, that is about 30 Redis commands/s, up from 3.
+    /// - Each unthrottled dispatcher polling an empty queue goes from 1 to 10
+    ///   polls/s per process. With the default pool's UNWATCH and PING plus
+    ///   LMOVE, that is about 30 Redis commands/s, up from 3.
+    /// - Drained dynamic queues retire their dispatchers. This preset leaves
+    ///   [discovery](QueueConfig::discovery_interval) unchanged. See
+    ///   [idle pickup](Self::idle_poll_interval) when setting job deadlines.
     /// - One process can claim more of a burst. Buffered payloads use memory
     ///   up to the queue's concurrency, across potentially several fetches.
     /// - Shutdown drains running handlers, but unstarted claims can wait for
@@ -558,6 +561,12 @@ where
     /// Sets how long a dispatcher sleeps after polling an empty unthrottled
     /// queue. Defaults to 1 second. Shorter delays reduce idle pickup
     /// latency at the cost of more Redis traffic.
+    ///
+    /// New and retired dynamic queues wait for discovery, including when
+    /// retries and scheduled jobs become ready. Allow for
+    /// [`QueueConfig::discovery_interval`] (500 ms by default) plus Redis scan
+    /// and queue setup time when choosing latest-start deadlines. Neither this
+    /// setting nor [`Self::high_throughput`] changes that interval.
     ///
     /// [`Self::with_env`] reads `OXANA_RUNTIME_IDLE_POLL_INTERVAL`.
     ///

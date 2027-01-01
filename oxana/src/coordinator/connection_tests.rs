@@ -4,6 +4,7 @@ use crate::test_helper::{random_string, redis_proxy::RedisProxy};
 use crate::{BatchItem, FromContext, Job, Storage, Worker};
 use deadpool_redis::redis::{AsyncCommands, ConnectionAddr};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 use testresult::TestResult;
@@ -99,10 +100,8 @@ async fn claimed_jobs(
     storage: &Storage,
     count: usize,
 ) -> TestResult<(Vec<PendingJob>, QueueControlsMap)> {
-    let controls = QueueControlsMap::new();
-    let control = controls
-        .get_or_create("connection_test".into(), QueueRuntimeConfig::new(count))
-        .await;
+    let mut controls = QueueControlsMap::new();
+    let control = controls.get_or_create("connection_test".into(), QueueRuntimeConfig::new(count));
     let mut pending = Vec::new();
     for _ in 0..count {
         let envelope = JobEnvelope::new("connection_test".into(), ConnectionJob)?;
@@ -194,7 +193,7 @@ async fn recover_create_timeout(count: usize, graceful_shutdown: bool) -> TestRe
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!runtime.cancel_token.is_cancelled());
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert_eq!(controls.busy_count().await, count);
+    assert_eq!(controls.busy_count(), count);
     if graceful_shutdown {
         runtime.cancel_token.cancel();
     }
@@ -203,7 +202,7 @@ async fn recover_create_timeout(count: usize, graceful_shutdown: bool) -> TestRe
     assert_eq!(runtime.cancel_token.is_cancelled(), graceful_shutdown);
     assert!(runtime.take_shutdown_error().is_none());
     assert_eq!(calls.load(Ordering::SeqCst), count);
-    assert_eq!(controls.busy_count().await, 0);
+    assert_eq!(controls.busy_count(), 0);
     assert!(processing_claims(&storage).await?.is_empty());
     assert_eq!(storage.jobs_count().await?, 0);
     Ok(())
@@ -234,7 +233,7 @@ async fn sustained_create_timeout_preserves_claims_and_stops_runtime() -> TestRe
         ))
     ));
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert_eq!(controls.busy_count().await, 0);
+    assert_eq!(controls.busy_count(), 0);
     proxy.paused.store(false, Ordering::SeqCst);
     let claims = processing_claims(&storage).await?;
     assert_eq!(claims.len(), ids.len());
@@ -261,7 +260,7 @@ async fn force_cancel_drops_connection_retry_and_retains_claims() -> TestResult 
     runtime.force_cancel_token.cancel();
     tokio::time::timeout(Duration::from_secs(1), runtime.tasks.wait()).await?;
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert_eq!(controls.busy_count().await, 0);
+    assert_eq!(controls.busy_count(), 0);
     proxy.paused.store(false, Ordering::SeqCst);
     assert_eq!(processing_claims(&storage).await?.len(), 2);
     assert_eq!(storage.jobs_count().await?, 2);
@@ -285,7 +284,7 @@ async fn lost_start_reply_is_not_replayed_and_keeps_claims() -> TestResult {
     assert!(runtime.cancel_token.is_cancelled());
     assert!(runtime.take_shutdown_error().is_some());
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert_eq!(controls.busy_count().await, 0);
+    assert_eq!(controls.busy_count(), 0);
     let claims = processing_claims(&storage).await?;
     assert_eq!(claims.len(), 2);
     for id in claims {
@@ -386,7 +385,7 @@ async fn stops_after_first_transition_connection_failure(failure: BatchFailure) 
                 deadpool_redis::TimeoutType::Create
             ))
         ));
-        assert_eq!(controls.busy_count().await, 0);
+        assert_eq!(controls.busy_count(), 0);
 
         let counts = rx.recv().await.expect("whole-batch result").counts();
         assert_eq!((counts.processed, counts.succeeded), (4, 0));
@@ -488,7 +487,7 @@ async fn partial_batch_stops_on_redis_error_and_recovers_only_unsettled_claims()
         (3, 2, 0, 0)
     );
     assert!(rx.recv().await.is_none());
-    assert_eq!(controls.busy_count().await, 0);
+    assert_eq!(controls.busy_count(), 0);
     assert_eq!(
         processing_claims(&storage)
             .await?
@@ -658,13 +657,13 @@ async fn batched_single_workers_persist_start_before_handler_and_hold_permit_unt
     tokio::time::timeout(Duration::from_secs(3), proxy.wait_until_paused()).await?;
     // Every handler finished, yet ALL 4 permits remain held until the shared ack returns!
     assert_eq!(state.completed.load(Ordering::SeqCst), count);
-    assert_eq!(controls.busy_count().await, count);
+    assert_eq!(controls.busy_count(), count);
 
     proxy.resume();
     tokio::time::timeout(Duration::from_secs(3), runtime.tasks.wait()).await?;
     assert!(runtime.take_shutdown_error().is_none());
     assert_eq!(proxy.matching_request_count(), 1);
-    assert_eq!(controls.busy_count().await, 0);
+    assert_eq!(controls.busy_count(), 0);
     assert!(processing_claims(&observer_storage).await?.is_empty());
     assert_eq!(observer_storage.jobs_count().await?, 0);
     Ok(())
@@ -729,7 +728,7 @@ async fn batched_single_workers_disabled_retries_bypass_batching_for_single_atte
     tokio::time::timeout(Duration::from_secs(1), runtime.tasks.wait()).await?;
 
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert_eq!(controls.busy_count().await, 0);
+    assert_eq!(controls.busy_count(), 0);
     assert!(matches!(
         runtime.take_shutdown_error(),
         Some(OxanaError::Pool(_))
@@ -773,7 +772,7 @@ async fn batched_single_workers_coalesce_start_writes_in_redis() -> TestResult {
     tokio::time::timeout(Duration::from_secs(3), runtime.tasks.wait()).await?;
     assert!(runtime.take_shutdown_error().is_none());
     assert_eq!(calls.load(Ordering::SeqCst), count);
-    assert_eq!(controls.busy_count().await, 0);
+    assert_eq!(controls.busy_count(), 0);
     assert_eq!(storage.jobs_count().await?, 0);
     assert_eq!(proxy.matching_request_count(), 1);
     Ok(())
@@ -815,7 +814,7 @@ async fn batched_single_workers_lost_start_reply_is_not_replayed_and_keeps_claim
     assert!(runtime.cancel_token.is_cancelled());
     assert!(runtime.take_shutdown_error().is_some());
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert_eq!(controls.busy_count().await, 0);
+    assert_eq!(controls.busy_count(), 0);
     let claims = processing_claims(&storage).await?;
     assert_eq!(claims.len(), count);
     Ok(())
@@ -924,7 +923,7 @@ async fn batched_single_workers_lost_ack_reply_is_not_replayed_and_stops_runtime
     assert_eq!(proxy.matching_request_count(), 1);
     assert!(runtime.cancel_token.is_cancelled());
     assert!(runtime.take_shutdown_error().is_some());
-    assert_eq!(controls.busy_count().await, 0);
+    assert_eq!(controls.busy_count(), 0);
     Ok(())
 }
 
@@ -959,7 +958,7 @@ async fn batched_single_workers_sustained_outage_respects_absolute_checkout_dead
         ))
     ));
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert_eq!(controls.busy_count().await, 0);
+    assert_eq!(controls.busy_count(), 0);
 
     proxy.paused.store(false, Ordering::SeqCst);
     let claims = processing_claims(&storage).await?;
@@ -1025,10 +1024,8 @@ async fn batched_single_workers_late_ack_keeps_full_checkout_budget_after_leader
     let storage = Storage::builder()
         .namespace(random_string())
         .build_from_pool(proxy.pool.clone())?;
-    let controls = QueueControlsMap::new();
-    let control = controls
-        .get_or_create("late_ack_queue".into(), QueueRuntimeConfig::new(2))
-        .await;
+    let mut controls = QueueControlsMap::new();
+    let control = controls.get_or_create("late_ack_queue".into(), QueueRuntimeConfig::new(2));
     let first = JobEnvelope::new("late_ack_queue".into(), DelayedAckJob { delay_ms: 0 })?;
     let second = JobEnvelope::new("late_ack_queue".into(), DelayedAckJob { delay_ms: 1500 })?;
     for job in [&first, &second] {
@@ -1082,7 +1079,7 @@ async fn batched_single_workers_late_ack_keeps_full_checkout_budget_after_leader
         runtime.take_shutdown_error(),
         Some(OxanaError::Pool(_))
     ));
-    assert_eq!(controls.busy_count().await, 0);
+    assert_eq!(controls.busy_count(), 0);
     assert!(storage.get_job(&second.id).await?.is_none());
     assert!(storage.get_job(&first.id).await?.is_some());
     assert_eq!(processing_claims(&storage).await?, vec![first.id]);
@@ -1156,6 +1153,483 @@ async fn same_queue_stalled_response_does_not_block_other_jobs_on_same_queue() -
 }
 
 #[tokio::test]
+async fn dynamic_rediscovery_retries_config_before_dispatching_a_paused_child() -> TestResult {
+    dotenvy::from_filename(".env.test").ok();
+    let namespace = random_string();
+    let proxy =
+        RedisProxy::failing_reads(vec!["HMGET".into(), format!("{namespace}:queue_configs")])
+            .await?;
+    proxy.restore_reads();
+    let storage = Storage::builder()
+        .namespace(namespace)
+        .build_from_pool(proxy.pool.clone())?;
+    let runtime = Arc::new(Runtime::new(
+        storage.clone(),
+        Config::<()>::new(),
+        RuntimeSettings::new(),
+    ));
+    let (tx, mut rx) = mpsc::channel(1);
+    let queue = "tenant#one";
+    let first = JobEnvelope::new(queue.into(), ConnectionJob)?;
+    storage.internal.enqueue(first.clone()).await?;
+    let watcher = tokio::spawn(run_queue_watcher(
+        Arc::clone(&runtime),
+        QueueConfig::as_dynamic("tenant").discovery_interval(Duration::from_millis(20)),
+        tx,
+        Arc::default(),
+    ));
+    let timeout = Duration::from_secs(5);
+    let claim = tokio::time::timeout(timeout, rx.recv()).await?.unwrap();
+    assert_eq!(claim.job_id, first.id);
+    storage.internal.finish_with_success(&first).await?;
+    drop(claim);
+    tokio::time::timeout(timeout, async {
+        while !runtime.tasks.is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    assert_eq!(proxy.matching_request_count(), 1);
+
+    storage
+        .internal
+        .set_queue_state(queue, crate::QueueState::Paused)
+        .await?;
+    proxy.fail_reads();
+    let second = JobEnvelope::new(queue.into(), ConnectionJob)?;
+    storage.internal.enqueue(second.clone()).await?;
+    tokio::time::timeout(timeout, async {
+        while proxy.fault_count() < 2 {
+            assert!(!watcher.is_finished());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    assert!(runtime.tasks.is_empty());
+    assert_eq!(storage.enqueued_count(queue).await?, 1);
+    proxy.restore_reads();
+    // Wait for setup and a full refresh while paused.
+    tokio::time::timeout(timeout, async {
+        while proxy.matching_request_count() < proxy.fault_count() + 3 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    assert_eq!(storage.enqueued_count(queue).await?, 1);
+    storage.reset_queue_config(queue).await?;
+    let claim = tokio::time::timeout(timeout, rx.recv()).await?.unwrap();
+    assert_eq!(claim.job_id, second.id);
+    storage.internal.finish_with_success(&second).await?;
+    drop(claim);
+    runtime.cancel_token.cancel();
+    watcher.await??;
+    runtime.tasks.close();
+    tokio::time::timeout(timeout, runtime.tasks.wait()).await?;
+    assert!(runtime.take_shutdown_error().is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn dynamic_setup_batches_configs_and_preserves_child_overrides() -> TestResult {
+    use crate::QueueState;
+
+    dotenvy::from_filename(".env.test").ok();
+    let namespace = random_string();
+    let proxy =
+        RedisProxy::failing_reads(vec!["HMGET".into(), format!("{namespace}:queue_configs")])
+            .await?;
+    proxy.restore_reads();
+    let storage = Storage::builder()
+        .namespace(namespace)
+        .build_from_pool(proxy.pool.clone())?;
+    storage
+        .internal
+        .set_queue_config(
+            "bulk",
+            &QueueRuntimeConfig {
+                concurrency: Some(2),
+                state: QueueState::Paused,
+            },
+        )
+        .await?;
+    storage
+        .internal
+        .set_queue_state("bulk#active", QueueState::Active)
+        .await?;
+    let jobs = (0..CONFIG_BATCH_SIZE)
+        .map(|i| format!("bulk#{i}"))
+        .chain(std::iter::repeat_n("bulk#active".to_owned(), 3))
+        .map(|queue| JobEnvelope::new(queue, ConnectionJob))
+        .collect::<Result<Vec<_>, _>>()?;
+    storage.internal.enqueue_list(jobs).await?;
+    let runtime = Arc::new(Runtime::new(
+        storage.clone(),
+        Config::<()>::new(),
+        RuntimeSettings::new(),
+    ));
+    let (tx, mut rx) = mpsc::channel(3);
+    let registration = Arc::new(QueueConfig::as_dynamic("bulk").dynamic_concurrency(1));
+    start_new_queues(
+        &runtime,
+        &registration,
+        &tx,
+        &Batchers::default(),
+        &mut QueueControlsMap::new(),
+    )
+    .await?;
+    assert_eq!(proxy.matching_request_count(), 2);
+
+    // The active child inherits two slots from its paused parent. Hold
+    // both claims so neither a third claim nor a sibling can slip through.
+    let mut held = Vec::new();
+    for _ in 0..2 {
+        held.push(
+            tokio::time::timeout(Duration::from_secs(3), rx.recv())
+                .await?
+                .unwrap(),
+        );
+    }
+    assert_eq!(storage.enqueued_count("bulk#active").await?, 1);
+    runtime.cancel_token.cancel();
+    runtime.tasks.close();
+    tokio::time::timeout(Duration::from_secs(3), runtime.tasks.wait()).await?;
+    assert!(runtime.take_shutdown_error().is_none());
+    assert_eq!(proxy.claim_count(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn permanent_dynamic_setup_error_surfaces_despite_successful_heartbeats() -> TestResult {
+    let storage = Storage::builder()
+        .namespace(random_string())
+        .build_from_pool(crate::test_helper::redis_pool().await?)?;
+    let queue = "broken#one";
+    storage
+        .internal
+        .enqueue(JobEnvelope::new(queue.into(), ConnectionJob)?)
+        .await?;
+    let _: () = storage
+        .internal
+        .connection()
+        .await?
+        .set(
+            format!("{}:queue_configs", storage.namespace()),
+            "wrong-type",
+        )
+        .await?;
+
+    // Successful heartbeats between discovery passes reset the shared counter.
+    // A permanent setup error must surface on the first pass regardless.
+    let runtime = storage
+        .runtime(Arc::new(AtomicUsize::new(0)))
+        .queue_with(
+            QueueConfig::as_dynamic("broken").discovery_interval(Duration::from_millis(100)),
+        )
+        .worker::<ConnectionWorker>()
+        .heartbeat_interval(Duration::from_millis(10))
+        .redis_failure_tolerance(3);
+    let result = tokio::time::timeout(Duration::from_secs(3), runtime.run()).await?;
+    let Err(OxanaError::Redis(error)) = result else {
+        panic!("expected a permanent setup failure, got {result:?}");
+    };
+    assert_eq!(
+        error
+            .downcast_ref::<deadpool_redis::redis::RedisError>()
+            .unwrap()
+            .code(),
+        Some("WRONGTYPE")
+    );
+    assert_eq!(storage.enqueued_count(queue).await?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn malformed_refresh_keeps_last_good_config_until_repaired() -> TestResult {
+    dotenvy::from_filename(".env.test").ok();
+    let check = async |registration: QueueConfig, command: &str| -> TestResult {
+        let namespace = random_string();
+        let key = format!("{namespace}:queue_configs");
+        let proxy = RedisProxy::pause_once(vec![command.into(), key.clone()]).await?;
+        let storage = Storage::builder()
+            .namespace(namespace)
+            .build_from_pool(proxy.pool.clone())?;
+        let queue = "refresh#one";
+        storage
+            .internal
+            .set_queue_config(
+                queue,
+                &QueueRuntimeConfig {
+                    state: crate::QueueState::Paused,
+                    concurrency: None,
+                },
+            )
+            .await?;
+        storage
+            .internal
+            .enqueue(JobEnvelope::new(queue.into(), ConnectionJob)?)
+            .await?;
+        let runtime = storage
+            .runtime(Arc::new(AtomicUsize::new(0)))
+            .queue_with(registration)
+            .worker::<ConnectionWorker>()
+            .heartbeat_interval(Duration::from_millis(50))
+            .redis_failure_tolerance(3)
+            .exit_when_processed(1);
+        let runner = tokio::spawn(runtime.run());
+        // Hold the valid setup response while corrupting the next read.
+        proxy.wait_until_paused().await;
+        let _: () = storage
+            .internal
+            .connection()
+            .await?
+            .hset(&key, queue, "{")
+            .await?;
+        proxy.resume();
+        // A second refresh proves the watcher survived the malformed first one.
+        while proxy.matching_request_count() < 3 {
+            assert!(!runner.is_finished(), "lost the paused config on refresh");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(storage.enqueued_count(queue).await?, 1);
+        storage.reset_queue_config(queue).await?;
+        assert_eq!(runner.await??.succeeded, 1);
+        Ok(())
+    };
+    tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::try_join!(
+            check(QueueConfig::as_static("refresh#one"), "HGET"),
+            check(QueueConfig::as_dynamic("refresh"), "HMGET"),
+        )
+    })
+    .await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn dynamic_config_failure_obeys_strict_tolerance() -> TestResult {
+    dotenvy::from_filename(".env.test").ok();
+    let proxy = RedisProxy::failing_reads(vec!["HMGET".into()]).await?;
+    let storage = Storage::builder()
+        .namespace(random_string())
+        .build_from_pool(proxy.pool.clone())?;
+    storage
+        .internal
+        .enqueue(JobEnvelope::new("strict#one".into(), ConnectionJob)?)
+        .await?;
+    let mut settings = RuntimeSettings::new();
+    settings.redis_failure_tolerance = 1;
+    let runtime = Arc::new(Runtime::new(storage.clone(), Config::<()>::new(), settings));
+    let (tx, _rx) = mpsc::channel(1);
+    let result = tokio::time::timeout(
+        Duration::from_secs(3),
+        run_queue_watcher(
+            runtime,
+            QueueConfig::as_dynamic("strict"),
+            tx,
+            Arc::default(),
+        ),
+    )
+    .await?;
+    assert!(matches!(result, Err(OxanaError::Redis(_))));
+    assert_eq!(proxy.fault_count(), 1);
+    assert_eq!(storage.enqueued_count("strict#one").await?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn queue_watcher_retries_a_rejected_scan_within_tolerance() -> TestResult {
+    dotenvy::from_filename(".env.test").ok();
+    for tolerance in [1, 2] {
+        let proxy = RedisProxy::reject_once(vec!["SCAN".into()]).await?;
+        let storage = Storage::builder()
+            .namespace(random_string())
+            .build_from_pool(proxy.pool.clone())?;
+        let job = JobEnvelope::new("scan#one".into(), ConnectionJob)?;
+        storage.internal.enqueue(job.clone()).await?;
+        let mut settings = RuntimeSettings::new();
+        settings.redis_failure_tolerance = tolerance;
+        let runtime = Arc::new(Runtime::new(storage.clone(), Config::<()>::new(), settings));
+        let (tx, mut rx) = mpsc::channel(1);
+        let watcher = tokio::spawn(run_queue_watcher(
+            Arc::clone(&runtime),
+            QueueConfig::as_dynamic("scan").discovery_interval(Duration::from_millis(20)),
+            tx,
+            Arc::default(),
+        ));
+        let timeout = Duration::from_secs(3);
+        if tolerance == 1 {
+            let result = tokio::time::timeout(timeout, watcher).await??;
+            assert!(matches!(result, Err(OxanaError::Redis(_))));
+            assert_eq!(storage.enqueued_count("scan#one").await?, 1);
+        } else {
+            let claim = tokio::time::timeout(timeout, rx.recv())
+                .await?
+                .expect("watcher exited after a single rejected SCAN");
+            assert_eq!(claim.job_id, job.id);
+            assert!(proxy.matching_request_count() >= 2);
+            storage.internal.finish_with_success(&job).await?;
+            runtime.cancel_token.cancel();
+            watcher.await??;
+            runtime.tasks.close();
+            tokio::time::timeout(timeout, runtime.tasks.wait()).await?;
+        }
+        assert_eq!(proxy.fault_count(), 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_discovery_scan_retains_existing_controls() -> TestResult {
+    dotenvy::from_filename(".env.test").ok();
+    let proxy = RedisProxy::reject_once(vec!["SCAN".into()]).await?;
+    let storage = Storage::builder()
+        .namespace(random_string())
+        .build_from_pool(proxy.pool.clone())?;
+    let runtime = Arc::new(Runtime::new(
+        storage,
+        Config::<()>::new(),
+        RuntimeSettings::new(),
+    ));
+    let mut controls = QueueControlsMap::new();
+    let control = controls.get_or_create("scan#one".into(), QueueRuntimeConfig::new(1));
+    let registration = Arc::new(QueueConfig::as_dynamic("scan"));
+    let (tx, _rx) = mpsc::channel(1);
+    let batchers = Batchers::default();
+    start_new_queues(&runtime, &registration, &tx, &batchers, &mut controls).await?;
+    assert_eq!(proxy.fault_count(), 1);
+    assert!(!control.retired.is_cancelled());
+    start_new_queues(&runtime, &registration, &tx, &batchers, &mut controls).await?;
+    assert!(control.retired.is_cancelled());
+    Ok(())
+}
+
+#[tokio::test]
+async fn retirement_cancels_stalled_config_refresh() -> TestResult {
+    dotenvy::from_filename(".env.test").ok();
+    let proxy = RedisProxy::pause_once(vec!["HMGET".into()]).await?;
+    let storage = Storage::builder()
+        .namespace(random_string())
+        .build_from_pool(proxy.pool.clone())?;
+    let runtime = Arc::new(Runtime::new(
+        storage,
+        Config::<()>::new(),
+        RuntimeSettings::new(),
+    ));
+    let mut controls = QueueControlsMap::new();
+    let queue = "stalled#one".to_owned();
+    let control = controls.get_or_create(queue.clone(), QueueRuntimeConfig::new(1));
+    let watcher = tokio::spawn(run_queue_config_watcher(
+        runtime,
+        Arc::new(QueueConfig::as_dynamic("stalled")),
+        queue,
+        control,
+    ));
+    tokio::time::timeout(Duration::from_secs(4), proxy.wait_until_paused()).await?;
+    controls.reconcile(&mut HashSet::new());
+    tokio::time::timeout(Duration::from_millis(500), watcher).await???;
+    proxy.resume();
+    Ok(())
+}
+
+#[tokio::test]
+async fn dynamic_retirement_waits_for_a_committed_claim_before_redispatch() -> TestResult {
+    let observer = Storage::builder()
+        .namespace(random_string())
+        .build_from_pool(crate::test_helper::redis_pool().await?)?;
+    let proxy = RedisProxy::pause_once(vec!["LMOVE".into()]).await?;
+    let storage = Storage::builder()
+        .namespace(observer.namespace())
+        .build_from_pool(proxy.pool.clone())?;
+    let enqueue = async |queue: &str| {
+        let job = JobEnvelope::new(queue.into(), ConnectionJob)?;
+        observer.internal.enqueue(job.clone()).await?;
+        Ok::<_, OxanaError>(job)
+    };
+    let first = enqueue("race#one").await?;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let runtime = storage
+        .runtime(Arc::clone(&calls))
+        .queue_with(QueueConfig::as_dynamic("race").discovery_interval(Duration::from_millis(10)))
+        .worker::<ConnectionWorker>()
+        .exit_when_processed(4);
+    let runner = tokio::spawn(runtime.run());
+    tokio::time::timeout(Duration::from_secs(5), proxy.wait_until_paused()).await?;
+
+    // Each new sibling proves another discovery pass completed. First the
+    // ready list disappears, then it returns while LMOVE's reply is held.
+    for sibling in ["race#two", "race#three"] {
+        if sibling == "race#three" {
+            enqueue("race#one").await?;
+        }
+        let marker = enqueue(sibling).await?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while observer.get_job(&marker.id).await.unwrap().is_some() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
+    }
+    assert_eq!(processing_claims(&observer).await?, [first.id]);
+    assert_eq!(observer.enqueued_count("race#one").await?, 1);
+    proxy.resume();
+    let stats = tokio::time::timeout(Duration::from_secs(5), runner).await???;
+    assert_eq!(stats.succeeded, 4);
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    assert_eq!(observer.jobs_count().await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn dynamic_retirement_releases_dispatchers_watchers_and_batchers() -> TestResult {
+    let storage = Storage::builder()
+        .namespace(random_string())
+        .build_from_pool(crate::test_helper::redis_pool().await?)?;
+    let mut config = Config::new();
+    config.register_worker_with(
+        crate::WorkerConfig::new::<ConnectionWorker>().with_test_batch_factory(
+            2,
+            crate::worker_registry::job_batch_factory::<ConnectionWorker, _>,
+        ),
+    );
+    let mut settings = RuntimeSettings::new();
+    settings.idle_poll_interval = Duration::from_secs(60);
+    let runtime = Arc::new(Runtime::new(storage.clone(), config, settings));
+    let stats = Arc::new(Mutex::new(Stats::default()));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let coordinator = tokio::spawn(run(
+        Arc::clone(&runtime),
+        Arc::clone(&stats),
+        Ctx::new(Arc::clone(&calls)),
+        QueueConfig::as_dynamic("batch").discovery_interval(Duration::from_millis(10)),
+    ));
+
+    // Run the same names twice. The second wave requires rediscovery long
+    // before an old dispatcher's idle sleep could finish.
+    for wave in 1..=2 {
+        for i in 0..16 {
+            storage
+                .internal
+                .enqueue(JobEnvelope::new(format!("batch#{i}"), ConnectionJob)?)
+                .await?;
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            // Only discovery and result collection stay alive.
+            while stats.lock().await.succeeded != wave * 16 || runtime.tasks.len() != 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
+    }
+    runtime.cancel_token.cancel();
+    tokio::time::timeout(Duration::from_secs(2), coordinator).await???;
+    assert!(runtime.tasks.is_empty());
+    assert!(runtime.take_shutdown_error().is_none());
+    assert_eq!(calls.load(Ordering::SeqCst), 32);
+    assert_eq!(storage.jobs_count().await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn dynamic_queue_instances_have_isolated_write_batchers() -> TestResult {
     dotenvy::from_filename(".env.test").ok();
     let namespace = random_string();
@@ -1181,13 +1655,9 @@ async fn dynamic_queue_instances_have_isolated_write_batchers() -> TestResult {
         Some(alpha.id.clone())
     );
 
-    let controls = QueueControlsMap::new();
-    let alpha_ctrl = controls
-        .get_or_create("dyn_iso#alpha".into(), QueueRuntimeConfig::new(2))
-        .await;
-    let beta_ctrl = controls
-        .get_or_create("dyn_iso#beta".into(), QueueRuntimeConfig::new(2))
-        .await;
+    let mut controls = QueueControlsMap::new();
+    let alpha_ctrl = controls.get_or_create("dyn_iso#alpha".into(), QueueRuntimeConfig::new(2));
+    let beta_ctrl = controls.get_or_create("dyn_iso#beta".into(), QueueRuntimeConfig::new(2));
     let alpha_permit = alpha_ctrl.acquire().await;
     let beta_permit = beta_ctrl.acquire().await;
     let alpha_batcher = Arc::clone(alpha_permit.write_batcher());
@@ -1387,10 +1857,8 @@ async fn singleton_registered_batch_worker_bypasses_individual_write_batcher() -
         Some(single.id.clone())
     );
 
-    let controls = QueueControlsMap::new();
-    let control = controls
-        .get_or_create("shared_singleton".into(), QueueRuntimeConfig::new(4))
-        .await;
+    let mut controls = QueueControlsMap::new();
+    let control = controls.get_or_create("shared_singleton".into(), QueueRuntimeConfig::new(4));
     let single_permit = control.acquire().await;
     let batch_permit = control.acquire().await;
     let batcher = Arc::clone(single_permit.write_batcher());
@@ -1539,14 +2007,14 @@ async fn batched_single_workers_graceful_shutdown_drains_while_waiting_for_conne
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!runtime.cancel_token.is_cancelled());
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert_eq!(controls.busy_count().await, count);
+    assert_eq!(controls.busy_count(), count);
     runtime.cancel_token.cancel();
     proxy.paused.store(false, Ordering::SeqCst);
 
     tokio::time::timeout(Duration::from_secs(3), runtime.tasks.wait()).await?;
     assert!(runtime.take_shutdown_error().is_none());
     assert_eq!(calls.load(Ordering::SeqCst), count);
-    assert_eq!(controls.busy_count().await, 0);
+    assert_eq!(controls.busy_count(), 0);
     assert!(processing_claims(&storage).await?.is_empty());
     assert_eq!(storage.jobs_count().await?, 0);
     Ok(())
@@ -1568,7 +2036,7 @@ async fn batched_single_workers_force_cancel_drops_retry_and_retains_claims() ->
     runtime.force_cancel_token.cancel();
     tokio::time::timeout(Duration::from_secs(1), runtime.tasks.wait()).await?;
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert_eq!(controls.busy_count().await, 0);
+    assert_eq!(controls.busy_count(), 0);
     proxy.paused.store(false, Ordering::SeqCst);
     assert_eq!(processing_claims(&storage).await?.len(), count);
     assert_eq!(storage.jobs_count().await?, count);

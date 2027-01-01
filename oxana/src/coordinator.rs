@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc};
@@ -14,6 +14,7 @@ use crate::queue::{QueueConcurrency, QueueConfig, QueueKind, QueueRuntimeConfig}
 use crate::result_collector::WorkerResult;
 use crate::runtime::Runtime;
 use crate::semaphores_map::{QueueControlsMap, QueuePermit};
+use crate::storage_internal::is_transient_read_error;
 use crate::worker_event::WorkerJob;
 use crate::{
     dispatcher, executor,
@@ -35,9 +36,8 @@ where
     let channel_capacity = queue_config.concurrency.default_concurrency().max(1);
     let (result_tx, result_rx) = mpsc::channel::<WorkerResult>(channel_capacity);
     let (job_tx, mut job_rx) = mpsc::channel::<WorkerJob>(channel_capacity);
-    let queue_controls = Arc::new(QueueControlsMap::new());
     let mut joinset = JoinSet::new();
-    let mut batchers: HashMap<BatchKey, mpsc::Sender<PendingJob>> = HashMap::new();
+    let batchers = Arc::new(Batchers::default());
 
     joinset.spawn(config.tasks.track_future(result_collector::run(
         result_rx,
@@ -48,7 +48,7 @@ where
         Arc::clone(&config),
         queue_config.clone(),
         job_tx.clone(),
-        Arc::clone(&queue_controls),
+        Arc::clone(&batchers),
     )));
 
     loop {
@@ -72,7 +72,7 @@ where
                         result_tx.clone(),
                         job,
                         &queue_config,
-                        &mut batchers,
+                        &batchers,
                         &mut joinset,
                     )
                     .await {
@@ -105,6 +105,8 @@ where
     Ok(())
 }
 
+type Batchers = Mutex<HashMap<BatchKey, mpsc::Sender<PendingJob>>>;
+
 #[derive(Debug, Clone, Eq, Hash, PartialEq)]
 struct BatchKey {
     worker: String,
@@ -131,7 +133,7 @@ async fn route_job<DT>(
     result_tx: mpsc::Sender<WorkerResult>,
     job_event: WorkerJob,
     queue_config: &QueueConfig,
-    batchers: &mut HashMap<BatchKey, mpsc::Sender<PendingJob>>,
+    batchers: &Batchers,
     joinset: &mut JoinSet<Result<(), OxanaError>>,
 ) -> Result<(), OxanaError>
 where
@@ -269,7 +271,7 @@ async fn send_to_batcher<DT>(
     config: Arc<Runtime<DT>>,
     ctx: Ctx<DT>,
     result_tx: mpsc::Sender<WorkerResult>,
-    batchers: &mut HashMap<BatchKey, mpsc::Sender<PendingJob>>,
+    batchers: &Batchers,
     pending: PendingJob,
     batch_config: WorkerBatchConfig,
 ) where
@@ -280,6 +282,8 @@ async fn send_to_batcher<DT>(
 
     loop {
         let tx = batchers
+            .lock()
+            .await
             .entry(key.clone())
             .or_insert_with(|| {
                 spawn_batcher(
@@ -295,7 +299,7 @@ async fn send_to_batcher<DT>(
             Ok(()) => break,
             Err(err) => {
                 pending = err.0;
-                batchers.remove(&key);
+                batchers.lock().await.remove(&key);
             }
         }
     }
@@ -602,113 +606,117 @@ async fn run_queue_watcher<DT>(
     config: Arc<Runtime<DT>>,
     queue_config: QueueConfig,
     job_tx: mpsc::Sender<WorkerJob>,
-    queue_controls: Arc<QueueControlsMap>,
+    batchers: Arc<Batchers>,
 ) -> Result<(), OxanaError>
 where
     DT: 'static,
 {
-    let mut tracked_queues = HashSet::new();
-    let queue_concurrency = queue_config.concurrency;
-    let default_runtime_config = queue_concurrency.stored_runtime_default();
-    let base_queue_key = queue_config.key_or_prefix();
-
+    let mut controls = QueueControlsMap::new();
+    let registration = Arc::new(queue_config);
     loop {
-        let all_queues: HashSet<String> = match &queue_config.kind {
-            QueueKind::Static { key } => HashSet::from([key.clone()]),
-            QueueKind::Dynamic { prefix, .. } => config
-                .storage
-                .internal
-                .track_redis_result(
-                    config.storage.internal.dynamic_queues(prefix).await,
-                    config.settings.redis_failure_tolerance,
-                )?
-                .map(|queues| queues.into_iter().collect())
-                .unwrap_or_default(),
-        };
-        let new_queues: HashSet<String> = all_queues.difference(&tracked_queues).cloned().collect();
-
-        for queue in new_queues {
-            // Respect more specific registrations even when this runtime
-            // excludes them or omits them from the allowlist.
-            if queue_config.kind.is_dynamic()
-                && config
-                    .queues
-                    .iter()
-                    .any(|other| other.kind.takes_precedence_over(&base_queue_key, &queue))
-            {
-                continue;
-            }
-            tracing::info!(
-                queue = queue,
-                config.throttle = format!("{:?}", queue_config.throttle),
-                "Tracking queue"
-            );
-
-            let runtime_config = runtime_queue_config(
-                &config,
-                &queue,
-                &base_queue_key,
-                default_runtime_config.clone(),
-            )
-            .await?;
-            let runtime_config = queue_concurrency.effective_runtime_config(runtime_config);
-            let queue_control = queue_controls
-                .get_or_create(queue.clone(), runtime_config.clone())
-                .await;
-            queue_control.apply_config(runtime_config);
-
-            let watcher_config = Arc::clone(&config);
-            let watcher_queue = queue.clone();
-            let watcher_control = Arc::clone(&queue_control);
-            let watcher_base_queue_key = base_queue_key.clone();
-            let watcher_default_runtime_config = default_runtime_config.clone();
-            spawn_queue_task(
-                Arc::clone(&config),
-                "queue config watcher",
-                run_queue_config_watcher(
-                    watcher_config,
-                    watcher_queue,
-                    watcher_base_queue_key,
-                    watcher_default_runtime_config,
-                    queue_concurrency,
-                    watcher_control,
-                ),
-            );
-
-            let dispatcher_config = Arc::clone(&config);
-            let dispatcher_queue_config = queue_config.clone();
-            let dispatcher_job_tx = job_tx.clone();
-            let dispatcher_queue_control = Arc::clone(&queue_control);
-            let dispatcher_queue = queue.clone();
-            spawn_queue_task(
-                Arc::clone(&config),
-                "dispatcher",
-                dispatcher::run(
-                    dispatcher_config,
-                    dispatcher_queue_config,
-                    dispatcher_queue,
-                    dispatcher_job_tx,
-                    dispatcher_queue_control,
-                ),
-            );
-
-            tracked_queues.insert(queue);
+        tokio::select! {
+            biased;
+            _ = config.cancel_token.cancelled() => return Ok(()),
+            result = start_new_queues(&config, &registration, &job_tx, &batchers, &mut controls) => result?,
         }
-
-        if config.cancel_token.is_cancelled() {
-            return Ok(());
-        } else if let QueueKind::Dynamic {
+        let QueueKind::Dynamic {
             discovery_interval, ..
-        } = queue_config.kind
-        {
-            tokio::select! {
-                () = config.cancel_token.cancelled() => return Ok(()),
-                () = tokio::time::sleep(discovery_interval) => {}
-            }
-        } else {
+        } = registration.kind
+        else {
             return Ok(());
+        };
+        tokio::select! {
+            () = config.cancel_token.cancelled() => return Ok(()),
+            () = tokio::time::sleep(discovery_interval) => {}
         }
     }
+}
+
+const CONFIG_BATCH_SIZE: usize = 500;
+
+async fn start_new_queues<DT: 'static>(
+    config: &Arc<Runtime<DT>>,
+    registration: &Arc<QueueConfig>,
+    job_tx: &mpsc::Sender<WorkerJob>,
+    batchers: &Batchers,
+    controls: &mut QueueControlsMap,
+) -> Result<(), OxanaError> {
+    let storage = &config.storage.internal;
+    // Count the whole discovery pass so a successful SCAN cannot mask setup failures.
+    let track_pass = |result| {
+        if registration.kind.is_static() {
+            return result;
+        }
+        storage.track_redis_result(result, config.settings.redis_failure_tolerance)?;
+        Ok(())
+    };
+    let queues = match &registration.kind {
+        QueueKind::Static { key } => vec![key.clone()],
+        QueueKind::Dynamic { prefix, .. } => {
+            // Only a successful scan can retire children.
+            let mut ready = match storage.dynamic_queues(prefix).await {
+                Ok(queues) => queues.into_iter().collect(),
+                Err(error) => return track_pass(Err(error)),
+            };
+            let retired = controls.reconcile(&mut ready);
+            if !retired.is_empty() {
+                // Buffered and executing batches still hold permits.
+                // Dropping the last sender stops only idle batchers.
+                batchers
+                    .lock()
+                    .await
+                    .retain(|key, _| !retired.contains(&key.queue));
+            }
+            // Respect more specific registrations even when excluded.
+            ready
+                .into_iter()
+                .filter(|queue| {
+                    !config
+                        .queues
+                        .iter()
+                        .any(|other| other.kind.takes_precedence_over(prefix, queue))
+                })
+                .collect()
+        }
+    };
+
+    for chunk in queues.chunks(CONFIG_BATCH_SIZE) {
+        // Setup has no last good config. Only transient read errors can wait.
+        let configs = match load_queue_configs(storage, registration, chunk).await {
+            Ok(configs) => configs,
+            Err(error) if is_transient_read_error(&error) => return track_pass(Err(error)),
+            Err(error) => return Err(error),
+        };
+        for queue in chunk {
+            if config.cancel_token.is_cancelled() {
+                return Ok(());
+            }
+            tracing::debug!(queue, throttle = ?registration.throttle, "Tracking queue");
+            let control = controls.get_or_create(queue.clone(), configs.effective(queue));
+            spawn_queue_task(
+                Arc::clone(config),
+                "queue config watcher",
+                run_queue_config_watcher(
+                    Arc::clone(config),
+                    Arc::clone(registration),
+                    queue.clone(),
+                    Arc::clone(&control),
+                ),
+            );
+            spawn_queue_task(
+                Arc::clone(config),
+                "dispatcher",
+                dispatcher::run(
+                    Arc::clone(config),
+                    registration.as_ref().clone(),
+                    queue.clone(),
+                    job_tx.clone(),
+                    control,
+                ),
+            );
+        }
+    }
+    track_pass(Ok(()))
 }
 
 fn spawn_queue_task<DT, F>(config: Arc<Runtime<DT>>, task: &'static str, future: F)
@@ -725,70 +733,74 @@ where
     });
 }
 
-async fn runtime_queue_config<DT>(
-    config: &Runtime<DT>,
-    queue_key: &str,
-    base_queue_key: &str,
-    default_runtime_config: QueueRuntimeConfig,
-) -> Result<QueueRuntimeConfig, OxanaError>
-where
-    DT: 'static,
-{
-    if queue_key == base_queue_key {
-        return config
-            .storage
-            .internal
-            .queue_config_or_default(queue_key, default_runtime_config)
-            .await;
+struct QueueConfigs {
+    concurrency: QueueConcurrency,
+    base: QueueRuntimeConfig,
+    children: HashMap<String, QueueRuntimeConfig>,
+}
+
+impl QueueConfigs {
+    fn effective(&self, queue: &str) -> QueueRuntimeConfig {
+        let config = match self.children.get(queue) {
+            Some(child) => child.clone().with_defaults(self.base.clone()),
+            None => self.base.clone(),
+        };
+        self.concurrency.effective_runtime_config(config)
     }
+}
 
-    let base_runtime_config = config
-        .storage
-        .internal
-        .queue_config_or_default(base_queue_key, default_runtime_config)
-        .await?;
-
-    config
-        .storage
-        .internal
-        .queue_config_or_default(queue_key, base_runtime_config)
-        .await
+async fn load_queue_configs(
+    storage: &crate::storage_internal::StorageInternal,
+    registration: &QueueConfig,
+    queues: &[String],
+) -> Result<QueueConfigs, OxanaError> {
+    let concurrency = registration.concurrency;
+    let (base, children) = match &registration.kind {
+        QueueKind::Static { key } => (storage.queue_config(key).await?, HashMap::new()),
+        QueueKind::Dynamic { prefix, .. } => {
+            // Read the prefix and its children together in one Redis snapshot.
+            let keys: Vec<_> = std::iter::once(prefix).chain(queues).collect();
+            let mut stored = storage.queue_configs(&keys).await?;
+            (stored.remove(prefix), stored)
+        }
+    };
+    Ok(QueueConfigs {
+        concurrency,
+        base: base.unwrap_or_default(),
+        children,
+    })
 }
 
 async fn run_queue_config_watcher<DT>(
     config: Arc<Runtime<DT>>,
-    queue_key: String,
-    base_queue_key: String,
-    default_runtime_config: QueueRuntimeConfig,
-    queue_concurrency: QueueConcurrency,
-    queue_control: Arc<crate::semaphores_map::QueueControl>,
+    registration: Arc<QueueConfig>,
+    queue: String,
+    control: Arc<crate::semaphores_map::QueueControl>,
 ) -> Result<(), OxanaError>
 where
     DT: 'static,
 {
-    let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
+    let period = std::time::Duration::from_secs(1);
+    let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
     interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
-
     loop {
-        tokio::select! {
-            _ = config.cancel_token.cancelled() => {
-                return Ok(());
-            }
-            _ = interval.tick() => {
-                if let Some(runtime_config) = config.storage.internal.track_redis_result(
-                    runtime_queue_config(
-                        &config,
-                        &queue_key,
-                        &base_queue_key,
-                        default_runtime_config.clone(),
-                    )
-                    .await,
-                    config.settings.redis_failure_tolerance,
-                )? {
-                    let runtime_config = queue_concurrency.effective_runtime_config(runtime_config);
-                    queue_control.apply_config(runtime_config);
-                }
-            }
+        let result = tokio::select! {
+            biased;
+            _ = config.cancel_token.cancelled() => return Ok(()),
+            _ = control.retired.cancelled() => return Ok(()),
+            result = async {
+                interval.tick().await;
+                load_queue_configs(&config.storage.internal, &registration, std::slice::from_ref(&queue)).await
+            } => result,
+        };
+        // A tolerated refresh failure, including malformed JSON, leaves the
+        // last valid pause state and concurrency in force.
+        if let Some(configs) = config
+            .storage
+            .internal
+            .track_redis_result(result, config.settings.redis_failure_tolerance)?
+        {
+            control.apply_config(configs.effective(&queue));
         }
     }
 }
@@ -876,9 +888,8 @@ mod tests {
         let original = JobEnvelope::new(queue.clone(), ReplaceJob(1))?;
         storage.internal.enqueue(original.clone()).await?;
         let id = storage.internal.dequeue(&queue).await?.unwrap();
-        let control = QueueControlsMap::new()
-            .get_or_create(queue.clone(), QueueRuntimeConfig::new(1))
-            .await;
+        let control =
+            QueueControlsMap::new().get_or_create(queue.clone(), QueueRuntimeConfig::new(1));
         let event = crate::worker_event::WorkerJob {
             job_id: id,
             envelope: Some(original),
@@ -917,10 +928,8 @@ mod tests {
         let _: () = redis
             .set(format!("{}:schedule", storage.namespace()), "wrong-type")
             .await?;
-        let controls = QueueControlsMap::new();
-        let control = controls
-            .get_or_create(queue, QueueRuntimeConfig::new(1))
-            .await;
+        let mut controls = QueueControlsMap::new();
+        let control = controls.get_or_create(queue, QueueRuntimeConfig::new(1));
         let event = crate::worker_event::WorkerJob {
             job_id: envelope.id,
             envelope: None,
@@ -946,7 +955,7 @@ mod tests {
                 .iter()
                 .any(|(_, error)| error.code() == "WRONGTYPE")
         );
-        assert_eq!(controls.busy_count().await, 0);
+        assert_eq!(controls.busy_count(), 0);
         Ok(())
     }
 
@@ -989,10 +998,8 @@ mod tests {
         } else {
             2
         };
-        let controls = QueueControlsMap::new();
-        let control = controls
-            .get_or_create(queue.clone(), QueueRuntimeConfig::new(count))
-            .await;
+        let mut controls = QueueControlsMap::new();
+        let control = controls.get_or_create(queue.clone(), QueueRuntimeConfig::new(count));
         let mut pending = Vec::new();
         for _ in 0..count {
             let envelope = JobEnvelope::new(queue.clone(), UnsortedInvalidJob)?;
@@ -1022,7 +1029,7 @@ mod tests {
             }
         };
         assert!(matches!(result, Err(crate::OxanaError::Pool(_))));
-        assert_eq!(controls.busy_count().await, 0);
+        assert_eq!(controls.busy_count(), 0);
         let retained: usize = redis.llen(processing.first().unwrap()).await?;
         assert_eq!(retained, count);
         Ok(())
@@ -1052,10 +1059,9 @@ mod tests {
             storage.internal.dequeue(&queue).await?;
         }
 
-        let queue_controls = QueueControlsMap::new();
-        let queue_control = queue_controls
-            .get_or_create(queue.clone(), QueueRuntimeConfig::new(envelopes.len()))
-            .await;
+        let mut queue_controls = QueueControlsMap::new();
+        let queue_control =
+            queue_controls.get_or_create(queue.clone(), QueueRuntimeConfig::new(envelopes.len()));
         let mut pending = Vec::with_capacity(envelopes.len());
         for envelope in envelopes {
             pending.push(PendingJob {
@@ -1079,7 +1085,7 @@ mod tests {
 
         assert_eq!(storage.dead_count().await?, 2);
         assert_eq!(storage.jobs_count().await?, 0);
-        assert_eq!(queue_controls.busy_count().await, 0);
+        assert_eq!(queue_controls.busy_count(), 0);
 
         Ok(())
     }
@@ -1113,7 +1119,7 @@ mod tests {
             &self,
             jobs: Vec<crate::BatchItem<PermitCheckJob>>,
         ) -> Result<(), Self::Error> {
-            assert_eq!(self.0.controls.busy_count().await, jobs.len());
+            assert_eq!(self.0.controls.busy_count(), jobs.len());
             *self.0.observed.lock().await = jobs
                 .into_iter()
                 .map(|item| (item.job.value, item.ctx.meta.id))
@@ -1128,7 +1134,9 @@ mod tests {
             .namespace(random_string())
             .build_from_pool(redis_pool().await?)?;
         let queue = random_string();
-        let controls = Arc::new(QueueControlsMap::new());
+        let mut controls = QueueControlsMap::new();
+        let control = controls.get_or_create(queue.clone(), QueueRuntimeConfig::new(4));
+        let controls = Arc::new(controls);
         let ctx = PermitCheckContext {
             controls: Arc::clone(&controls),
             observed: Arc::new(Mutex::new(Vec::new())),
@@ -1155,9 +1163,6 @@ mod tests {
             }),
         );
 
-        let control = controls
-            .get_or_create(queue.clone(), QueueRuntimeConfig::new(4))
-            .await;
         let mut pending = Vec::new();
         let mut expected = Vec::new();
         for value in 0..4 {
@@ -1174,7 +1179,7 @@ mod tests {
                 permit: control.acquire().await,
             });
         }
-        assert_eq!(controls.busy_count().await, 4);
+        assert_eq!(controls.busy_count(), 4);
         let (result_tx, mut result_rx) = mpsc::channel(1);
 
         process_pending_batch(
@@ -1196,7 +1201,7 @@ mod tests {
         ));
         assert_eq!(result.job_count, 2);
         assert_eq!(*ctx.observed.lock().await, expected);
-        assert_eq!(controls.busy_count().await, 0);
+        assert_eq!(controls.busy_count(), 0);
         assert_eq!(storage.dead_count().await?, 2);
         assert_eq!(storage.jobs_count().await?, 0);
         Ok(())
