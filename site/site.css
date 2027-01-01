@@ -200,7 +200,7 @@ pre .string { color: var(--ok); }
 }
 #benchmarks dd::before {
     content: "";
-    width: calc(100% * var(--rate) / 200000);
+    width: calc(100% * var(--rate) / 250000);
     height: 10px;
     border-radius: 2px;
     background: var(--chart-orange);

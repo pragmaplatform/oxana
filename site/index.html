@@ -18,7 +18,7 @@
                 Oxana
             </a>
             <nav>
-                <a href="https://docs.rs/oxana/3.0.0-beta.7/oxana/">API docs ↗</a>
+                <a href="https://docs.rs/oxana/3.0.0-beta.8/oxana/">API docs ↗</a>
                 <a href="#benchmarks">Benchmarks</a>
                 <a href="#dashboard">Dashboard</a>
                 <a href="https://github.com/pragmaplatform/oxana/blob/main/CHANGELOG.md">Changelog</a>
@@ -34,7 +34,7 @@
                 <p>Oxana is a Redis-backed job queue for Tokio. Write an async worker and let Oxana handle scheduling, retries, and crash recovery.</p>
                 <div class="actions">
                     <a class="btn primary" href="#quick-start">Quick start <span aria-hidden="true">↓</span></a>
-                    <a class="btn" href="https://crates.io/crates/oxana/3.0.0-beta.7">crates.io (beta) <span aria-hidden="true">↗</span></a>
+                    <a class="btn" href="https://crates.io/crates/oxana/3.0.0-beta.8">crates.io (beta) <span aria-hidden="true">↗</span></a>
                 </div>
             </div>
             <div class="flow" aria-hidden="true">
@@ -114,12 +114,12 @@
         <section class="split" id="quick-start">
             <div>
                 <h2>Quick start</h2>
-                <p>Queue the same account sync twice with Oxana 3.0.0-beta.7. In a new binary project using Rust 1.89 or newer, add these dependencies.</p>
+                <p>Queue the same account sync twice with Oxana 3.0.0-beta.8. In a new binary project using Rust 1.89 or newer, add these dependencies.</p>
                 <p>Upgrading from 2.x? See the <a href="https://github.com/pragmaplatform/oxana/blob/main/MIGRATION.md">migration guide</a> for worker registration and enqueue results. For the stable release, see the <a href="https://docs.rs/oxana/2.9.2/oxana/">2.9.2 docs</a>.</p>
                 <div class="panel">
                     <div class="heading row">Cargo.toml</div>
                     <pre><code class="language-toml"><span class="table">[dependencies]</span>
-<span class="key">oxana</span> = <span class="string">"3.0.0-beta.7"</span>
+<span class="key">oxana</span> = <span class="string">"3.0.0-beta.8"</span>
 <span class="key">serde</span> = { <span class="key">version</span> = <span class="string">"1"</span>, <span class="key">features</span> = [<span class="string">"derive"</span>] }
 <span class="key">tokio</span> = { <span class="key">version</span> = <span class="string">"1"</span>, <span class="key">features</span> = [
     <span class="string">"macros"</span>, <span class="string">"rt-multi-thread"</span>
@@ -185,7 +185,7 @@
         <section class="split" id="benchmarks">
             <div>
                 <h2>Benchmarks</h2>
-                <p>One process running Oxana 3.0.0-beta.7 processed no-op jobs on one queue at concurrency 100. We ran the suite twice, with three rounds per run. Each run used a fresh Redis 8.10.1 instance on one logical CPU of the same Intel Core i9-13900, with persistence off and a loopback connection.</p>
+                <p>One process running Oxana 3.0.0-beta.8 processed no-op jobs on one queue at concurrency 100. We ran the suite twice, with three rounds per run. Each run used a fresh Redis 8.10.1 instance on one logical CPU of the same Intel Core i9-13900, with persistence off and a loopback connection.</p>
                 <p>On unthrottled queues, the <a href="https://github.com/pragmaplatform/oxana/blob/main/oxana/README.md#throughput-and-idle-pickup">high-throughput preset</a> polls every 100 ms and prefetches up to 32 jobs. This increases idle Redis traffic and memory use.</p>
                 <a href="https://github.com/pragmaplatform/oxana#benchmarks">Redis setup and reproduction steps ↗</a>
                 <pre><code>python3 scripts/queue_bench.py run <span>--high-throughput</span></code></pre>
@@ -197,9 +197,9 @@
                 </figcaption>
                 <dl>
                     <dt>Individual jobs</dt>
-                    <dd style="--rate: 161357">161,357</dd>
+                    <dd style="--rate: 182835">182,835</dd>
                     <dt>Batch jobs</dt>
-                    <dd style="--rate: 187443">187,443</dd>
+                    <dd style="--rate: 210622">210,622</dd>
                 </dl>
                 <p>The individual test times 30,000 jobs from enqueue through shutdown. The batch test starts with 100,000 jobs already queued and processes up to 50 at a time.</p>
             </figure>
@@ -220,8 +220,8 @@
     <footer class="wrap row">
         <span>Oxana · MIT License</span>
         <div class="actions">
-            <a href="https://docs.rs/oxana/3.0.0-beta.7/oxana/">docs.rs</a>
-            <a href="https://crates.io/crates/oxana/3.0.0-beta.7">crates.io</a>
+            <a href="https://docs.rs/oxana/3.0.0-beta.8/oxana/">docs.rs</a>
+            <a href="https://crates.io/crates/oxana/3.0.0-beta.8">crates.io</a>
             <a href="https://github.com/pragmaplatform/oxana">GitHub</a>
             <a href="https://github.com/pragmaplatform/oxana/blob/main/CHANGELOG.md">Changelog</a>
         </div>

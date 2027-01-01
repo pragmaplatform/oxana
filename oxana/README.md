@@ -7,9 +7,9 @@
 Oxana is a Redis-backed job queue for Rust. Async workers process typed jobs on Tokio.
 Retries and crash recovery can run a job more than once, so handlers should be idempotent.
 
-[Website](https://oxana.run/) · [Quick start](#quick-start) · [Examples](https://github.com/pragmaplatform/oxana/tree/main/oxana/examples) · [Benchmarks](#benchmarks) · [Web dashboard](#web-dashboard) · [Core concepts](#core-concepts) · [Beta API docs](https://docs.rs/oxana/3.0.0-beta.7/oxana/)
+[Website](https://oxana.run/) · [Quick start](#quick-start) · [Examples](https://github.com/pragmaplatform/oxana/tree/main/oxana/examples) · [Benchmarks](#benchmarks) · [Web dashboard](#web-dashboard) · [Core concepts](#core-concepts) · [Beta API docs](https://docs.rs/oxana/3.0.0-beta.8/oxana/)
 
-This README covers **Oxana 3.0.0-beta.7**. Upgrading from 2.x? See the [migration guide](https://github.com/pragmaplatform/oxana/blob/main/MIGRATION.md). For the stable release, use `cargo add oxana@2 --features registry` and follow the [2.9.2 documentation](https://docs.rs/oxana/2.9.2/oxana/).
+This README covers **Oxana 3.0.0-beta.8**. Upgrading from 2.x? See the [migration guide](https://github.com/pragmaplatform/oxana/blob/main/MIGRATION.md). For the stable release, use `cargo add oxana@2 --features registry` and follow the [2.9.2 documentation](https://docs.rs/oxana/2.9.2/oxana/).
 
 ![Oxana dashboard with demo job counts, an hour of queue lengths, and active and paused queues](https://raw.githubusercontent.com/pragmaplatform/oxana/refs/heads/main/web.png)
 
@@ -39,7 +39,7 @@ This README covers **Oxana 3.0.0-beta.7**. Upgrading from 2.x? See the [migratio
 Start with Rust 1.89 or newer and a running Redis instance. In a new binary project, add the beta with the `registry` feature for automatic worker and queue registration.
 
 ```bash
-cargo add oxana@3.0.0-beta.7 --features registry
+cargo add oxana@3.0.0-beta.8 --features registry
 cargo add serde --features derive
 cargo add tokio --features macros,rt-multi-thread
 ```
@@ -105,12 +105,12 @@ Examples: [scheduling](https://github.com/pragmaplatform/oxana/blob/main/oxana/e
 
 | Redis 8.10.1 | Jobs/s |
 | --- | ---: |
-| Individual jobs | **161,357** |
-| Batch jobs | **187,443** |
+| Individual jobs | **182,835** |
+| Batch jobs | **210,622** |
 
 Individual jobs are timed from enqueue through shutdown. Batch jobs start with a full queue and run in groups of up to 50. The different timing windows mean the rates don’t isolate the effect of batching.
 
-We ran the suite twice on Oxana 3.0.0-beta.7 with [`.high_throughput()`](#throughput-and-idle-pickup), one process and one queue at concurrency 100. Each rate is the median of all six samples for that case, three from each run. Faster polling and prefetching increase idle Redis traffic and memory use.
+We ran the suite twice on Oxana 3.0.0-beta.8 with [`.high_throughput()`](#throughput-and-idle-pickup), one process and one queue at concurrency 100. Each rate is the median of all six samples for that case, three from each run. Faster polling and prefetching increase idle Redis traffic and memory use.
 
 <details>
 <summary>Reproduce the Redis benchmarks on Linux</summary>
@@ -119,7 +119,7 @@ Oxana and Redis ran on the same Intel Core i9-13900 (24 cores, 62.5 GiB RAM) ove
 
 The individual test (`end_to_end`) enqueues 100 jobs before worker startup and the remaining 29,900 in lists of 100 while the worker runs. The batch test (`batch_worker`) processes 100,000 preloaded jobs with a 10 ms batch timeout. Both tests use no-op handlers and include worker startup, acknowledgments and shutdown in the timed interval.
 
-Use the Oxana 3.0.0-beta.7 source, Rust 1.100.1, Python 3.9+ and Docker. From the repository root on a quiet host with port 46182 free, run the commands below once. They run the [benchmark suite](https://github.com/pragmaplatform/oxana/blob/main/BENCHMARKS.md) twice, starting a fresh Redis 8.10.1 instance with persistence off for each run. We pinned Redis to CPU 2 and the benchmark to CPUs 4, 6, 8, 10 and 12. Adjust the CPU IDs for your host.
+Use the Oxana 3.0.0-beta.8 source, Rust 1.100.1, Python 3.9+ and Docker. From the repository root on a quiet host with port 46182 free, run the commands below once. They run the [benchmark suite](https://github.com/pragmaplatform/oxana/blob/main/BENCHMARKS.md) twice, starting a fresh Redis 8.10.1 instance with persistence off for each run. We pinned Redis to CPU 2 and the benchmark to CPUs 4, 6, 8, 10 and 12. Adjust the CPU IDs for your host.
 
 ```sh
 (
@@ -165,7 +165,7 @@ PYTHON
 
 ## Web Dashboard
 
-The `oxana-web` crate includes the dashboard and its assets. Add it to your Axum application with `cargo add oxana-web@3.0.0-beta.7` and nest its router under the same path you pass to `OxanaWebState`.
+The `oxana-web` crate includes the dashboard and its assets. Add it to your Axum application with `cargo add oxana-web@3.0.0-beta.8` and nest its router under the same path you pass to `OxanaWebState`.
 
 ```rust
 use oxana_web::OxanaWebState;

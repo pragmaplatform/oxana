@@ -22,7 +22,7 @@ Wait for PONG before running. To measure a code change, run the same profile bef
 The default profile uses one claim per fetch and a 1 s delay after an empty poll. `--high-throughput` applies `storage.runtime(ctx).high_throughput()` during both warmup and measurement. Producer-only cases do not use a runtime and serve as controls.
 
 - **Polling** switches to 100 ms. Each idle unthrottled queue per process, including each dynamic child, goes from about 1 to 10 polls/s. With the default pool, UNWATCH, PING and LMOVE total about 3 versus 30 commands/s, excluding background tasks.
-- **Prefetch** grows from one to at most 32 claims per fetch using available queue permits. Busy queues pipeline LMOVE and read payloads with HMGET. Throttled queues still claim singly. More payloads can be buffered up to queue concurrency, and one process can take more of a burst.
+- **Prefetch** grows from one to at most 32 claims per fetch using available queue permits. On unthrottled queues, one Redis script claims multiple jobs and fetches their payloads. If any registered job has `resurrect = false`, the runtime keeps the two-step path for all queues, pipelining `LMOVE` commands before reading payloads with `HMGET`. Throttled queues still claim singly. More payloads can be buffered up to queue concurrency, and one process can take more of a burst.
 - **Recovery** still uses the processing list. Shutdown drains running handlers, but unstarted claims may wait for a recovery scan. After a crash, allow for heartbeat expiry (5 s by default), the next scan (every 2 s) and queue delay. Side effects can repeat after a crash before acknowledgment. With `resurrect = false`, even unstarted claims may be discarded on shutdown or crash.
 
 Use the preset for short, idempotent jobs with recovery enabled. Set `.prefetch_limit(32)` alone to keep the 1 s poll or `.idle_poll_interval(Duration::from_millis(100))` alone for quicker pickup with single claims. Either setter can override the preset when called after it.
@@ -42,7 +42,7 @@ The existing Divan concurrency benchmark preloads jobs and includes a Tokio slee
 
 ## Historical reference results
 
-For the [beta.7 measurements](oxana/README.md#benchmarks), the individual rate uses `end_to_end` and the batch rate uses `batch_worker`. The older runs below used different builds and polling defaults. Use matched runs on the same host to measure a code change.
+The [beta.8 measurements](oxana/README.md#benchmarks) use `end_to_end` for individual jobs and `batch_worker` for batches. Each rate is the median of six samples from two three-round runs with `--high-throughput`. The older runs below used different builds and polling defaults. Use matched runs on the same host to measure a code change.
 
 Intel Core i9-13900 (24 cores, 32 threads), 62.5 GiB RAM, Rust 1.100.1, Redis 8.10.1 over loopback. Redis ran on CPU 2 and the benchmark on CPUs 4, 6, 8, 10 and 12. Producer-only cases used `--enqueue-cpu 12`. The two profiles ran sequentially on the same release binary on a shared host. Each cell shows the median of three runs [min, max]. Rates are jobs/s and pickup latencies are in ms.
 
