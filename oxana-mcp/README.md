@@ -49,7 +49,7 @@ configuration. This uses a preconfigured bearer token, not OAuth: no
 Add both crates at the same beta version so the router accepts your application's `Storage` handle.
 
 ```sh
-cargo add oxana@3.0.0-beta.7 oxana-mcp@3.0.0-beta.7
+cargo add oxana@3.0.0-beta.8 oxana-mcp@3.0.0-beta.8
 ```
 
 ```rust,no_run

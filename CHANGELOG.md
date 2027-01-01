@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [3.0.0-beta.8] - 2027-01-01
+
 ### Changed
 
 - Unthrottled workers can now claim multiple jobs and fetch their payloads in one Redis script, preserving FIFO claim order. Success and expiry acknowledgments search the processing list from the oldest end. Upgrading from beta.7 requires no code changes, settings changes, or Redis migration. For the new script, Redis ACLs must allow `TYPE` and `HMGET` plus `LRANGE`, `LPUSH`, and `LTRIM` on Redis 7+ or `LMOVE` on Redis 6.2. Keep script execution and loading enabled. Single claims still use `LMOVE`.
