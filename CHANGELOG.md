@@ -10,6 +10,7 @@ All notable changes to this project will be documented in this file.
 
 - Unthrottled workers can now claim multiple jobs and fetch their payloads in one Redis script, preserving FIFO claim order. Success and expiry acknowledgments search the processing list from the oldest end. Upgrading from beta.7 requires no code changes, settings changes, or Redis migration. For the new script, Redis ACLs must allow `TYPE` and `HMGET` plus `LRANGE`, `LPUSH`, and `LTRIM` on Redis 7+ or `LMOVE` on Redis 6.2. Keep script execution and loading enabled. Single claims still use `LMOVE`.
 - A disconnect before the complete bulk reply arrives now leaves the claim outcome uncertain even during payload transfer. The runtime stops so another worker can recover the claims. In beta.7, once IDs arrived, a failed payload read could be retried separately. Runtimes registering any job with `resurrect = false` retain that two-step path for all queues. Recovery uses the stored flag, which can differ from current registrations. With `resurrect = false`, even unstarted claims can be discarded after a disconnect, shutdown, or crash. Use `prefetch_limit(1)` to limit exposure.
+- Update the oxana.run quick start for Oxana 3.0.0-beta.8 and refresh the individual and batch job benchmarks on the site and in the README.
 
 ## [3.0.0-beta.7] - 2027-01-01
 
