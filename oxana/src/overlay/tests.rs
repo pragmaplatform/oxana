@@ -16,6 +16,7 @@ fn all_runtime_fields_round_trip_between_env_and_serde() {
         ("APP_RUNTIME_REDIS_FAILURE_TOLERANCE", "0"),
         ("APP_RUNTIME_SHUTDOWN_TIMEOUT", "unlimited"),
         ("APP_RUNTIME_IDLE_POLL_INTERVAL", "1us"),
+        ("APP_RUNTIME_DYNAMIC_QUEUE_IDLE_GRACE", "0s"),
         ("APP_RUNTIME_THROTTLED_QUEUE_FALLBACK_WAIT", "1ms"),
         ("APP_RUNTIME_RETRY_POLL_INTERVAL", "2ms"),
         ("APP_RUNTIME_SCHEDULE_POLL_INTERVAL", "3ms"),
@@ -35,6 +36,7 @@ fn all_runtime_fields_round_trip_between_env_and_serde() {
     assert_eq!(data.get("only_groups").unwrap(), &json!(["io", "fast"]));
     assert_eq!(data.get("shutdown_timeout").unwrap(), "unlimited");
     assert_eq!(config.idle_poll_interval, Some(Duration::from_micros(1)));
+    assert_eq!(config.dynamic_queue_idle_grace, Some(Duration::ZERO));
     assert_eq!(config.cron_initial_offset, Some(Duration::ZERO));
     assert_eq!(
         serde_json::from_value::<RuntimeConfig>(data).unwrap(),

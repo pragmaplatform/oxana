@@ -51,6 +51,49 @@ pub async fn test_dynamic() -> TestResult {
 }
 
 #[tokio::test]
+async fn idle_grace_applies_across_prefixes_for_retries_and_scheduled_work() -> TestResult {
+    use crate::retry::{WorkerRedisSetWithRetry, WorkerRedisSetWithRetryJob};
+    use std::time::Duration;
+
+    let redis = setup();
+    let storage = oxana::Storage::builder()
+        .namespace(random_string())
+        .build_from_pool(redis.clone())?;
+    let job = || WorkerRedisSetWithRetryJob {
+        key: random_string(),
+        value_first: "first".into(),
+        value_second: "second".into(),
+    };
+    storage.enqueue(QueueDynamic(1), job()).await?;
+    storage.enqueue(LegacyTeam, job()).await?;
+    storage
+        .enqueue_in(QueueDynamic(1), job(), Duration::from_millis(600))
+        .await?;
+    let queue = |prefix| {
+        oxana::QueueConfig::as_dynamic(prefix).discovery_interval(Duration::from_millis(20))
+    };
+    let runtime = storage
+        .runtime(WorkerState { redis })
+        .queue_with(queue("dynamic"))
+        .queue_with(queue("team"))
+        .dynamic_queue_idle_grace(Duration::from_millis(50))
+        .worker::<WorkerRedisSetWithRetry>()
+        // A retry can become ready before a busy runtime completes retirement.
+        // The coordinator test waits for both prefixes to retire explicitly.
+        .idle_poll_interval(Duration::from_millis(100))
+        .retry_delay_override(|_, _, _| Some(Duration::from_millis(200)))
+        .retry_poll_interval(Duration::from_millis(20))
+        .schedule_poll_interval(Duration::from_millis(20))
+        .exit_when_processed(6);
+    let stats = tokio::time::timeout(Duration::from_secs(5), runtime.run()).await??;
+    assert_eq!((stats.failed, stats.succeeded), (3, 3));
+    assert_eq!(storage.scheduled_count().await?, 0);
+    assert_eq!(storage.retries_count().await?, 0);
+    assert_eq!(storage.jobs_count().await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn idle_discovery_does_not_delay_shutdown() -> TestResult {
     use std::time::Duration;
     let storage = oxana::Storage::builder()

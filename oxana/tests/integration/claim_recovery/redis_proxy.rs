@@ -98,6 +98,10 @@ impl RedisProxy {
         self.fault.outage.store(outage, Ordering::SeqCst);
     }
 
+    pub fn fail_reads(&self) {
+        self.fault.fail_reads.store(true, Ordering::SeqCst);
+    }
+
     pub fn restore_reads(&self) {
         self.fault.fail_reads.store(false, Ordering::SeqCst);
     }
