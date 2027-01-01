@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [3.0.0-beta.5] - 2027-01-01
+
+### Changed
+
+- Single-job workers on the same queue can now batch eligible Redis writes when they overlap. Starts and success acknowledgments are batched separately. In the [local high-throughput benchmarks for #243](https://github.com/pragmaplatform/oxana/pull/243), median no-op throughput changed by −6.1% at concurrency 2, +30.4% at 5, and +225.5% at 100. Handlers still receive one job per call. Batch workers and queues with fixed concurrency of one are unchanged. Upgrading from beta.4 requires no code changes, configuration changes, or Redis data migration.
+
 ## [3.0.0-beta.4] - 2026-12-30
 
 ### Added

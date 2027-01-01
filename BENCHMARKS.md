@@ -66,4 +66,4 @@ These runs predate the change to a 1 s default. The former default profile (v3) 
 
 The preset reached 53,803 jobs/s with individual handlers. Only the batch worker passed the 100,000 jobs/s goal, reaching 203,711 jobs/s. Enqueue-only cases use the same producer in both runs. Small differences there reflect run-to-run variation.
 
-In separate `target_100k` runs including warmup, Redis recorded 405,060 pool health checks on main and 206,176 with bounded fetch. Pipelining claims and sharing payload reads cut pool checkouts, but individual workers still write a start and an acknowledgment for every job.
+In separate `target_100k` runs including warmup, Redis recorded 405,060 pool health checks on main and 206,176 with bounded fetch. Pipelining claims and sharing payload reads cut pool checkouts. In those runs, individual workers still wrote each job’s start and acknowledgment separately. Since [#243](https://github.com/pragmaplatform/oxana/pull/243), eligible overlapping writes on the same queue can be batched by type (starts or success acknowledgments).
