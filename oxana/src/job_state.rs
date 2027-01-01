@@ -1,12 +1,11 @@
 use serde::{Serialize, de::DeserializeOwned};
 use std::sync::Arc;
-use tokio_util::sync::CancellationToken;
 
-use crate::{JobId, OxanaError, Storage};
+use crate::{JobId, OxanaError, Storage, storage_internal::RunningJob};
 
 #[derive(Clone)]
 pub struct JobState {
-    pub(crate) cancellation: Arc<CancellationToken>,
+    pub(crate) running: Arc<RunningJob>,
     store: StateStore,
     value: Option<serde_json::Value>,
 }
@@ -17,7 +16,7 @@ pub struct JobState {
     reason = "Keep the existing inline Storage on the production path"
 )]
 enum StateStore {
-    Redis { storage: Storage, job_id: JobId },
+    Redis(Storage),
     Local(Arc<tokio::sync::Mutex<Option<serde_json::Value>>>),
 }
 
@@ -169,10 +168,10 @@ impl<'de> serde::Deserialize<'de> for JobProgress {
 impl JobState {
     pub(crate) fn new(storage: Storage, job_id: JobId, meta: &crate::JobMeta) -> Self {
         Self {
-            cancellation: storage
+            running: storage
                 .internal
-                .cancellation_token(&job_id, meta.created_at),
-            store: StateStore::Redis { storage, job_id },
+                .register_running_job(job_id, meta.created_at),
+            store: StateStore::Redis(storage),
             value: meta.state.clone(),
         }
     }
@@ -181,7 +180,7 @@ impl JobState {
     /// via [`Self::load`] and [`Self::progress`] without connecting to Redis.
     pub fn for_test(meta: &crate::JobMeta) -> Self {
         Self {
-            cancellation: Arc::new(CancellationToken::new()),
+            running: Arc::new(RunningJob::new(meta.id.clone(), meta.created_at)),
             store: StateStore::Local(Arc::new(tokio::sync::Mutex::new(meta.state.clone()))),
             value: meta.state.clone(),
         }
@@ -190,8 +189,8 @@ impl JobState {
     pub async fn update(&self, state: impl Serialize) -> Result<(), OxanaError> {
         let value = serde_json::to_value(state).map_err(OxanaError::JobStateJsonError)?;
         match &self.store {
-            StateStore::Redis { storage, job_id } => {
-                storage.internal.update_state(job_id, value).await
+            StateStore::Redis(storage) => {
+                storage.internal.update_state(&self.running.id, value).await
             }
             StateStore::Local(current) => {
                 *current.lock().await = Some(value);
@@ -216,8 +215,8 @@ impl JobState {
     /// Returns `None` if the job is missing or has no saved state.
     pub async fn load<S: DeserializeOwned>(&self) -> Result<Option<S>, OxanaError> {
         let current = match &self.store {
-            StateStore::Redis { storage, job_id } => storage
-                .get_job(job_id)
+            StateStore::Redis(storage) => storage
+                .get_job(&self.running.id)
                 .await?
                 .and_then(|job| job.meta.state),
             StateStore::Local(current) => current.lock().await.clone(),

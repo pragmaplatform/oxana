@@ -4,9 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [3.0.0-beta.7] - 2027-01-01
+
 ### Changed
 
-- Update the oxana.run quick start for Oxana 3.0.0-beta.6 and refresh the Redis benchmarks on the site and in the README.
+- Success and expiry acknowledgments skip per-job cancellation commands when the Redis cancellation hash is absent. Workers still register each job before the handler runs, so the first cancellation check sees requests already observed by a heartbeat. Only a waiter or a matching request allocates a cancellation token. Upgrading from beta.6 requires no code changes, configuration changes, or Redis migration.
+- Update the oxana.run quick start for Oxana 3.0.0-beta.7 and refresh both Redis benchmarks on the site and in the README.
 
 ## [3.0.0-beta.6] - 2027-01-01
 

@@ -1011,6 +1011,71 @@ async fn cancellation_leaves_pending_jobs_untouched() -> TestResult {
 }
 
 #[tokio::test]
+async fn first_check_sees_cancellation_delivered_before_any_poll() -> TestResult {
+    let (storage, job) = fixture().await?;
+    storage.dequeue(&job.queue).await?;
+    let mut ctx = crate::JobContext {
+        state: crate::JobState::new(
+            crate::Storage::new(storage.clone()),
+            job.id.clone(),
+            &job.meta,
+        ),
+        meta: job.meta.clone(),
+    };
+    ctx.meta.id.push_str("-modified");
+    ctx.meta.created_at += 1;
+    let other = ctx.clone();
+    assert_eq!(storage.cancellations.lock().unwrap().len(), 1);
+    assert!(ctx.state.running.token.get().is_none());
+    ctx.state.update(42).await?;
+    assert_eq!(other.state.load::<i32>().await?, Some(42));
+
+    assert!(storage.for_new_process().cancel_job(&job.id).await?);
+    storage.ping().await?;
+    assert!(other.is_cancelled());
+    tokio::time::timeout(Duration::from_secs(1), ctx.cancelled()).await?;
+
+    drop(ctx);
+    storage.ping().await?;
+    assert_eq!(storage.cancellations.lock().unwrap().len(), 1);
+    drop(other);
+    storage.ping().await?;
+    assert!(storage.cancellations.lock().unwrap().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn batch_ack_validates_cancellation_key_and_preserves_unrelated_requests() -> TestResult {
+    let (storage, first) = fixture().await?;
+    let second = JobEnvelope::new(first.queue.clone(), TransitionJob)?;
+    storage.enqueue(second.clone()).await?;
+    storage.dequeue(&first.queue).await?;
+    storage.dequeue(&first.queue).await?;
+    let jobs = [&first, &second];
+    let mut redis = storage.connection().await?;
+    let key = &storage.keys.cancellations;
+    let _: () = redis.set(key, "wrong type").await?;
+    assert!(storage.finish_with_success_batch(jobs).await.is_err());
+    assert_eq!(
+        redis
+            .llen::<_, usize>(storage.current_processing_queue())
+            .await?,
+        2
+    );
+    assert_eq!(storage.jobs_count().await?, 2);
+
+    let _: () = redis.del(key).await?;
+    assert!(storage.cancel_job(&second.id).await?);
+    let _: () = redis.hset(key, "unrelated", 123).await?;
+    storage.finish_with_success_batch(jobs).await?;
+    assert_eq!(storage.jobs_count().await?, 0);
+    assert!(storage.currently_processing_job_ids().await?.is_empty());
+    assert_eq!(redis.hlen::<_, usize>(key).await?, 1);
+    assert_eq!(redis.hget::<_, _, i64>(key, "unrelated").await?, 123);
+    Ok(())
+}
+
+#[tokio::test]
 async fn stale_cancellation_does_not_follow_a_reused_id() -> TestResult {
     let (storage, job) = fixture().await?;
     storage.dequeue(&job.queue).await?;
@@ -1023,9 +1088,10 @@ async fn stale_cancellation_does_not_follow_a_reused_id() -> TestResult {
             job.meta.created_at - 1,
         )
         .await?;
-    let token = storage.cancellation_token(&job.id, job.meta.created_at);
+    let running = storage.register_running_job(job.id.clone(), job.meta.created_at);
     storage.ping().await?;
-    assert!(!token.is_cancelled());
+    assert!(!running.is_cancelled());
+    assert!(running.token.get().is_none());
     storage
         .retry_in(&job, Duration::from_secs(60), "failed".into())
         .await?;
