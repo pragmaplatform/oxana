@@ -71,7 +71,9 @@ async fn retired_child_is_rediscovered_for_retries_and_scheduled_work() -> TestR
     let runtime = storage
         .runtime(WorkerState { redis })
         .queue_with(
-            oxana::QueueConfig::as_dynamic("dynamic").discovery_interval(Duration::from_millis(20)),
+            oxana::QueueConfig::as_dynamic("dynamic")
+                .idle_grace(Duration::ZERO)
+                .discovery_interval(Duration::from_millis(20)),
         )
         .worker::<WorkerRedisSetWithRetry>()
         .idle_poll_interval(Duration::from_secs(60))

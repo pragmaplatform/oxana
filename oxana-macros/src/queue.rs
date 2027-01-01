@@ -14,6 +14,7 @@ struct OxanaArgs {
     prefix: Option<String>,
     concurrency: Option<ConcurrencyArg>,
     discovery_interval_ms: Option<u64>,
+    idle_grace_ms: Option<u64>,
     throttle: Option<ThrottleArgs>,
 }
 
@@ -125,6 +126,13 @@ pub fn expand_derive_queue(input: DeriveInput) -> TokenStream {
         );
     }
 
+    if args.idle_grace_ms.is_some() && !is_dynamic {
+        abort!(
+            input.ident,
+            "idle_grace_ms can only be used with dynamic queues (use `prefix = ...`)"
+        );
+    }
+
     let kind = if is_dynamic {
         if num_fields == 0 {
             abort!(input.ident, "Dynamic queues must have struct fields.");
@@ -162,6 +170,10 @@ pub fn expand_derive_queue(input: DeriveInput) -> TokenStream {
         Some(v) => quote!(.discovery_interval(std::time::Duration::from_millis(#v))),
         None => quote!(),
     };
+
+    let idle_grace = args
+        .idle_grace_ms
+        .map(|v| quote!(.idle_grace(::std::time::Duration::from_millis(#v))));
 
     let throttle = match args.throttle {
         Some(ThrottleArgs { window_ms, limit }) => quote! {
@@ -218,6 +230,7 @@ pub fn expand_derive_queue(input: DeriveInput) -> TokenStream {
                 oxana::QueueConfig::#kind(#key)
                     #concurrency
                     #discovery_interval
+                    #idle_grace
                     #throttle
                     #(.group::<#groups>())*
             }

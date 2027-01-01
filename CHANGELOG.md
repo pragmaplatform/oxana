@@ -6,7 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
-- Drained dynamic queues stop polling Redis once discovery finds no ready list and all local work has finished. Returning jobs, including retries and scheduled jobs, can wait for `discovery_interval` (500 ms by default) plus Redis scan and setup time. Allow for this delay in latest-start deadlines, even with `.high_throughput()`. An active watcher can keep its last valid settings through tolerated refresh failures. After retirement, rediscovery requires any stored prefix and child settings to be valid. Static queues are unchanged. No API or Redis data migration is required.
+- Drained dynamic queues now retire after a 30-second idle grace period by default. Polling continues during grace, starting when discovery finds no ready list and no outstanding local work. Returning work resets the grace period. Set `QueueConfig::idle_grace` or `idle_grace_ms` on a dynamic queue. Zero retires it on the first eligible discovery pass.
+- After retirement, returning jobs, including retries and scheduled jobs, can wait for `discovery_interval` (500 ms by default) plus Redis scan and setup time. Allow for this delay in latest-start deadlines, even with `.high_throughput()`. An active watcher can keep its last valid settings through tolerated refresh failures. After retirement, rediscovery requires any stored prefix and child settings to be valid. Static queues are unchanged. No code changes or Redis migration are required.
 
 ## [3.0.0-beta.5] - 2027-01-01
 

@@ -87,6 +87,7 @@ pub struct QueueConfig {
     pub kind: QueueKind,
     pub concurrency: QueueConcurrency,
     pub throttle: Option<QueueThrottle>,
+    pub(crate) idle_grace: Duration,
     pub(crate) groups: Vec<Group>,
 }
 
@@ -113,6 +114,7 @@ impl QueueConfig {
             },
             concurrency: QueueConcurrency::Fixed(1),
             throttle: None,
+            idle_grace: Duration::from_secs(30),
             groups: Vec::new(),
         }
     }
@@ -120,6 +122,7 @@ impl QueueConfig {
     pub fn as_static(key: impl Into<String>) -> Self {
         Self {
             kind: QueueKind::Static { key: key.into() },
+            idle_grace: Duration::ZERO,
             concurrency: QueueConcurrency::Fixed(1),
             throttle: None,
             groups: Vec::new(),
@@ -188,6 +191,24 @@ impl QueueConfig {
                 );
             }
         }
+        self
+    }
+
+    /// Keeps a drained dynamic queue polling for at least this long (default 30 seconds).
+    ///
+    /// The first successful discovery pass with no ready list or outstanding
+    /// permits starts the grace period. A ready list or a processed job resets
+    /// it. Retirement happens on the first eligible pass after the grace
+    /// period. Use [`Duration::ZERO`] to retire on the first eligible pass.
+    ///
+    /// # Panics
+    ///
+    /// Panics for a static queue.
+    pub fn idle_grace(mut self, grace: Duration) -> Self {
+        if let QueueKind::Static { key } = &self.kind {
+            panic!("idle_grace can only be set on dynamic queues (static queue `{key}`)");
+        }
+        self.idle_grace = grace;
         self
     }
 
@@ -571,7 +592,12 @@ mod tests {
         );
 
         #[derive(Serialize, oxana::Queue)]
-        #[oxana(prefix = "dyn_queue", concurrency = 2, discovery_interval_ms = 250)]
+        #[oxana(
+            prefix = "dyn_queue",
+            concurrency = 2,
+            discovery_interval_ms = 250,
+            idle_grace_ms = 1250
+        )]
         struct DynQueue {
             i: i32,
         }
@@ -588,6 +614,16 @@ mod tests {
             panic!("expected dynamic queue");
         };
         assert_eq!(discovery_interval, Duration::from_millis(250));
+        assert_eq!(
+            DynQueue::to_config().idle_grace,
+            Duration::from_millis(1250)
+        );
+
+        #[derive(Serialize, oxana::Queue)]
+        #[oxana(prefix = "immediate", idle_grace_ms = 0)]
+        struct Immediate(u32);
+
+        assert_eq!(Immediate::to_config().idle_grace, Duration::ZERO);
 
         #[derive(Serialize, oxana::Queue)]
         #[oxana(key = "runtime_queue", concurrency = Dynamic(4))]
@@ -619,6 +655,12 @@ mod tests {
                 state: QueueState::Paused,
             }
         );
+    }
+
+    #[test]
+    #[should_panic(expected = "idle_grace can only be set on dynamic queues")]
+    fn static_queue_rejects_idle_grace() {
+        let _config = QueueConfig::as_static("static_queue").idle_grace(Duration::ZERO);
     }
 
     #[test]

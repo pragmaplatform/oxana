@@ -524,7 +524,8 @@ where
     /// - Each unthrottled dispatcher polling an empty queue goes from 1 to 10
     ///   polls/s per process. With the default pool's UNWATCH and PING plus
     ///   LMOVE, that is about 30 Redis commands/s, up from 3.
-    /// - Drained dynamic queues retire their dispatchers. This preset leaves
+    /// - Dynamic queues keep polling during [idle grace](QueueConfig::idle_grace)
+    ///   (default 30 seconds). This preset leaves grace and
     ///   [discovery](QueueConfig::discovery_interval) unchanged. See
     ///   [idle pickup](Self::idle_poll_interval) when setting job deadlines.
     /// - One process can claim more of a burst. Buffered payloads use memory
@@ -562,6 +563,7 @@ where
     /// queue. Defaults to 1 second. Shorter delays reduce idle pickup
     /// latency at the cost of more Redis traffic.
     ///
+    /// Dynamic queues use this polling interval during [idle grace](QueueConfig::idle_grace).
     /// New and retired dynamic queues wait for discovery, including when
     /// retries and scheduled jobs become ready. Allow for
     /// [`QueueConfig::discovery_interval`] (500 ms by default) plus Redis scan

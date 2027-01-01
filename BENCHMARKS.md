@@ -27,7 +27,9 @@ The default profile uses one claim per fetch and a 1 s delay after an empty poll
 
 Use the preset for short, idempotent jobs with recovery enabled. Set `.prefetch_limit(32)` alone to keep the 1 s poll or `.idle_poll_interval(Duration::from_millis(100))` alone for faster polling with single claims. Either setter can override the preset when called after it.
 
-These benchmarks use a static queue. Drained dynamic queues retire their dispatchers and stop polling. A new or returning child can wait for `QueueConfig::discovery_interval` (500 ms by default) plus Redis scan and setup time. Include that delay when sizing latest-start deadlines, even with `.high_throughput()`. The preset leaves discovery unchanged.
+These benchmarks use a static queue. For dynamic queues, measure idle traffic both during and after `QueueConfig::idle_grace` (30 seconds by default). Polling and configuration refresh continue during grace. The first successful discovery pass with no ready list or outstanding local work starts the clock. Ready or locally processed work resets it. Set `.idle_grace(Duration::ZERO)` to retire on the first eligible pass.
+
+A new or retired child can wait for `QueueConfig::discovery_interval` (500 ms by default) plus Redis scan and setup time. Include that delay when sizing latest-start deadlines, even with `.high_throughput()`. The preset leaves discovery and idle grace unchanged.
 
 ## Cases
 

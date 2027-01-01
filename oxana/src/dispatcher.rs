@@ -96,7 +96,8 @@ where
         } else {
             1
         };
-        for ((job_id, envelope), permit) in jobs.into_iter().zip(permits) {
+        for ((job_id, envelope), mut permit) in jobs.into_iter().zip(permits) {
+            permit.claimed = true;
             let job = WorkerJob {
                 job_id,
                 envelope,

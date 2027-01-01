@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use tokio::sync::Notify;
+use tokio::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 use crate::queue::{QueueRuntimeConfig, QueueState};
@@ -27,10 +28,11 @@ impl QueueControlsMap {
     }
 
     /// Leave only newly discovered names in `ready` and return the retired ones.
-    pub fn reconcile(&mut self, ready: &mut HashSet<String>) -> HashSet<String> {
+    pub fn reconcile(&mut self, ready: &mut HashSet<String>, grace: Duration) -> HashSet<String> {
+        let now = Instant::now();
         let mut retired = HashSet::new();
         self.inner.retain(|key, control| {
-            if ready.remove(key) || !control.retire_if_idle() {
+            if !control.retire_if_idle(ready.remove(key), now, grace) {
                 return true;
             }
             retired.insert(key.clone());
@@ -61,10 +63,13 @@ struct QueueControlState {
     queue_state: QueueState,
     // Guard acquisition under this lock without locking the wakeup token on every claim.
     retired: bool,
+    idle_since: Option<Instant>,
 }
 
 pub struct QueuePermit {
     control: Arc<QueueControl>,
+    // Empty polls and spare prefetch permits must not renew the grace period.
+    pub(crate) claimed: bool,
 }
 
 impl QueuePermit {
@@ -87,6 +92,7 @@ impl QueueControl {
                 active: 0,
                 queue_state: config.state,
                 retired: false,
+                idle_since: None,
             }),
             notify: Notify::new(),
             retired: CancellationToken::new(),
@@ -117,14 +123,19 @@ impl QueueControl {
         state.active += 1;
         Some(QueuePermit {
             control: Arc::clone(self),
+            claimed: false,
         })
     }
 
-    fn retire_if_idle(&self) -> bool {
+    fn retire_if_idle(&self, ready: bool, now: Instant, grace: Duration) -> bool {
         // Serialize with try_acquire. Even a claim still awaiting its Redis
         // reply owns a permit, and a retired control can never claim again.
         let mut state = self.lock_state();
-        if state.active != 0 {
+        if ready {
+            state.idle_since = None;
+            return false;
+        }
+        if state.active != 0 || now.duration_since(*state.idle_since.get_or_insert(now)) < grace {
             return false;
         }
         state.retired = true;
@@ -149,10 +160,14 @@ impl QueueControl {
         self.lock_state().active
     }
 
-    fn release(&self) {
+    fn release(&self, claimed: bool) {
         {
             let mut state = self.lock_state();
             state.active = state.active.saturating_sub(1);
+            // A whole job can arrive and finish between discovery passes.
+            if claimed {
+                state.idle_since = None;
+            }
         }
         self.notify.notify_waiters();
     }
@@ -164,14 +179,38 @@ impl QueueControl {
 
 impl Drop for QueuePermit {
     fn drop(&mut self) {
-        self.control.release();
+        self.control.release(self.claimed);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::time::{Duration, timeout};
+    use tokio::time::timeout;
+
+    #[tokio::test(start_paused = true)]
+    async fn ready_queue_restarts_default_idle_grace_but_empty_polls_do_not() {
+        let grace = crate::QueueConfig::as_dynamic("queue").idle_grace;
+        assert_eq!(grace, Duration::from_secs(30));
+        let mut controls = QueueControlsMap::new();
+        let key = "queue#one".to_owned();
+        let control = controls.get_or_create(key.clone(), QueueRuntimeConfig::new(1));
+        let mut ready = HashSet::new();
+        assert!(controls.reconcile(&mut ready, grace).is_empty());
+
+        tokio::time::advance(grace).await;
+        ready.insert(key.clone());
+        assert!(controls.reconcile(&mut ready, grace).is_empty());
+        assert!(ready.is_empty());
+        assert!(controls.reconcile(&mut ready, grace).is_empty());
+
+        tokio::time::advance(grace - Duration::from_millis(1)).await;
+        drop(control.acquire().await);
+        assert!(controls.reconcile(&mut ready, grace).is_empty());
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert_eq!(controls.reconcile(&mut ready, grace), HashSet::from([key]));
+        assert!(control.retired.is_cancelled());
+    }
 
     #[tokio::test]
     async fn only_missing_idle_children_retire_and_stale_controls_stay_closed() {
@@ -179,7 +218,11 @@ mod tests {
         let key = "queue#one".to_owned();
         let control = controls.get_or_create(key.clone(), QueueRuntimeConfig::new(1));
         let permit = control.acquire().await;
-        assert!(controls.reconcile(&mut HashSet::new()).is_empty());
+        assert!(
+            controls
+                .reconcile(&mut HashSet::new(), Duration::ZERO)
+                .is_empty()
+        );
         drop(permit);
 
         control.apply_config(QueueRuntimeConfig {
@@ -187,18 +230,21 @@ mod tests {
             state: QueueState::Paused,
         });
         let mut ready = HashSet::from([key.clone()]);
-        assert!(controls.reconcile(&mut ready).is_empty());
+        assert!(controls.reconcile(&mut ready, Duration::ZERO).is_empty());
         assert!(ready.is_empty());
         assert!(!control.retired.is_cancelled());
 
-        assert_eq!(controls.reconcile(&mut ready), HashSet::from([key.clone()]));
+        assert_eq!(
+            controls.reconcile(&mut ready, Duration::ZERO),
+            HashSet::from([key.clone()])
+        );
         assert!(control.retired.is_cancelled());
         // A config read can finish after retirement and a new enqueue can
         // race the scan that missed this child.
         control.apply_config(QueueRuntimeConfig::new(1));
         assert!(control.try_acquire().is_none());
         ready.insert(key.clone());
-        assert!(controls.reconcile(&mut ready).is_empty());
+        assert!(controls.reconcile(&mut ready, Duration::ZERO).is_empty());
         assert!(ready.contains(&key));
         let replacement = controls.get_or_create(key, QueueRuntimeConfig::new(1));
         assert!(replacement.try_acquire().is_some());

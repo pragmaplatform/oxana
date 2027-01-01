@@ -658,7 +658,7 @@ async fn start_new_queues<DT: 'static>(
                 Ok(queues) => queues.into_iter().collect(),
                 Err(error) => return track_pass(Err(error)),
             };
-            let retired = controls.reconcile(&mut ready);
+            let retired = controls.reconcile(&mut ready, registration.idle_grace);
             if !retired.is_empty() {
                 // Buffered and executing batches still hold permits.
                 // Dropping the last sender stops only idle batchers.

@@ -1174,7 +1174,9 @@ async fn dynamic_rediscovery_retries_config_before_dispatching_a_paused_child() 
     storage.internal.enqueue(first.clone()).await?;
     let watcher = tokio::spawn(run_queue_watcher(
         Arc::clone(&runtime),
-        QueueConfig::as_dynamic("tenant").discovery_interval(Duration::from_millis(20)),
+        QueueConfig::as_dynamic("tenant")
+            .idle_grace(Duration::ZERO)
+            .discovery_interval(Duration::from_millis(20)),
         tx,
         Arc::default(),
     ));
@@ -1479,6 +1481,63 @@ async fn queue_watcher_retries_a_rejected_scan_within_tolerance() -> TestResult 
 }
 
 #[tokio::test]
+async fn job_claimed_and_finished_between_scans_restarts_idle_grace() -> TestResult {
+    let storage = Storage::builder()
+        .namespace(random_string())
+        .build_from_pool(crate::test_helper::redis_pool().await?)?;
+    let runtime = Arc::new(Runtime::new(
+        storage.clone(),
+        Config::<()>::new(),
+        RuntimeSettings::new(),
+    ));
+    let grace = Duration::from_secs(5);
+    let registration = Arc::new(QueueConfig::as_dynamic("warm").idle_grace(grace));
+    let mut controls = QueueControlsMap::new();
+    let queue = "warm#one";
+    let control = controls.get_or_create(queue.into(), QueueRuntimeConfig::new(1));
+    let (tx, mut rx) = mpsc::channel(1);
+    start_new_queues(
+        &runtime,
+        &registration,
+        &tx,
+        &Batchers::default(),
+        &mut controls,
+    )
+    .await?;
+    assert!(!control.retired.is_cancelled());
+
+    // Let the dispatcher handle a job without another discovery pass.
+    let job = JobEnvelope::new(queue.into(), ConnectionJob)?;
+    storage.internal.enqueue(job.clone()).await?;
+    let dispatcher = tokio::spawn(dispatcher::run(
+        Arc::clone(&runtime),
+        registration.as_ref().clone(),
+        queue.into(),
+        tx,
+        control,
+    ));
+    let claim = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+        .await?
+        .unwrap();
+    assert_eq!(claim.job_id, job.id);
+    storage.internal.finish_with_success(&job).await?;
+    runtime.cancel_token.cancel();
+    dispatcher.await??;
+    drop(claim);
+
+    tokio::time::pause();
+    tokio::time::advance(grace).await;
+    let mut ready = HashSet::new();
+    assert!(controls.reconcile(&mut ready, grace).is_empty());
+    tokio::time::advance(grace).await;
+    assert_eq!(
+        controls.reconcile(&mut ready, grace),
+        HashSet::from([queue.into()])
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn failed_discovery_scan_retains_existing_controls() -> TestResult {
     dotenvy::from_filename(".env.test").ok();
     let proxy = RedisProxy::reject_once(vec!["SCAN".into()]).await?;
@@ -1492,7 +1551,7 @@ async fn failed_discovery_scan_retains_existing_controls() -> TestResult {
     ));
     let mut controls = QueueControlsMap::new();
     let control = controls.get_or_create("scan#one".into(), QueueRuntimeConfig::new(1));
-    let registration = Arc::new(QueueConfig::as_dynamic("scan"));
+    let registration = Arc::new(QueueConfig::as_dynamic("scan").idle_grace(Duration::ZERO));
     let (tx, _rx) = mpsc::channel(1);
     let batchers = Batchers::default();
     start_new_queues(&runtime, &registration, &tx, &batchers, &mut controls).await?;
@@ -1525,7 +1584,7 @@ async fn retirement_cancels_stalled_config_refresh() -> TestResult {
         control,
     ));
     tokio::time::timeout(Duration::from_secs(4), proxy.wait_until_paused()).await?;
-    controls.reconcile(&mut HashSet::new());
+    controls.reconcile(&mut HashSet::new(), Duration::ZERO);
     tokio::time::timeout(Duration::from_millis(500), watcher).await???;
     proxy.resume();
     Ok(())
@@ -1549,7 +1608,11 @@ async fn dynamic_retirement_waits_for_a_committed_claim_before_redispatch() -> T
     let calls = Arc::new(AtomicUsize::new(0));
     let runtime = storage
         .runtime(Arc::clone(&calls))
-        .queue_with(QueueConfig::as_dynamic("race").discovery_interval(Duration::from_millis(10)))
+        .queue_with(
+            QueueConfig::as_dynamic("race")
+                .idle_grace(Duration::ZERO)
+                .discovery_interval(Duration::from_millis(10)),
+        )
         .worker::<ConnectionWorker>()
         .exit_when_processed(4);
     let runner = tokio::spawn(runtime.run());
@@ -1600,7 +1663,9 @@ async fn dynamic_retirement_releases_dispatchers_watchers_and_batchers() -> Test
         Arc::clone(&runtime),
         Arc::clone(&stats),
         Ctx::new(Arc::clone(&calls)),
-        QueueConfig::as_dynamic("batch").discovery_interval(Duration::from_millis(10)),
+        QueueConfig::as_dynamic("batch")
+            .idle_grace(Duration::from_millis(50))
+            .discovery_interval(Duration::from_millis(10)),
     ));
 
     // Run the same names twice. The second wave requires rediscovery long
