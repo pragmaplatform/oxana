@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Update the oxana.run quick start for Oxana 3.0.0-beta.6 and refresh the Redis benchmarks on the site and in the README.
+
 ## [3.0.0-beta.6] - 2027-01-01
 
 ### Changed
