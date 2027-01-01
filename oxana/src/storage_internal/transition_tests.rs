@@ -1213,3 +1213,133 @@ async fn stale_failure_cannot_reschedule_expire_or_kill_a_reused_id() -> TestRes
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn bulk_claim_rejects_bad_types_and_aliases_before_moving_ids() -> TestResult {
+    let (storage, job) = fixture().await?;
+    let mut redis = storage.connection().await?;
+    let ready = storage.namespace_queue(&job.queue);
+    let processing = storage.current_processing_queue();
+    let jobs = &storage.keys.jobs;
+    let wrong = random_string();
+    let _: () = redis.set(&wrong, "wrong type").await?;
+    let script = redis::Script::new(include_str!("../claim_jobs.lua"));
+    for (source, destination, payloads) in [
+        (&wrong, &processing, jobs),
+        (&ready, &wrong, jobs),
+        (&ready, &processing, &wrong),
+        (&ready, &ready, jobs),
+        (&ready, &processing, &ready),
+        (&ready, &processing, &processing),
+    ] {
+        let result = script
+            .key(source)
+            .key(destination)
+            .key(payloads)
+            .arg(2)
+            .invoke_async::<()>(&mut *redis)
+            .await;
+        assert!(result.is_err());
+        assert_eq!(
+            redis.lrange::<_, Vec<String>>(&ready, 0, -1).await?,
+            std::slice::from_ref(&job.id)
+        );
+        assert!(!redis.exists::<_, bool>(&processing).await?);
+        assert!(storage.get_job(&job.id).await?.is_some());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn bulk_claim_and_tail_ack_preserve_order_and_multiplicity() -> TestResult {
+    let (storage, a) = fixture().await?;
+    let b = JobEnvelope::new(a.queue.clone(), TransitionJob)?;
+    let c = JobEnvelope::new(a.queue.clone(), TransitionJob)?;
+    storage.enqueue(b.clone()).await?;
+    let mut redis = storage.connection().await?;
+    let _: () = redis
+        .lpush(storage.namespace_queue(&a.queue), &a.id)
+        .await?;
+    storage.enqueue(c.clone()).await?;
+    let processing = storage.current_processing_queue();
+
+    for (limit, expected) in [
+        (2, vec![&a.id, &b.id]),
+        (crate::runtime::MAX_PREFETCH, vec![&a.id, &c.id]),
+        (2, vec![]),
+    ] {
+        let batch = storage
+            .dequeue_many_w_conn(&mut redis, &a.queue, limit)
+            .await?;
+        assert_eq!(batch.len(), expected.len());
+        for ((id, job), expected_id) in batch.into_iter().zip(expected) {
+            assert_eq!(&id, expected_id);
+            assert_eq!(job.unwrap().id, id);
+        }
+    }
+    let claims: Vec<String> = redis.lrange(&processing, 0, -1).await?;
+    assert_eq!(claims, [&c.id, &a.id, &b.id, &a.id].map(Clone::clone));
+
+    // Complete out of order. Remove only the oldest occurrence of a.
+    storage.finish_with_success_batch([&c, &a]).await?;
+    let claims: Vec<String> = redis.lrange(&processing, 0, -1).await?;
+    assert_eq!(claims, [a.id.clone(), b.id.clone()]);
+    assert!(storage.get_job(&b.id).await?.is_some());
+    storage.finish_with_success_batch([&b, &a]).await?;
+    assert_eq!(storage.jobs_count().await?, 0);
+    assert!(!redis.exists::<_, bool>(processing).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn bulk_claim_does_not_split_a_move_when_writes_are_restricted() -> TestResult {
+    // Limit only this invocation's commands. Never change server ACLs in a test.
+    let script = redis::Script::new(concat!(
+        r"
+        local server, denied = redis, ARGV[2]
+        local redis = {pcall = server.pcall, error_reply = server.error_reply}
+        if denied ~= 'legacy' then
+            redis.acl_check_cmd = function(cmd) return cmd ~= denied end
+        end
+        redis.call = function(cmd, ...)
+            if cmd == denied or (denied == 'legacy' and (cmd == 'lpush' or cmd == 'ltrim')) then
+                error('denied ' .. cmd)
+            end
+            return server.call(cmd, ...)
+        end
+        ",
+        include_str!("../claim_jobs.lua")
+    ));
+    let (storage, job) = fixture().await?;
+    let mut redis = storage.connection().await?;
+    let ready = storage.namespace_queue(&job.queue);
+    let processing = storage.current_processing_queue();
+    for denied in ["lpush", "ltrim", "legacy"] {
+        let result = script
+            .key(&ready)
+            .key(&processing)
+            .key(&storage.keys.jobs)
+            .arg(2)
+            .arg(denied)
+            .invoke_async::<(Vec<String>, Vec<String>)>(&mut *redis)
+            .await;
+        if denied == "legacy" {
+            let (ids, payloads) = result?;
+            assert_eq!(ids, std::slice::from_ref(&job.id));
+            assert_eq!(payloads, [serde_json::to_string(&job)?]);
+            assert!(!redis.exists::<_, bool>(&ready).await?);
+            assert_eq!(
+                redis.lrange::<_, Vec<String>>(&processing, 0, -1).await?,
+                ids
+            );
+        } else {
+            assert!(result.is_err());
+            assert_eq!(
+                redis.lrange::<_, Vec<String>>(&ready, 0, -1).await?,
+                std::slice::from_ref(&job.id)
+            );
+            assert!(!redis.exists::<_, bool>(&processing).await?);
+        }
+    }
+    Ok(())
+}

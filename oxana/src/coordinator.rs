@@ -886,13 +886,19 @@ mod tests {
             .build_from_pool(redis_pool().await?)?;
         let queue = random_string();
         let original = JobEnvelope::new(queue.clone(), ReplaceJob(1))?;
-        storage.internal.enqueue(original.clone()).await?;
-        let id = storage.internal.dequeue(&queue).await?.unwrap();
+        storage.internal.enqueue(original).await?;
+        let (job_id, envelope) = storage
+            .internal
+            .dequeue_many_w_conn(&mut storage.internal.connection().await?, &queue, 2)
+            .await?
+            .pop()
+            .unwrap();
+        assert_eq!(envelope.as_ref().unwrap().job.args, 1);
         let control =
             QueueControlsMap::new().get_or_create(queue.clone(), QueueRuntimeConfig::new(1));
         let event = crate::worker_event::WorkerJob {
-            job_id: id,
-            envelope: Some(original),
+            job_id,
+            envelope,
             permit: control.acquire().await,
         };
         // Simulate a producer from before claimed replacements were skipped.
@@ -907,6 +913,62 @@ mod tests {
         ));
         let pending = load_pending_job(runtime, event).await?.unwrap();
         assert_eq!(pending.envelope.job.args, 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn bulk_claim_falls_back_per_slot_without_replaying() -> TestResult {
+        use crate::test_helper::redis_proxy::RedisProxy;
+
+        let mut redis = redis_pool().await?.get().await?;
+        let namespace = random_string();
+        let jobs = format!("{namespace}:jobs");
+        let queue = random_string();
+        let good = JobEnvelope::new(queue.clone(), UnsortedInvalidJob)?;
+        let repaired = JobEnvelope::new(queue.clone(), UnsortedInvalidJob)?;
+        let proxy = RedisProxy::start(vec!["HGET".into(), jobs, repaired.id.clone()], true).await?;
+        let storage = Storage::builder()
+            .namespace(namespace)
+            .build_from_pool(proxy.pool.clone())?;
+        let (processing, ready, jobs, ..) = storage.internal.throttle_return_keys(&queue);
+        let _: () = redis
+            .lpush(&ready, &["missing", "bad", &repaired.id, &good.id])
+            .await?;
+        let _: () = redis.hset(jobs, "bad", "{").await?;
+        let _: () = redis.hset(jobs, &repaired.id, &[0xff_u8][..]).await?;
+        storage.internal.update_job(&good).await?;
+        let claims = storage
+            .internal
+            .dequeue_many_w_conn(&mut redis, &queue, 4)
+            .await?;
+        let [(_, None), (_, None), (_, None), (_, Some(buffered))] = claims.as_slice() else {
+            panic!("only the last payload should decode");
+        };
+        assert_eq!(buffered.id, good.id);
+        // Repair between prefetch and routing, then lose the first HGET reply.
+        storage.internal.update_job(&repaired).await?;
+        let runtime = Arc::new(Runtime::new(
+            storage,
+            Config::<()>::new(),
+            RuntimeSettings::new(),
+        ));
+        let control = QueueControlsMap::new().get_or_create(queue, QueueRuntimeConfig::new(1));
+        for (job_id, envelope) in claims {
+            let event = crate::worker_event::WorkerJob {
+                job_id: job_id.clone(),
+                envelope,
+                permit: control.acquire().await,
+            };
+            let result = load_pending_job(Arc::clone(&runtime), event).await;
+            match job_id.as_str() {
+                "missing" => assert!(result?.is_none()),
+                "bad" => assert!(matches!(result, Err(crate::OxanaError::JsonError(_)))),
+                _ => assert_eq!(result?.unwrap().envelope.id, job_id),
+            }
+        }
+        assert_eq!(proxy.matching_request_count(), 2);
+        let ids: Vec<String> = redis.lrange(processing, 0, -1).await?;
+        assert_eq!(ids, [good.id, repaired.id, "bad".into()]);
         Ok(())
     }
 

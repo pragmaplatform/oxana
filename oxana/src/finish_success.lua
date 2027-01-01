@@ -26,7 +26,8 @@ end
 local expired = {}
 for i = 2, #ARGV, stride do
     local id = ARGV[i]
-    if redis.call('lrem', KEYS[2], 1, id) == 1 and (stride == 1 or ARGV[i + 2] ~= '') then
+    -- Claims enter at the head. Search from the oldest end, removing one match.
+    if redis.call('lrem', KEYS[2], -1, id) == 1 and (stride == 1 or ARGV[i + 2] ~= '') then
         local cancelled = stride == 3 and has_cancellations
             and redis.call('hget', KEYS[3], id) == ARGV[i + 1]
         local removed = redis.call('hdel', KEYS[1], id)
