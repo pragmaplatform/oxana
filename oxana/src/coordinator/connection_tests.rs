@@ -1163,20 +1163,16 @@ async fn dynamic_rediscovery_retries_config_before_dispatching_a_paused_child() 
     let storage = Storage::builder()
         .namespace(namespace)
         .build_from_pool(proxy.pool.clone())?;
-    let runtime = Arc::new(Runtime::new(
-        storage.clone(),
-        Config::<()>::new(),
-        RuntimeSettings::new(),
-    ));
+    let mut settings = RuntimeSettings::new();
+    settings.dynamic_queue_idle_grace = Duration::ZERO;
+    let runtime = Arc::new(Runtime::new(storage.clone(), Config::<()>::new(), settings));
     let (tx, mut rx) = mpsc::channel(1);
     let queue = "tenant#one";
     let first = JobEnvelope::new(queue.into(), ConnectionJob)?;
     storage.internal.enqueue(first.clone()).await?;
     let watcher = tokio::spawn(run_queue_watcher(
         Arc::clone(&runtime),
-        QueueConfig::as_dynamic("tenant")
-            .idle_grace(Duration::ZERO)
-            .discovery_interval(Duration::from_millis(20)),
+        QueueConfig::as_dynamic("tenant").discovery_interval(Duration::from_millis(20)),
         tx,
         Arc::default(),
     ));
@@ -1490,8 +1486,8 @@ async fn job_claimed_and_finished_between_scans_restarts_idle_grace() -> TestRes
         Config::<()>::new(),
         RuntimeSettings::new(),
     ));
-    let grace = Duration::from_secs(5);
-    let registration = Arc::new(QueueConfig::as_dynamic("warm").idle_grace(grace));
+    let grace = runtime.settings.dynamic_queue_idle_grace;
+    let registration = Arc::new(QueueConfig::as_dynamic("warm"));
     let mut controls = QueueControlsMap::new();
     let queue = "warm#one";
     let control = controls.get_or_create(queue.into(), QueueRuntimeConfig::new(1));
@@ -1544,14 +1540,12 @@ async fn failed_discovery_scan_retains_existing_controls() -> TestResult {
     let storage = Storage::builder()
         .namespace(random_string())
         .build_from_pool(proxy.pool.clone())?;
-    let runtime = Arc::new(Runtime::new(
-        storage,
-        Config::<()>::new(),
-        RuntimeSettings::new(),
-    ));
+    let mut settings = RuntimeSettings::new();
+    settings.dynamic_queue_idle_grace = Duration::ZERO;
+    let runtime = Arc::new(Runtime::new(storage, Config::<()>::new(), settings));
     let mut controls = QueueControlsMap::new();
     let control = controls.get_or_create("scan#one".into(), QueueRuntimeConfig::new(1));
-    let registration = Arc::new(QueueConfig::as_dynamic("scan").idle_grace(Duration::ZERO));
+    let registration = Arc::new(QueueConfig::as_dynamic("scan"));
     let (tx, _rx) = mpsc::channel(1);
     let batchers = Batchers::default();
     start_new_queues(&runtime, &registration, &tx, &batchers, &mut controls).await?;
@@ -1608,11 +1602,8 @@ async fn dynamic_retirement_waits_for_a_committed_claim_before_redispatch() -> T
     let calls = Arc::new(AtomicUsize::new(0));
     let runtime = storage
         .runtime(Arc::clone(&calls))
-        .queue_with(
-            QueueConfig::as_dynamic("race")
-                .idle_grace(Duration::ZERO)
-                .discovery_interval(Duration::from_millis(10)),
-        )
+        .dynamic_queue_idle_grace(Duration::ZERO)
+        .queue_with(QueueConfig::as_dynamic("race").discovery_interval(Duration::from_millis(10)))
         .worker::<ConnectionWorker>()
         .exit_when_processed(4);
     let runner = tokio::spawn(runtime.run());
@@ -1654,39 +1645,48 @@ async fn dynamic_retirement_releases_dispatchers_watchers_and_batchers() -> Test
             crate::worker_registry::job_batch_factory::<ConnectionWorker, _>,
         ),
     );
-    let mut settings = RuntimeSettings::new();
-    settings.idle_poll_interval = Duration::from_secs(60);
+    let settings = storage
+        .runtime(())
+        .idle_poll_interval(Duration::from_secs(60))
+        .dynamic_queue_idle_grace(Duration::from_millis(50))
+        .settings();
     let runtime = Arc::new(Runtime::new(storage.clone(), config, settings));
     let stats = Arc::new(Mutex::new(Stats::default()));
     let calls = Arc::new(AtomicUsize::new(0));
-    let coordinator = tokio::spawn(run(
-        Arc::clone(&runtime),
-        Arc::clone(&stats),
-        Ctx::new(Arc::clone(&calls)),
-        QueueConfig::as_dynamic("batch")
-            .idle_grace(Duration::from_millis(50))
-            .discovery_interval(Duration::from_millis(10)),
-    ));
+    let prefixes = ["batch", "other"];
+    let coordinators = prefixes.map(|prefix| {
+        tokio::spawn(run(
+            Arc::clone(&runtime),
+            Arc::clone(&stats),
+            Ctx::new(Arc::clone(&calls)),
+            QueueConfig::as_dynamic(prefix).discovery_interval(Duration::from_millis(10)),
+        ))
+    });
 
-    // Run the same names twice. The second wave requires rediscovery long
-    // before an old dispatcher's idle sleep could finish.
+    // Wait for retirement under both prefixes before returning work. Only
+    // discovery and result collection stay alive for each prefix.
     for wave in 1..=2 {
-        for i in 0..16 {
-            storage
-                .internal
-                .enqueue(JobEnvelope::new(format!("batch#{i}"), ConnectionJob)?)
-                .await?;
+        for prefix in prefixes {
+            for i in 0..8 {
+                storage
+                    .internal
+                    .enqueue(JobEnvelope::new(format!("{prefix}#{i}"), ConnectionJob)?)
+                    .await?;
+            }
         }
         tokio::time::timeout(Duration::from_secs(5), async {
-            // Only discovery and result collection stay alive.
-            while stats.lock().await.succeeded != wave * 16 || runtime.tasks.len() != 2 {
+            while stats.lock().await.succeeded != wave * 16
+                || runtime.tasks.len() != 2 * prefixes.len()
+            {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await?;
     }
     runtime.cancel_token.cancel();
-    tokio::time::timeout(Duration::from_secs(2), coordinator).await???;
+    for coordinator in coordinators {
+        tokio::time::timeout(Duration::from_secs(2), coordinator).await???;
+    }
     assert!(runtime.tasks.is_empty());
     assert!(runtime.take_shutdown_error().is_none());
     assert_eq!(calls.load(Ordering::SeqCst), 32);

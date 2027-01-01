@@ -98,6 +98,9 @@ where
         if let Some(value) = config.idle_poll_interval {
             self = self.idle_poll_interval(value);
         }
+        if let Some(value) = config.dynamic_queue_idle_grace {
+            self = self.dynamic_queue_idle_grace(value);
+        }
         if let Some(value) = config.throttled_queue_fallback_wait {
             self = self.throttled_queue_fallback_wait(value);
         }
@@ -524,7 +527,7 @@ where
     /// - Each unthrottled dispatcher polling an empty queue goes from 1 to 10
     ///   polls/s per process. With the default pool's UNWATCH and PING plus
     ///   LMOVE, that is about 30 Redis commands/s, up from 3.
-    /// - Dynamic queues keep polling during [idle grace](QueueConfig::idle_grace)
+    /// - Dynamic queues keep polling during [idle grace](Self::dynamic_queue_idle_grace)
     ///   (default 30 seconds). This preset leaves grace and
     ///   [discovery](QueueConfig::discovery_interval) unchanged. See
     ///   [idle pickup](Self::idle_poll_interval) when setting job deadlines.
@@ -563,7 +566,7 @@ where
     /// queue. Defaults to 1 second. Shorter delays reduce idle pickup
     /// latency at the cost of more Redis traffic.
     ///
-    /// Dynamic queues use this polling interval during [idle grace](QueueConfig::idle_grace).
+    /// Dynamic queues use this polling interval during [idle grace](Self::dynamic_queue_idle_grace).
     /// New and retired dynamic queues wait for discovery, including when
     /// retries and scheduled jobs become ready. Allow for
     /// [`QueueConfig::discovery_interval`] (500 ms by default) plus Redis scan
@@ -578,6 +581,20 @@ where
     pub fn idle_poll_interval(mut self, interval: Duration) -> Self {
         self.settings.idle_poll_interval =
             require_non_zero_duration("idle_poll_interval", interval);
+        self
+    }
+
+    /// Keeps all drained dynamic queues in this runtime polling for a grace
+    /// period (default 30 seconds). Static queues remain resident.
+    ///
+    /// The first successful discovery pass with no ready list or outstanding
+    /// local work starts the clock. A ready list or a local claim resets it,
+    /// even if the job finishes between scans. Use [`Duration::ZERO`] to
+    /// retire on the first eligible pass.
+    ///
+    /// [`Self::with_env`] reads `OXANA_RUNTIME_DYNAMIC_QUEUE_IDLE_GRACE`.
+    pub fn dynamic_queue_idle_grace(mut self, grace: Duration) -> Self {
+        self.settings.dynamic_queue_idle_grace = grace;
         self
     }
 
@@ -894,6 +911,24 @@ mod tests {
     struct Background;
     impl QueueGroup for Background {
         const NAME: &'static str = "background";
+    }
+
+    #[test]
+    fn dynamic_queue_idle_grace_follows_runtime_setting_precedence() {
+        let config = serde_json::from_str(r#"{"dynamic_queue_idle_grace":"0s"}"#).unwrap();
+        let runtime = test_storage()
+            .runtime(())
+            .with_config(config)
+            .unwrap()
+            .high_throughput();
+        assert_eq!(runtime.settings.dynamic_queue_idle_grace, Duration::ZERO);
+
+        let grace = Duration::from_secs(5);
+        let runtime = runtime
+            .dynamic_queue_idle_grace(grace)
+            .with_config(Default::default())
+            .unwrap();
+        assert_eq!(runtime.settings.dynamic_queue_idle_grace, grace);
     }
 
     #[test]

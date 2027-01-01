@@ -3,9 +3,3 @@ error: discovery_interval_ms can only be used with dynamic queues (use `prefix =
   |
 5 | struct StaticQueue;
   |        ^^^^^^^^^^^
-
-error: idle_grace_ms can only be used with dynamic queues (use `prefix = ...`)
- --> tests/ui/static_queue_discovery_interval.rs:9:8
-  |
-9 | struct StaticGrace;
-  |        ^^^^^^^^^^^

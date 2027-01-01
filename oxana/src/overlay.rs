@@ -134,6 +134,10 @@ pub struct RuntimeConfig {
     /// [`Self::from_env`] reads `OXANA_RUNTIME_IDLE_POLL_INTERVAL`.
     #[serde(with = "optional_duration")]
     pub idle_poll_interval: Option<Duration>,
+    /// Grace before retiring idle dynamic queues. Defaults to `30s`. Use `0s` for the first eligible scan.
+    /// [`Self::from_env`] reads `OXANA_RUNTIME_DYNAMIC_QUEUE_IDLE_GRACE`.
+    #[serde(with = "optional_duration")]
+    pub dynamic_queue_idle_grace: Option<Duration>,
     /// Fallback delay when a throttle has no precise wait time. Defaults to `100ms`.
     /// [`Self::from_env`] reads `OXANA_RUNTIME_THROTTLED_QUEUE_FALLBACK_WAIT`.
     #[serde(with = "optional_duration")]
@@ -315,6 +319,7 @@ impl Overlay for RuntimeConfig {
             "REDIS_FAILURE_TOLERANCE" => self.redis_failure_tolerance = Some(integer(value)?),
             "SHUTDOWN_TIMEOUT" => self.shutdown_timeout = Some(deadline(value)?),
             "IDLE_POLL_INTERVAL" => self.idle_poll_interval = Some(duration(value)?),
+            "DYNAMIC_QUEUE_IDLE_GRACE" => self.dynamic_queue_idle_grace = Some(duration(value)?),
             "THROTTLED_QUEUE_FALLBACK_WAIT" => {
                 self.throttled_queue_fallback_wait = Some(duration(value)?);
             }

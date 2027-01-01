@@ -325,7 +325,6 @@ Queue attributes:
 - `#[oxana(concurrency = Dynamic(2))]` - Set a runtime-adjustable concurrency limit with default `2`
 - `#[oxana(throttle(window_ms = 2000, limit = 5))]` - Configure throttling
 - `#[oxana(discovery_interval_ms = 250)]` - Set the delay between discovery passes for new and retired dynamic queues (default 500 ms)
-- `#[oxana(idle_grace_ms = 5000)]` - Keep a drained dynamic queue polling for five seconds (default 30 seconds, zero for retirement on the first eligible pass)
 
 ### Component Registry
 
@@ -471,7 +470,9 @@ By default, an unthrottled dispatcher claims one job per fetch and waits 1 secon
 
 **Dynamic queues** keep polling and refreshing settings for a 30-second grace period by default. The first successful discovery pass that finds no ready list and no outstanding local work starts the clock. A ready list or a local job resets it, even if the job starts and finishes between scans. The first eligible pass at or after expiry retires the dispatcher and configuration watcher. Failed scans never retire queues.
 
-Set the grace per prefix with `QueueConfig::as_dynamic("tenant").idle_grace(Duration::from_secs(5))` or `#[oxana(prefix = "tenant", idle_grace_ms = 5000)]`. A longer grace lets bursts reuse the same dispatcher. A shorter grace reduces Redis traffic when many queues drain. Use `Duration::ZERO` or `idle_grace_ms = 0` to retire on the first eligible pass.
+Set the grace once for all dynamic queues in a runtime with `storage.runtime(ctx).dynamic_queue_idle_grace(Duration::from_secs(5))`. The same setting is available as `dynamic_queue_idle_grace` in files and `OXANA_RUNTIME_DYNAMIC_QUEUE_IDLE_GRACE` with `.with_env()?`. A longer grace lets bursts reuse the same dispatcher. A shorter grace reduces Redis traffic when many queues drain. Use `Duration::ZERO` or `0s` to retire on the first eligible pass.
+
+**Upgrade all workers that read shared settings first.** Older versions such as 3.0.0-beta.5 reject the new environment variable and file key at startup. Add them only after the rollout.
 
 For sub-second polling on busy queues of short, idempotent jobs with recovery enabled, use the throughput preset.
 
@@ -605,6 +606,7 @@ Use comma-separated names in the environment and arrays in files. Environment li
 | `OXANA_RUNTIME_EXCEPT_GROUPS`, `OXANA_RUNTIME_EXCEPT_QUEUES` | No exclusions |
 | `OXANA_RUNTIME_PREFETCH_LIMIT` | `1` (range 1–32) |
 | `OXANA_RUNTIME_IDLE_POLL_INTERVAL` | `1s` |
+| `OXANA_RUNTIME_DYNAMIC_QUEUE_IDLE_GRACE` | `30s` |
 | `OXANA_RUNTIME_THROTTLED_QUEUE_FALLBACK_WAIT` | `100ms` |
 | `OXANA_RUNTIME_RETRY_POLL_INTERVAL`, `OXANA_RUNTIME_SCHEDULE_POLL_INTERVAL` | `300ms` each |
 | `OXANA_RUNTIME_SHUTDOWN_TIMEOUT` | `180s` |
@@ -625,7 +627,7 @@ Use comma-separated names in the environment and arrays in files. Environment li
 | `OXANA_STORAGE_REDIS_RESPONSE_TIMEOUT` | `60s` |
 | `OXANA_STORAGE_DEAD_JOB_LIMIT` | `1000` |
 
-Durations require units, including `0s`. Use positive durations except for the cron initial offset, cron lookahead and shutdown timeout. A shutdown timeout of `0s` sets an immediate deadline. Use `unlimited` for no shutdown deadline or no dead-job retention cap (`Limit::Unlimited` in Rust). Otherwise the retention limit must be positive. Pool settings only affect pools Oxana creates.
+Durations require units, including `0s`. Use positive durations except for dynamic queue idle grace, cron initial offset, cron lookahead and shutdown timeout. A shutdown timeout of `0s` sets an immediate deadline. Use `unlimited` for no shutdown deadline or no dead-job retention cap (`Limit::Unlimited` in Rust). Otherwise the retention limit must be positive. Pool settings only affect pools Oxana creates.
 
 **Keep fleet settings consistent.** Use the same namespace on producers, workers and monitoring processes. Coordinate the retention limit, heartbeat interval and dead-process threshold across workers. `run()` rejects a threshold at or below the local heartbeat interval. Leave enough margin for every peer or running jobs may be recovered prematurely and executed twice.
 

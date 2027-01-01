@@ -190,7 +190,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn ready_queue_restarts_default_idle_grace_but_empty_polls_do_not() {
-        let grace = crate::QueueConfig::as_dynamic("queue").idle_grace;
+        let grace = crate::config::RuntimeSettings::new().dynamic_queue_idle_grace;
         assert_eq!(grace, Duration::from_secs(30));
         let mut controls = QueueControlsMap::new();
         let key = "queue#one".to_owned();
