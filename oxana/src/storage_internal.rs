@@ -3,7 +3,7 @@ use futures::TryStreamExt;
 use std::{
     collections::{HashMap, HashSet},
     sync::atomic::{AtomicU32, Ordering},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, OnceLock, Weak},
     time::Duration,
 };
 use tokio_util::sync::CancellationToken;
@@ -104,15 +104,38 @@ pub(crate) struct StorageInternal {
     started_at: i64,
     instance_id: String,
     consecutive_redis_failures: Arc<AtomicU32>,
-    cancellations: Arc<Mutex<Vec<RunningJob>>>,
+    cancellations: Arc<Mutex<Vec<Weak<RunningJob>>>>,
     dead_job_limit: Option<usize>,
 }
 
-#[derive(Clone)]
-struct RunningJob {
-    id: JobId,
+pub(crate) struct RunningJob {
+    pub(crate) id: JobId,
     created_at: i64,
-    token: Weak<CancellationToken>,
+    token: OnceLock<CancellationToken>,
+}
+
+impl RunningJob {
+    pub(crate) fn new(id: JobId, created_at: i64) -> Self {
+        Self {
+            id,
+            created_at,
+            token: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.token
+            .get()
+            .is_some_and(CancellationToken::is_cancelled)
+    }
+
+    fn token(&self) -> &CancellationToken {
+        self.token.get_or_init(CancellationToken::new)
+    }
+
+    pub(crate) async fn cancelled(&self) {
+        self.token().cancelled().await;
+    }
 }
 
 // Keep the fixed-width enqueue protocol for chunks without aliases. Both
@@ -1334,14 +1357,15 @@ impl StorageInternal {
         self.update_jobs(envelopes).await
     }
 
-    pub(crate) fn cancellation_token(&self, id: &JobId, created_at: i64) -> Arc<CancellationToken> {
-        let token = Arc::new(CancellationToken::new());
-        self.cancellations.lock().unwrap().push(RunningJob {
-            id: id.clone(),
-            created_at,
-            token: Arc::downgrade(&token),
-        });
-        token
+    // Register before the handler runs so its first check sees earlier heartbeats.
+    // Only a waiter or a matching request needs a cancellation token.
+    pub(crate) fn register_running_job(&self, id: JobId, created_at: i64) -> Arc<RunningJob> {
+        let job = Arc::new(RunningJob::new(id, created_at));
+        self.cancellations
+            .lock()
+            .unwrap()
+            .push(Arc::downgrade(&job));
+        job
     }
 
     pub(crate) async fn cancel_job(&self, id: &JobId) -> Result<bool, OxanaError> {
@@ -2439,12 +2463,15 @@ impl StorageInternal {
             serde_json::to_string(&process)?,
         )
         .ignore();
-        // Keep only live contexts and snapshot their tokens before awaiting Redis.
-        let running = {
-            let mut jobs = self.cancellations.lock().unwrap();
-            jobs.retain(|job| job.token.strong_count() > 0);
-            jobs.clone()
-        };
+        // Snapshot live jobs without holding the registry lock across Redis I/O.
+        let mut running = Vec::new();
+        self.cancellations.lock().unwrap().retain(|job| {
+            let Some(job) = job.upgrade() else {
+                return false;
+            };
+            running.push(job);
+            true
+        });
         if running.is_empty() {
             let _: () = pipe.query_async(&mut redis).await?;
         } else {
@@ -2454,10 +2481,8 @@ impl StorageInternal {
                 .query_async(&mut redis)
                 .await?;
             for (job, request) in running.into_iter().zip(requests) {
-                if request == Some(job.created_at)
-                    && let Some(token) = job.token.upgrade()
-                {
-                    token.cancel();
+                if request == Some(job.created_at) {
+                    job.token().cancel();
                 }
             }
         }

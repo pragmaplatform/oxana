@@ -42,6 +42,8 @@ The existing Divan concurrency benchmark preloads jobs and includes a Tokio slee
 
 ## Historical reference results
 
+For the [beta.7 measurements](oxana/README.md#benchmarks), the individual rate uses `end_to_end` and the batch rate uses `batch_worker`. The older runs below used different builds and polling defaults. Use matched runs on the same host to measure a code change.
+
 Intel Core i9-13900 (24 cores, 32 threads), 62.5 GiB RAM, Rust 1.100.1, Redis 8.10.1 over loopback. Redis ran on CPU 2 and the benchmark on CPUs 4, 6, 8, 10 and 12. Producer-only cases used `--enqueue-cpu 12`. The two profiles ran sequentially on the same release binary on a shared host. Each cell shows the median of three runs [min, max]. Rates are jobs/s and pickup latencies are in ms.
 
 These runs predate the change to a 1 s default. The former default profile (v3) used a 10 s delay throughout. Main (v2, `bd9a8a7`) used 100 ms for throughput and 10 s for latency. Use fresh runs of the same suite for code comparisons.
