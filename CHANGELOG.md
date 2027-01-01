@@ -4,11 +4,6 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-### Changed
-
-- Drained dynamic queues now retire after a 30-second idle grace period by default. Polling continues during grace, starting when discovery finds no ready list and no outstanding local work. Returning work resets the grace period. Set `RuntimeBuilder::dynamic_queue_idle_grace` or `OXANA_RUNTIME_DYNAMIC_QUEUE_IDLE_GRACE` once for all dynamic queues in a runtime. Zero retires each queue on its first eligible discovery pass. Upgrade all workers that read shared settings before adding the environment variable or file key. Older versions reject unknown settings.
-- After retirement, returning jobs, including retries and scheduled jobs, can wait for `discovery_interval` (500 ms by default) plus Redis scan and setup time. Allow for this delay in latest-start deadlines, even with `.high_throughput()`. An active watcher can keep its last valid settings through tolerated refresh failures. After retirement, rediscovery requires any stored prefix and child settings to be valid. Static queues are unchanged. No code changes or Redis migration are required.
-
 ## [3.0.0-beta.5] - 2027-01-01
 
 ### Changed

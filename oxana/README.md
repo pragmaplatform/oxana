@@ -324,7 +324,7 @@ Queue attributes:
 - `#[oxana(concurrency = 2)]` - Set a fixed concurrency limit
 - `#[oxana(concurrency = Dynamic(2))]` - Set a runtime-adjustable concurrency limit with default `2`
 - `#[oxana(throttle(window_ms = 2000, limit = 5))]` - Configure throttling
-- `#[oxana(discovery_interval_ms = 250)]` - Set the delay between discovery passes for new and retired dynamic queues (default 500 ms)
+- `#[oxana(discovery_interval_ms = 250)]` - Set how often new dynamic queues are discovered (dynamic queues only)
 
 ### Component Registry
 
@@ -466,13 +466,7 @@ Runtime configuration is done on the typed runtime builder, which allows you to:
 
 #### Throughput and idle pickup
 
-By default, an unthrottled dispatcher claims one job per fetch and waits 1 second after an empty poll. With the default pool, that costs about 3 Redis commands per second per process for each dispatcher polling an empty queue. Static queues keep their dispatchers.
-
-**Dynamic queues** keep polling and refreshing settings for a 30-second grace period by default. The first successful discovery pass that finds no ready list and no outstanding local work starts the clock. A ready list or a local job resets it, even if the job starts and finishes between scans. The first eligible pass at or after expiry retires the dispatcher and configuration watcher. Failed scans never retire queues.
-
-Set the grace once for all dynamic queues in a runtime with `storage.runtime(ctx).dynamic_queue_idle_grace(Duration::from_secs(5))`. The same setting is available as `dynamic_queue_idle_grace` in files and `OXANA_RUNTIME_DYNAMIC_QUEUE_IDLE_GRACE` with `.with_env()?`. A longer grace lets bursts reuse the same dispatcher. A shorter grace reduces Redis traffic when many queues drain. Use `Duration::ZERO` or `0s` to retire on the first eligible pass.
-
-**Upgrade all workers that read shared settings first.** Older versions such as 3.0.0-beta.5 reject the new environment variable and file key at startup. Add them only after the rollout.
+By default, an unthrottled dispatcher claims one job per fetch and waits 1 second after an empty poll. Each idle unthrottled queue, including each dynamic child, costs about 1 poll and 3 Redis commands per second per process with the default pool.
 
 For sub-second polling on busy queues of short, idempotent jobs with recovery enabled, use the throughput preset.
 
@@ -483,11 +477,9 @@ let runtime = storage
     .high_throughput();
 ```
 
-The preset shortens the empty poll delay to 100 ms (about 30 Redis commands/s per polling unthrottled dispatcher) and gradually increases fetches to 32 jobs as capacity allows. Throttled queues still claim singly. Larger fetches can give one process more of a burst and hold more payloads in memory.
+The preset polls empty queues every 100 ms (about 30 Redis commands/s per idle unthrottled queue per process) and gradually increases fetches to 32 jobs as capacity allows. Throttled queues still claim singly. Larger fetches can give one process more of a burst and hold more payloads in memory.
 
-**New and retired dynamic queues** wait for discovery, including when a retry or scheduled job becomes ready. During grace, returning jobs use the existing dispatcher’s polling interval. Allow for `QueueConfig::discovery_interval` (500 ms by default) plus Redis scan and queue setup time. Neither `.high_throughput()` nor `.idle_poll_interval(...)` shortens discovery. For tight latest-start deadlines, account for this delay or tune the discovery interval. More frequent scans increase Redis work.
-
-Shutdown drains running handlers. Unstarted claims can wait for recovery after a deploy or crash. **With `resurrect = false`, even unstarted claims can be discarded.** In that case prefer single claims. For faster polling alone, use `.idle_poll_interval(std::time::Duration::from_millis(100))`. For larger fetches alone, use `.prefetch_limit(32)`. Either setter can also follow `.high_throughput()` to override that setting. Use `.redis_error_backoff(duration)` to control the wait after a tolerated Redis failure.
+Shutdown drains running handlers. Unstarted claims can wait for recovery after a deploy or crash. **With `resurrect = false`, even unstarted claims can be discarded.** In that case prefer single claims. For faster pickup alone, use `.idle_poll_interval(std::time::Duration::from_millis(100))`. For larger fetches alone, use `.prefetch_limit(32)`. Either setter can also follow `.high_throughput()` to override that setting. Use `.redis_error_backoff(duration)` to control the wait after a tolerated Redis failure.
 
 #### Queue Selection
 
@@ -606,7 +598,6 @@ Use comma-separated names in the environment and arrays in files. Environment li
 | `OXANA_RUNTIME_EXCEPT_GROUPS`, `OXANA_RUNTIME_EXCEPT_QUEUES` | No exclusions |
 | `OXANA_RUNTIME_PREFETCH_LIMIT` | `1` (range 1–32) |
 | `OXANA_RUNTIME_IDLE_POLL_INTERVAL` | `1s` |
-| `OXANA_RUNTIME_DYNAMIC_QUEUE_IDLE_GRACE` | `30s` |
 | `OXANA_RUNTIME_THROTTLED_QUEUE_FALLBACK_WAIT` | `100ms` |
 | `OXANA_RUNTIME_RETRY_POLL_INTERVAL`, `OXANA_RUNTIME_SCHEDULE_POLL_INTERVAL` | `300ms` each |
 | `OXANA_RUNTIME_SHUTDOWN_TIMEOUT` | `180s` |
@@ -627,7 +618,7 @@ Use comma-separated names in the environment and arrays in files. Environment li
 | `OXANA_STORAGE_REDIS_RESPONSE_TIMEOUT` | `60s` |
 | `OXANA_STORAGE_DEAD_JOB_LIMIT` | `1000` |
 
-Durations require units, including `0s`. Use positive durations except for dynamic queue idle grace, cron initial offset, cron lookahead and shutdown timeout. A shutdown timeout of `0s` sets an immediate deadline. Use `unlimited` for no shutdown deadline or no dead-job retention cap (`Limit::Unlimited` in Rust). Otherwise the retention limit must be positive. Pool settings only affect pools Oxana creates.
+Durations require units, including `0s`. Use positive durations except for the cron initial offset, cron lookahead and shutdown timeout. A shutdown timeout of `0s` sets an immediate deadline. Use `unlimited` for no shutdown deadline or no dead-job retention cap (`Limit::Unlimited` in Rust). Otherwise the retention limit must be positive. Pool settings only affect pools Oxana creates.
 
 **Keep fleet settings consistent.** Use the same namespace on producers, workers and monitoring processes. Coordinate the retention limit, heartbeat interval and dead-process threshold across workers. `run()` rejects a threshold at or below the local heartbeat interval. Leave enough margin for every peer or running jobs may be recovered prematurely and executed twice.
 

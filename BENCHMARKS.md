@@ -21,15 +21,11 @@ Wait for PONG before running. To measure a code change, run the same profile bef
 
 The default profile uses one claim per fetch and a 1 s delay after an empty poll. `--high-throughput` applies `storage.runtime(ctx).high_throughput()` during both warmup and measurement. Producer-only cases do not use a runtime and serve as controls.
 
-- **Polling** switches to 100 ms. Each unthrottled dispatcher polling an empty queue goes from about 1 to 10 polls/s per process. With the default pool, UNWATCH, PING and LMOVE total about 3 versus 30 commands/s, excluding background tasks.
+- **Polling** switches to 100 ms. Each idle unthrottled queue per process, including each dynamic child, goes from about 1 to 10 polls/s. With the default pool, UNWATCH, PING and LMOVE total about 3 versus 30 commands/s, excluding background tasks.
 - **Prefetch** grows from one to at most 32 claims per fetch using available queue permits. Busy queues pipeline LMOVE and read payloads with HMGET. Throttled queues still claim singly. More payloads can be buffered up to queue concurrency, and one process can take more of a burst.
 - **Recovery** still uses the processing list. Shutdown drains running handlers, but unstarted claims may wait for a recovery scan. After a crash, allow for heartbeat expiry (5 s by default), the next scan (every 2 s) and queue delay. Side effects can repeat after a crash before acknowledgment. With `resurrect = false`, even unstarted claims may be discarded on shutdown or crash.
 
-Use the preset for short, idempotent jobs with recovery enabled. Set `.prefetch_limit(32)` alone to keep the 1 s poll or `.idle_poll_interval(Duration::from_millis(100))` alone for faster polling with single claims. Either setter can override the preset when called after it.
-
-These benchmarks use a static queue. For dynamic queues, measure idle traffic both during and after `RuntimeBuilder::dynamic_queue_idle_grace` (30 seconds by default). Polling and configuration refresh continue during grace. The first successful discovery pass with no ready list or outstanding local work starts the clock. Ready or locally processed work resets it. Set `.dynamic_queue_idle_grace(Duration::ZERO)` to retire all dynamic queues in the runtime on their first eligible pass.
-
-A new or retired child can wait for `QueueConfig::discovery_interval` (500 ms by default) plus Redis scan and setup time. Include that delay when sizing latest-start deadlines, even with `.high_throughput()`. The preset leaves discovery and idle grace unchanged.
+Use the preset for short, idempotent jobs with recovery enabled. Set `.prefetch_limit(32)` alone to keep the 1 s poll or `.idle_poll_interval(Duration::from_millis(100))` alone for quicker pickup with single claims. Either setter can override the preset when called after it.
 
 ## Cases
 
