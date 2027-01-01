@@ -18,7 +18,7 @@
                 Oxana
             </a>
             <nav>
-                <a href="https://docs.rs/oxana/latest/oxana/">API docs ↗</a>
+                <a href="https://docs.rs/oxana/3.0.0-beta.6/oxana/">API docs ↗</a>
                 <a href="#benchmarks">Benchmarks</a>
                 <a href="#dashboard">Dashboard</a>
                 <a href="https://github.com/pragmaplatform/oxana/blob/main/CHANGELOG.md">Changelog</a>
@@ -34,7 +34,7 @@
                 <p>Oxana is a Redis-backed job queue for Tokio. Write an async worker and let Oxana handle scheduling, retries, and crash recovery.</p>
                 <div class="actions">
                     <a class="btn primary" href="#quick-start">Quick start <span aria-hidden="true">↓</span></a>
-                    <a class="btn" href="https://crates.io/crates/oxana">crates.io <span aria-hidden="true">↗</span></a>
+                    <a class="btn" href="https://crates.io/crates/oxana/3.0.0-beta.6">crates.io (beta) <span aria-hidden="true">↗</span></a>
                 </div>
             </div>
             <div class="flow" aria-hidden="true">
@@ -114,24 +114,22 @@
         <section class="split" id="quick-start">
             <div>
                 <h2>Quick start</h2>
-                <p>Try queuing the same account sync twice with stable Oxana 2.9.2. Add these dependencies to a new binary project using Rust 1.89 or newer.</p>
-                <p>Trying Oxana 3.0.0-beta.5? Use the <a href="https://github.com/pragmaplatform/oxana#quick-start">beta quick start</a> for the new worker API or see the <a href="https://github.com/pragmaplatform/oxana/blob/main/MIGRATION.md">migration guide</a>.</p>
+                <p>Queue the same account sync twice with Oxana 3.0.0-beta.6. In a new binary project using Rust 1.89 or newer, add these dependencies.</p>
+                <p>Upgrading from 2.x? See the <a href="https://github.com/pragmaplatform/oxana/blob/main/MIGRATION.md">migration guide</a> for worker registration and enqueue results. For the stable release, see the <a href="https://docs.rs/oxana/2.9.2/oxana/">2.9.2 docs</a>.</p>
                 <div class="panel">
                     <div class="heading row">Cargo.toml</div>
                     <pre><code class="language-toml"><span class="table">[dependencies]</span>
-<span class="key">oxana</span> = <span class="string">"2.9.2"</span>
+<span class="key">oxana</span> = <span class="string">"3.0.0-beta.6"</span>
 <span class="key">serde</span> = { <span class="key">version</span> = <span class="string">"1"</span>, <span class="key">features</span> = [<span class="string">"derive"</span>] }
 <span class="key">tokio</span> = { <span class="key">version</span> = <span class="string">"1"</span>, <span class="key">features</span> = [
     <span class="string">"macros"</span>, <span class="string">"rt-multi-thread"</span>
-] }
-<span class="key">async-trait</span> = <span class="string">"0.1"</span></code></pre>
+] }</code></pre>
                 </div>
                 <p>Copy the example into <code>src/main.rs</code>. Start Redis locally, then run the worker.</p>
                 <pre class="panel"><code class="language-bash"><span class="keyword">export</span> <span class="variable">REDIS_URL</span>=<span class="string">redis://127.0.0.1:6379</span>
 <span class="command">cargo</span> run</code></pre>
-                <p>Both calls use <code>sync:42</code>. Oxana skips the second enqueue, so you’ll see <code>Syncing account 42</code> once. Press Ctrl+C for a graceful shutdown.</p>
+                <p>Both calls use <code>sync:42</code>. Since the first job is still queued, the second call returns <code>EnqueueOutcome::Skipped</code>. You’ll see a duplicate notice and one <code>Syncing account 42</code> line. Press Ctrl+C to shut down.</p>
                 <a href="https://github.com/pragmaplatform/oxana/tree/main/oxana/examples">More examples ↗</a>
-                <p>Upgrading from 2.8? Idle unthrottled queues now poll every second instead of every 10 seconds. Check the <a href="https://github.com/pragmaplatform/oxana/blob/main/CHANGELOG.md#290---2026-12-18">2.9 release notes</a> for Redis traffic and dynamic queue naming changes.</p>
             </div>
             <div class="panel example">
                 <div class="heading row">
@@ -140,7 +138,7 @@
                         <button hidden aria-controls="worker" aria-expanded="false">Expand</button>
                     </div>
                 </div>
-                <pre id="worker" tabindex="0" aria-label="Rust worker example"><code class="language-rust"><span class="keyword">use</span> oxana::{<span class="type">BoxError</span>, <span class="type">JobContext</span>, <span class="type">Storage</span>};
+                <pre id="worker" tabindex="0" aria-label="Rust worker example"><code class="language-rust"><span class="keyword">use</span> oxana::{<span class="type">BoxError</span>, <span class="type">EnqueueOutcome</span>, <span class="type">Storage</span>};
 <span class="keyword">use</span> serde::{<span class="type">Deserialize</span>, <span class="type">Serialize</span>};
 
 #[<span class="attribute">derive</span>(<span class="type">Debug</span>, <span class="type">Serialize</span>, <span class="type">Deserialize</span>, oxana::<span class="type">Job</span>)]
@@ -149,16 +147,11 @@
     id: <span class="type">u64</span>,
 }
 
-#[<span class="attribute">derive</span>(oxana::<span class="type">Worker</span>)]
-#[<span class="attribute">oxana</span>(max_retries = <span class="number">3</span>)]
 <span class="keyword">struct</span> <span class="type">SyncWorker</span>;
 
+#[<span class="attribute">oxana::worker</span>(max_retries = <span class="number">3</span>)]
 <span class="keyword">impl</span> <span class="type">SyncWorker</span> {
-    <span class="keyword">async</span> <span class="keyword">fn</span> <span class="function">process</span>(
-        &amp;<span class="keyword">self</span>,
-        job: <span class="type">SyncJob</span>,
-        _ctx: &amp;<span class="type">JobContext</span>,
-    ) -&gt; <span class="type">Result</span>&lt;(), <span class="type">BoxError</span>&gt; {
+    <span class="keyword">async</span> <span class="keyword">fn</span> <span class="function">process</span>(&amp;<span class="keyword">self</span>, job: <span class="type">SyncJob</span>) -&gt; <span class="type">Result</span>&lt;(), <span class="type">BoxError</span>&gt; {
         <span class="function">println!</span>(<span class="string">"Syncing account {}"</span>, job.id);
         <span class="type">Ok</span>(())
     }
@@ -168,20 +161,20 @@
 #[<span class="attribute">oxana</span>(key = <span class="string">"sync"</span>, concurrency = <span class="number">2</span>)]
 <span class="keyword">struct</span> <span class="type">SyncQueue</span>;
 
-#[<span class="attribute">derive</span>(<span class="type">Clone</span>)]
-<span class="keyword">struct</span> <span class="type">WorkerContext</span>;
-
 #[<span class="attribute">tokio::main</span>]
 <span class="keyword">async</span> <span class="keyword">fn</span> <span class="function">main</span>() -&gt; <span class="type">Result</span>&lt;(), oxana::<span class="type">OxanaError</span>&gt; {
     <span class="keyword">let</span> storage = <span class="type">Storage</span>::<span class="function">from_env</span>()?;
     <span class="keyword">for</span> _ <span class="keyword">in</span> <span class="number">0</span>..<span class="number">2</span> {
-        storage.<span class="function">enqueue</span>(<span class="type">SyncQueue</span>, <span class="type">SyncJob</span> { id: <span class="number">42</span> }).<span class="keyword">await</span>?;
+        <span class="keyword">let</span> outcome = storage.<span class="function">enqueue</span>(<span class="type">SyncQueue</span>, <span class="type">SyncJob</span> { id: <span class="number">42</span> }).<span class="keyword">await</span>?;
+        <span class="keyword">if let</span> <span class="type">EnqueueOutcome</span>::<span class="type">Skipped</span>(id) = outcome {
+            <span class="function">println!</span>(<span class="string">"Skipped duplicate {id}"</span>);
+        }
     }
 
     storage
-        .<span class="function">runtime</span>(<span class="type">WorkerContext</span>)
+        .<span class="function">runtime</span>(())
         .<span class="function">queue</span>::&lt;<span class="type">SyncQueue</span>&gt;()
-        .<span class="function">worker</span>::&lt;<span class="type">SyncWorker</span>, <span class="type">SyncJob</span>&gt;()
+        .<span class="function">worker</span>::&lt;<span class="type">SyncWorker</span>&gt;()
         .<span class="function">run</span>()
         .<span class="keyword">await</span>?;
     <span class="type">Ok</span>(())
@@ -192,7 +185,7 @@
         <section class="split" id="benchmarks">
             <div>
                 <h2>Benchmarks</h2>
-                <p>One process running <a href="https://github.com/pragmaplatform/oxana/tree/516d507">Oxana at <code>516d507</code></a> processed no-op jobs on one queue at concurrency 100. Redis 8.10.1 ran on one logical CPU of the same Intel Core i9-13900 over loopback with persistence off.</p>
+                <p>One process running <a href="https://github.com/pragmaplatform/oxana/tree/c659a7df769ab24ef3568d5329785dbd3086f6e7">Oxana 3.0.0-beta.6 at <code>c659a7df</code></a> processed no-op jobs on one queue at concurrency 100. We ran the suite twice, with three rounds per run. Each run used a fresh Redis 8.10.1 instance on one logical CPU of the same Intel Core i9-13900, with persistence off and a loopback connection.</p>
                 <p>On unthrottled queues, the <a href="https://github.com/pragmaplatform/oxana/blob/main/oxana/README.md#throughput-and-idle-pickup">high-throughput preset</a> polls every 100 ms and prefetches up to 32 jobs. This increases idle Redis traffic and memory use.</p>
                 <a href="https://github.com/pragmaplatform/oxana#benchmarks">Redis setup and reproduction steps ↗</a>
                 <pre><code>python3 scripts/queue_bench.py run <span>--high-throughput</span></code></pre>
@@ -200,15 +193,15 @@
             <figure class="panel">
                 <figcaption>
                     Jobs per second
-                    <span>Median of three runs with <code>.high_throughput()</code></span>
+                    <span>Median of six rounds with <code>.high_throughput()</code></span>
                 </figcaption>
                 <dl>
                     <dt>Individual jobs</dt>
-                    <dd style="--rate: 47309">47,309</dd>
+                    <dd style="--rate: 129341">129,341</dd>
                     <dt>Batch jobs</dt>
-                    <dd style="--rate: 183524">183,524</dd>
+                    <dd style="--rate: 160750">160,750</dd>
                 </dl>
-                <p>Individual jobs are timed from enqueue through shutdown. Batch jobs start with a full queue and run in groups of up to 50.</p>
+                <p>The individual test times 30,000 jobs from enqueue through shutdown. The batch test starts with 100,000 jobs already queued and processes up to 50 at a time.</p>
             </figure>
         </section>
 
@@ -227,8 +220,8 @@
     <footer class="wrap row">
         <span>Oxana · MIT License</span>
         <div class="actions">
-            <a href="https://docs.rs/oxana/latest/oxana/">docs.rs</a>
-            <a href="https://crates.io/crates/oxana">crates.io</a>
+            <a href="https://docs.rs/oxana/3.0.0-beta.6/oxana/">docs.rs</a>
+            <a href="https://crates.io/crates/oxana/3.0.0-beta.6">crates.io</a>
             <a href="https://github.com/pragmaplatform/oxana">GitHub</a>
             <a href="https://github.com/pragmaplatform/oxana/blob/main/CHANGELOG.md">Changelog</a>
         </div>

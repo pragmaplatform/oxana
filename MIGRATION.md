@@ -1,6 +1,8 @@
 # Migrating from Oxana 2 to 3
 
-Set the version of `oxana` in your `Cargo.toml` to `"3.0.0-beta.5"` and keep your existing features. Update `oxana-web`, `oxana-mcp`, and any direct `oxana-macros` dependency to the same version. Cargo requires an explicit prerelease version to opt in to the beta.
+Set the version of `oxana` in your `Cargo.toml` to `"3.0.0-beta.6"` and keep your existing features. Update `oxana-web`, `oxana-mcp`, and any direct `oxana-macros` dependency to the same version. Cargo requires an explicit prerelease version to opt in to the beta.
+
+Upgrading from 2.8 or earlier? Check the [2.9 compatibility notes](CHANGELOG.md#290---2026-12-18) first. Empty unthrottled queues poll every second instead of every 10 seconds by default, increasing idle Redis traffic. Drain or statically register dynamic queues whose names don’t match `prefix#instance` or the legacy `prefix-instance` format.
 
 ## Worker definitions
 
@@ -61,7 +63,7 @@ Remove `.shutdown_on_ctrl_c()` to keep the default listener. It handles SIGINT a
 | `dequeue_timeout` | `idle_poll_interval` | After polling an empty unthrottled queue |
 | `dispatcher_idle_sleep` | `redis_error_backoff` | After a tolerated Redis failure |
 
-Both settings still default to one second and require a nonzero duration. The high-throughput preset sets the idle poll interval to 100 ms.
+As in Oxana 2.9, both settings default to one second and require a nonzero duration. The high-throughput preset sets the idle poll interval to 100 ms.
 
 ### Environment settings
 
