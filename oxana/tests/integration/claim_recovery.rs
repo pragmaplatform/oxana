@@ -82,12 +82,94 @@ async fn committed_claim_with_lost_reply_is_recovered() -> TestResult {
 }
 
 #[tokio::test]
-async fn shutdown_during_prefetch_recovers_unstarted_claims() -> TestResult {
+async fn non_resurrectable_registration_keeps_payload_disconnect_retryable() -> TestResult {
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Once;
+
+    impl oxana::Job for Once {
+        fn should_resurrect() -> bool {
+            false
+        }
+    }
+
+    struct OnceWorker(Arc<State>);
+
+    impl oxana::FromContext<Arc<State>> for OnceWorker {
+        fn from_context(state: &oxana::Ctx<Arc<State>>) -> Self {
+            Self(Arc::clone(state))
+        }
+    }
+
+    impl oxana::Worker for OnceWorker {
+        type Job = Once;
+        type Error = std::io::Error;
+
+        async fn process(&self, _: Once, ctx: &oxana::JobContext) -> Result<(), Self::Error> {
+            self.0.executed.lock().await.push(ctx.meta.id.clone());
+            Ok(())
+        }
+    }
+
     let namespace = random_string();
     let queue = random_string();
     let storage = Storage::builder()
         .namespace(&namespace)
         .build_from_pool(setup())?;
+    let mut ids = vec![
+        storage
+            .enqueue(RecoveryQueue(queue.clone()), RecoveryJob { block: false })
+            .await?
+            .into_id(),
+    ];
+    for _ in 0..2 {
+        ids.push(
+            storage
+                .enqueue(RecoveryQueue(queue.clone()), Once)
+                .await?
+                .into_id(),
+        );
+    }
+    // Drop the separate payload reply after both IDs have reached the dispatcher.
+    let proxy = RedisProxy::start(vec!["HMGET".into(), format!("{namespace}:jobs")], true).await?;
+    let state = Arc::new(State::default());
+    let runtime = Storage::builder()
+        .namespace(namespace)
+        .build_from_pool(proxy.pool.clone())?
+        .runtime(Arc::clone(&state))
+        .high_throughput()
+        .queue_with(QueueConfig::as_static(queue).concurrency(3))
+        .worker::<OnceWorker>()
+        .worker::<RecoveryWorker>()
+        .exit_when_processed(3);
+    let stats = tokio::time::timeout(WAIT, runtime.run()).await??;
+    assert!(proxy.injected());
+    assert_eq!(proxy.claim_count(), 3);
+    assert_eq!(stats.succeeded, 3);
+    let mut executed = state.executed.lock().await.clone();
+    executed.sort();
+    ids.sort();
+    assert_eq!(executed, ids);
+    assert_eq!(storage.jobs_count().await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn shutdown_during_prefetch_recovers_unstarted_claims() -> TestResult {
+    recover_bulk_claim(false).await
+}
+
+#[tokio::test]
+async fn lost_bulk_reply_stops_dispatch_without_replaying_and_recovers() -> TestResult {
+    recover_bulk_claim(true).await
+}
+
+async fn recover_bulk_claim(disconnect: bool) -> TestResult {
+    let pool = setup();
+    let namespace = random_string();
+    let queue = random_string();
+    let storage = Storage::builder()
+        .namespace(&namespace)
+        .build_from_pool(pool.clone())?;
     let mut ids = Vec::new();
     for _ in 0..3 {
         ids.push(
@@ -98,9 +180,21 @@ async fn shutdown_during_prefetch_recovers_unstarted_claims() -> TestResult {
         );
     }
 
-    // Let the first single claim finish, but hold the next two after LMOVE
-    // and before the dispatcher receives their payloads.
-    let proxy = RedisProxy::pause_once(vec!["HMGET".into(), format!("{namespace}:jobs")]).await?;
+    // Preload so the proxy intercepts a committed claim, never NOSCRIPT.
+    let mut redis = pool.get().await?;
+    let script = deadpool_redis::redis::Script::new(include_str!("../../src/claim_jobs.lua"));
+    let sha = script.load_async(&mut *redis).await?;
+    let prefix = vec![
+        "EVALSHA".into(),
+        sha,
+        "3".into(),
+        format!("{namespace}:queue:{queue}"),
+    ];
+    let proxy = if disconnect {
+        RedisProxy::start(prefix, true).await?
+    } else {
+        RedisProxy::pause_once(prefix).await?
+    };
     let worker_storage = Storage::builder()
         .namespace(&namespace)
         .build_from_pool(proxy.pool.clone())?;
@@ -116,24 +210,37 @@ async fn shutdown_during_prefetch_recovers_unstarted_claims() -> TestResult {
             shutdown_rx.await.map_err(std::io::Error::other)?;
             Ok(())
         });
-    let shutdown = async {
-        proxy.wait_until_paused().await;
-        assert_eq!(proxy.claim_count(), 3);
-        while storage.get_job(&ids[0]).await?.is_some() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        shutdown_tx.send(()).unwrap();
-        TestResult::Ok(())
-    };
-    let (run, stopped) =
-        tokio::time::timeout(WAIT, async { tokio::join!(runtime.run(), shutdown) }).await?;
-    proxy.resume();
-    stopped?;
-    assert_eq!(run?.processed, 1);
-    assert_eq!(*state.executed.lock().await, ids[..1]);
-
-    let stats = run_replacement(&storage, queue_config, Arc::clone(&state), 2).await?;
-    assert_eq!(stats.processed, 2);
+    if disconnect {
+        let result = tokio::time::timeout(WAIT, runtime.run()).await?;
+        assert!(matches!(result, Err(oxana::OxanaError::Redis(_))));
+    } else {
+        let shutdown = async {
+            proxy.wait_until_paused().await;
+            while storage.get_job(&ids[0]).await?.is_some() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            shutdown_tx.send(()).unwrap();
+            TestResult::Ok(())
+        };
+        let (run, stopped) =
+            tokio::time::timeout(WAIT, async { tokio::join!(runtime.run(), shutdown) }).await?;
+        proxy.resume();
+        stopped?;
+        assert_eq!(run?.processed, 1);
+    }
+    assert!(proxy.injected());
+    assert_eq!(proxy.matching_request_count(), 1);
+    // The initial single claim can race shutdown. Both bulk claims must
+    // remain in processing and neither can have reached a handler.
+    let keys: Vec<String> = redis.keys(format!("{namespace}:processing:*")).await?;
+    assert_eq!(keys.len(), 1);
+    let claims: Vec<String> = redis.lrange(&keys[0], 0, -1).await?;
+    assert!(claims.iter().take(2).eq(ids.iter().skip(1).rev()));
+    assert_eq!(storage.jobs_count().await?, claims.len());
+    let remaining = u64::try_from(claims.len())?;
+    let stats = run_replacement(&storage, queue_config, Arc::clone(&state), remaining).await?;
+    assert_eq!(stats.processed, remaining);
+    assert_eq!(redis.llen::<_, usize>(&keys[0]).await?, 0);
     let mut executed = state.executed.lock().await.clone();
     executed.sort();
     ids.sort();

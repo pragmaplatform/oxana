@@ -1164,9 +1164,43 @@ impl StorageInternal {
         )
     }
 
+    /// Claim in FIFO order. Only payload reads may be retried after a claim.
+    pub(crate) async fn dequeue_many_w_conn(
+        &self,
+        redis: &mut deadpool_redis::Connection,
+        queue: &str,
+        limit: usize,
+    ) -> Result<Vec<(JobId, Option<JobEnvelope>)>, OxanaError> {
+        assert!((1..=crate::runtime::MAX_PREFETCH).contains(&limit));
+        static CLAIM: std::sync::LazyLock<redis::Script> =
+            std::sync::LazyLock::new(|| redis::Script::new(include_str!("claim_jobs.lua")));
+        // Decode raw bytes so even invalid UTF-8 cannot hide the claimed IDs.
+        let (ids, records): (Vec<JobId>, Vec<Option<Vec<u8>>>) = CLAIM
+            .key(self.namespace_queue(queue))
+            .key(self.current_processing_queue())
+            .key(&self.keys.jobs)
+            .arg(limit)
+            .invoke_async(&mut **redis)
+            .await?;
+        if records.len() != ids.len() {
+            tracing::warn!("Incomplete bulk payload reply, reading claimed jobs individually");
+            return Ok(ids.into_iter().map(|id| (id, None)).collect());
+        }
+        // Missing or malformed records take the coordinator's normal read,
+        // retry and cleanup path. Keep every slot, including duplicate IDs.
+        Ok(ids
+            .into_iter()
+            .zip(records)
+            .map(|(id, record)| {
+                let envelope = record.and_then(|raw| serde_json::from_slice(&raw).ok());
+                (id, envelope)
+            })
+            .collect())
+    }
+
     /// Pipeline ordinary claims in FIFO order. Each LMOVE still records its own
     /// processing-list entry, even if the connection loses the pipeline reply.
-    pub(crate) async fn dequeue_many_w_conn(
+    pub(crate) async fn dequeue_then_fetch_w_conn(
         &self,
         redis: &mut deadpool_redis::Connection,
         queue: &str,

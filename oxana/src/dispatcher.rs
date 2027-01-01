@@ -16,7 +16,7 @@ use crate::worker_event::WorkerJob;
 #[derive(Debug)]
 enum PopError {
     BeforeClaim(OxanaError),
-    // A claim is known to exist, or LMOVE may have committed before failing.
+    // A claim is known to exist, or Redis may have committed before failing.
     Claim(OxanaError),
 }
 
@@ -36,6 +36,9 @@ pub async fn run<DT>(
 where
     DT: 'static,
 {
+    // A queue can mix job types. Keep claim replies separate from payloads
+    // if recovery could discard an unstarted job after a lost reply.
+    let fetch_with_claim = config.registry.all_jobs_resurrect();
     let mut limit = 1;
     loop {
         let Some(permit) = acquire_while_running(&config.cancel_token, &queue_control).await else {
@@ -62,6 +65,7 @@ where
                 config.settings.idle_poll_interval,
                 config.settings.throttled_queue_fallback_wait,
                 permits.len(),
+                fetch_with_claim,
             ) => result,
         };
         let result = match result {
@@ -89,8 +93,7 @@ where
                 }
             }
         };
-        // Grow only on a full fetch. Sparse queues should not issue a large
-        // pipeline of empty LMOVEs after every isolated job.
+        // Grow only on a full fetch. Return to a single probe after a short fetch.
         limit = if jobs.len() == permits.len() {
             (limit * 2).min(config.settings.prefetch_limit)
         } else {
@@ -136,6 +139,7 @@ async fn pop_queue_messages(
     idle_poll_interval: Duration,
     throttled_queue_fallback_wait: Duration,
     limit: usize,
+    fetch_with_claim: bool,
 ) -> Result<Pop, PopError> {
     if let Some(throttle) = &queue_config.throttle {
         return pop_queue_message_w_throttle(
@@ -148,11 +152,16 @@ async fn pop_queue_messages(
     }
     if limit > 1 {
         let mut redis = storage.connection().await.map_err(PopError::BeforeClaim)?;
-        return storage
-            .dequeue_many_w_conn(&mut redis, queue_key, limit)
-            .await
-            .map(Pop::Jobs)
-            .map_err(PopError::Claim);
+        let jobs = if fetch_with_claim {
+            storage
+                .dequeue_many_w_conn(&mut redis, queue_key, limit)
+                .await
+        } else {
+            storage
+                .dequeue_then_fetch_w_conn(&mut redis, queue_key, limit)
+                .await
+        };
+        return jobs.map(Pop::Jobs).map_err(PopError::Claim);
     }
     Ok(match claim_job(storage, queue_key).await? {
         Some(id) => Pop::Jobs(vec![(id, None)]),
@@ -416,29 +425,14 @@ mod tests {
 
     #[tokio::test]
     async fn busy_dispatcher_respects_capacity_and_preserves_fifo() -> TestResult {
-        use crate::test_helper::{redis_pool, redis_proxy::RedisProxy};
         #[derive(serde::Serialize)]
         struct TestJob;
         impl crate::Job for TestJob {}
 
-        for (limit, read_failure) in [(1, false), (32, false), (32, true)] {
-            dotenvy::from_filename(".env.test").ok();
-            let namespace = random_string();
-            let proxy = if read_failure {
-                Some(
-                    RedisProxy::reject_once(vec!["HMGET".into(), format!("{namespace}:jobs")])
-                        .await?,
-                )
-            } else {
-                None
-            };
-            let pool = match &proxy {
-                Some(proxy) => proxy.pool.clone(),
-                None => redis_pool().await?,
-            };
+        for limit in [1, 32] {
             let storage = Storage::builder()
-                .namespace(namespace)
-                .build_from_pool(pool)?;
+                .namespace(random_string())
+                .build_from_pool(crate::test_helper::redis_pool().await?)?;
             let queue = random_string();
             let mut ids = Vec::new();
             for _ in 0..5 {
@@ -465,16 +459,11 @@ mod tests {
                     .await?
                     .unwrap();
                 assert_eq!(&job.job_id, id);
-                // With prefetch enabled a full first claim triggers a two-job pipeline.
-                if limit == 1 {
+                // Only the middle pair can claim together with four permits.
+                if limit > 1 && (1..=2).contains(&i) {
+                    assert_eq!(&job.envelope.as_ref().unwrap().id, id);
+                } else {
                     assert!(job.envelope.is_none());
-                } else if (1..=2).contains(&i) {
-                    if let Some(proxy) = &proxy {
-                        assert!(job.envelope.is_none());
-                        assert!(proxy.injected());
-                    } else {
-                        assert_eq!(&job.envelope.as_ref().unwrap().id, id);
-                    }
                 }
                 held.push(job);
             }
@@ -516,6 +505,7 @@ mod tests {
             Duration::from_millis(10),
             Duration::from_millis(10),
             3,
+            false,
         )
         .await;
         assert!(matches!(result, Err(super::PopError::Claim(_))));

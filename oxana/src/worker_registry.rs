@@ -62,6 +62,7 @@ impl<DT: 'static> WorkerConfig<DT> {
         W::Job: Job + serde::de::DeserializeOwned,
     {
         let name = W::Job::name().to_owned();
+        let resurrect = W::Job::should_resurrect();
         let cron = W::cron().map(|CronConfig { schedule, queue }| {
             let queue_key = queue.static_key().expect(
                 "Cron workers must use static queues. Dynamic queues are not supported for cron workers.",
@@ -76,7 +77,7 @@ impl<DT: 'static> WorkerConfig<DT> {
             let cron = CronJob {
                 schedule,
                 queue_key,
-                resurrect: W::Job::should_resurrect(),
+                resurrect,
                 envelope_factory: cron_envelope_factory::<W::Job>,
             };
             Box::new((queue, cron))
@@ -91,6 +92,7 @@ impl<DT: 'static> WorkerConfig<DT> {
             name,
             legacy_names,
             factories: WorkerFactories {
+                resurrect,
                 factory: job_factory::<W, DT>,
                 batch_factory: job_batch_factory::<W, DT>,
                 batch_config: W::batch_config(),
@@ -241,6 +243,7 @@ where
 
 #[derive(Clone)]
 struct WorkerFactories<DT> {
+    resurrect: bool,
     factory: JobFactory<DT>,
     batch_factory: JobBatchFactory<DT>,
     batch_config: Option<WorkerBatchConfig>,
@@ -290,6 +293,10 @@ impl<DT> WorkerRegistry<DT> {
             self.schedules.remove(&name);
             None
         }
+    }
+
+    pub(crate) fn all_jobs_resurrect(&self) -> bool {
+        self.jobs.values().all(|job| job.resurrect)
     }
 
     pub fn worker_names(&self) -> Vec<&str> {
